@@ -17,6 +17,8 @@ final class Tab {
     var generation = 0
     /// macOS refused to list this folder (privacy protection).
     var accessDenied = false
+    /// The folder is on a network drive, where every extra read is slow.
+    var isNetwork = false
     /// "list 3 ms · sort 1 ms · 9 ms total" for the status bar.
     var timing = ""
     /// The folder this tab was pinned at; pinned tabs reopen there on launch.
@@ -70,6 +72,17 @@ final class Tab {
         t.back = back
         t.forward = forward
         return t
+    }
+}
+
+enum Volumes {
+    /// True when `path` is on a network drive (SMB, AFP, NFS, WebDAV…).
+    /// Reads the disk: call it off the main thread.
+    static func isNetwork(_ path: String) -> Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FILOFINDER_TREAT_AS_NETWORK"] != nil { return true }
+        #endif
+        return (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == false
     }
 }
 

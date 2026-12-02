@@ -42,7 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Perf.mark("didFinishLaunching")
         NSApp.mainMenu = MainMenu.build()
+        Perf.mark("menu built")
         // A folder passed on the command line opens in the first tab;
         // otherwise start at the empty state, like captools.
         let start = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("-") }
@@ -52,7 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+        Perf.mark("window shown")
         askForDiskAccessIfNeeded()
+        Perf.mark("disk access checked")
         launched = true
         if let paths = pendingReveal { pendingReveal = nil; reveal(paths) }
     }

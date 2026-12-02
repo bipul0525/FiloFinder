@@ -48,6 +48,7 @@ It's a good fit if you're looking for a **Windows Explorer–style file manager 
   - Parallel, and skips `.DS_Store` / `__MACOSX` junk.
   - Protected against malicious archives.
 - **Live refresh:** folders update when files change elsewhere.
+- **Quick on network drives:** thumbnails are off there by default, so a NAS folder opens as fast as its file list (turn them on in *View Options*).
 - **Copy Path** (⌥⌘C) for any file or folder, handy for pasting into upload windows with ⇧⌘G.
 - **Default file browser (optional):** make "Show in Finder" in other apps (browser downloads, editors…) open FiloFinder instead. Turn it on or off from *Filofinder → Default File Browser…*.
 - **Grid and list views, adjustable icon and text size,** and Finder's keyboard shortcuts.

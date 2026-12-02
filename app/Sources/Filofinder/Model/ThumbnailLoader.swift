@@ -111,26 +111,88 @@ final class ThumbnailLoader {
 
 /// Icons as Finder shows them.
 enum Icons {
+    /// Posted on the main thread when icons asked for with
+    /// `icon(for:path:pixels:)` have been read. `object` is the
+    /// `Set<String>` of their paths.
+    static let loaded = Notification.Name("FilofinderIconsLoaded")
+
+    // Main thread only.
     private static var byType: [String: NSImage] = [:]
     private static let byPath: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
         c.countLimit = 4000
         return c
     }()
+    private static var requested = Set<String>()
+    private static var arrived = Set<String>()
+    private static let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 4
+        q.qualityOfService = .userInitiated
+        return q
+    }()
 
     /// Folders and packages (apps, bundles) get their *own* icon — app logos,
     /// Desktop/Documents/Downloads symbols, custom folder icons. Plain files
     /// share one icon per type, which is far cheaper.
-    static func icon(for entry: EntryRow, path: String) -> NSImage {
+    ///
+    /// Never reads the disk on the calling (main) thread. Reading and first
+    /// drawing an app's icon takes around 15 ms, so a folder of apps used to
+    /// stall the window for a few hundred milliseconds. The type's generic
+    /// icon is returned at once; the real one is read in the background at
+    /// `pixels` size and announced with `loaded`.
+    static func icon(for entry: EntryRow, path: String, pixels: Int) -> NSImage {
         switch entry.kind {
         case .folder, .package, .symlink:
             if let hit = byPath.object(forKey: path as NSString) { return hit }
-            let image = NSWorkspace.shared.icon(forFile: path)
-            byPath.setObject(image, forKey: path as NSString)
-            return image
+            request(path, pixels: pixels)
+            return icon(for: entry)
         default:
             return icon(for: entry)
         }
+    }
+
+    /// The item's own icon if it has been read already.
+    static func loadedIcon(_ path: String) -> NSImage? {
+        byPath.object(forKey: path as NSString)
+    }
+
+    private static func request(_ path: String, pixels: Int) {
+        // During a fast scroll through a huge folder, rows that are long
+        // gone are not worth reading; they ask again when they come back.
+        guard queue.operationCount < 400, requested.insert(path).inserted else { return }
+        queue.addOperation {
+            let image = NSWorkspace.shared.icon(forFile: path)
+            warm(image, pixels: pixels)
+            DispatchQueue.main.async {
+                requested.remove(path)
+                byPath.setObject(image, forKey: path as NSString)
+                // One notification for everything that arrived in this turn of the run loop.
+                if arrived.isEmpty {
+                    DispatchQueue.main.async {
+                        let paths = arrived
+                        arrived = []
+                        NotificationCenter.default.post(name: loaded, object: paths)
+                    }
+                }
+                arrived.insert(path)
+            }
+        }
+    }
+
+    /// Draws the icon once, off screen. The first draw is the slow part (the
+    /// system decodes and caches the icon), so it happens here and not when
+    /// the row is painted.
+    private static func warm(_ image: NSImage, pixels: Int) {
+        let side = max(16, min(pixels, 512))
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     static func icon(for entry: EntryRow) -> NSImage {

@@ -197,6 +197,42 @@ impl Listing {
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.order.iter().position(|&c| self.name_at(c as usize) == name)
     }
+
+    /// What a view showing `old` has to do to show `self` instead (a fresh
+    /// listing of the same folder with the same filter and sort).
+    pub fn changes_from(&self, old: &Listing) -> Change {
+        if self.path != old.path || self.order.len() != old.order.len() || self.total() != old.total() {
+            return Change::Structure;
+        }
+        let mut rows = Vec::new();
+        for (i, (&n, &o)) in self.order.iter().zip(&old.order).enumerate() {
+            let (n, o) = (n as usize, o as usize);
+            if self.name_at(n) != old.name_at(o) {
+                return Change::Structure;
+            }
+            if self.kinds[n] != old.kinds[o]
+                || self.sizes[n] != old.sizes[o]
+                || self.modified[n] != old.modified[o]
+                || self.hidden[n] != old.hidden[o]
+                || self.file_ids[n] != old.file_ids[o]
+            {
+                rows.push(i as u32);
+            }
+        }
+        if rows.is_empty() { Change::None } else { Change::Rows(rows) }
+    }
+}
+
+/// Result of comparing two listings of one folder (see `Listing::changes_from`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Nothing a view shows is different.
+    None,
+    /// Same names in the same order; these display rows have new details
+    /// (size, date, kind…).
+    Rows(Vec<u32>),
+    /// Items were added, removed, renamed or reordered.
+    Structure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +286,28 @@ pub fn list_dir(path: &str, show_hidden: bool, backend: Backend) -> Result<Listi
 
     listing.sort();
     Ok(listing)
+}
+
+/// Names of the plain subfolders of `path` (no packages), in display order.
+/// For the folder tree: far cheaper than a full listing, because files are
+/// dropped as they are read and never stored or sorted.
+pub fn list_subfolders(path: &str, show_hidden: bool) -> Result<Vec<String>, ListError> {
+    let err = |message: String| ListError { path: path.to_string(), message };
+    let dir: PathBuf = fs::canonicalize(path).map_err(|e| err(e.to_string()))?;
+    let mut names: Vec<String> = Vec::new();
+    let mut unreadable = 0u32;
+    let mut sink = |e: RawEntry| {
+        if e.kind != Kind::Dir || is_always_skipped(&e.name) || is_package(&e.name) {
+            return;
+        }
+        let hidden = e.name.starts_with('.') || e.flags & UF_HIDDEN != 0;
+        if !hidden || show_hidden {
+            names.push(e.name);
+        }
+    };
+    crate::bulk::read_with_bulk(&dir, &mut sink, &mut unreadable).map_err(|e| err(e.to_string()))?;
+    names.sort_unstable_by(|a, b| natural_cmp(a, b));
+    Ok(names)
 }
 
 /// A "virtual folder" of arbitrary items (search or tag results). Each

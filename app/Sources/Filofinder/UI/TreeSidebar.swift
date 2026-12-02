@@ -10,6 +10,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let symbol: String
         let isGroup: Bool
         var children: [Node]?
+        /// A background listing of this folder's subfolders is under way.
+        var loading = false
         /// First few images inside (folder previews); nil until looked up.
         var previews: [String]?
         init(path: String, name: String, symbol: String = "folder", isGroup: Bool = false, children: [Node]? = nil) {
@@ -169,6 +171,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     @objc private func smallerPreviews() { previewSize = max(16, previewSize - 4); updatePreviewButtons(); reloadVisibleRows() }
     @objc private func largerPreviews() { previewSize = min(48, previewSize + 4); updatePreviewButtons(); reloadVisibleRows() }
 
+    /// The network-thumbnails setting changed: look every folder up again.
+    func reloadPreviews() {
+        func forget(_ n: Node) { n.previews = nil; n.children?.forEach(forget) }
+        groups.forEach(forget)
+        reloadVisibleRows()
+    }
+
     /// Row heights and cells change with the preview size; keep expansion.
     private func reloadVisibleRows() {
         let all = IndexSet(integersIn: 0..<outline.numberOfRows)
@@ -186,9 +195,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     private func loadPreviews(for node: Node) {
         node.previews = [] // mark as in-flight
         let path = node.path
+        let network = fm.networkThumbnails
         previewQueue.async { [weak self] in
             var found: [String] = []
-            if let listing = try? listDir(path: path, showHidden: false, backend: .bulk) {
+            // Not on network drives unless asked for: it lists the whole folder.
+            if !network, Volumes.isNetwork(path) {
+                // No previews.
+            } else if let listing = try? listDir(path: path, showHidden: false, backend: .bulk) {
                 for i in 0..<listing.count() where found.count < 3 {
                     guard let r = listing.row(index: i), r.kind == .file, isImageName(name: r.name) else { continue }
                     found.append((path as NSString).appendingPathComponent(r.name))
@@ -237,7 +250,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             outline.collapseItem(n)
         }
         autoExpanded.removeAll { !isAncestorOrSelf($0.path, of: path) }
-        guard let target = keep ?? reveal(path) else { outline.deselectAll(nil); return }
+        var target = keep
+        if target == nil {
+            let found = reveal(path)
+            // Part of the way down is still being listed; `update` runs
+            // again when it arrives. Until then the highlight stays put.
+            guard found.complete else { return }
+            target = found.node
+        }
+        guard let target else { outline.deselectAll(nil); return }
         expand(target)
         select(target)
     }
@@ -266,59 +287,144 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// Walks down to `path` from the closest starting point: the deepest
     /// Favorite containing it (Desktop, Documents…), else its volume. This
     /// keeps the tree shallow — no Macintosh HD › Users › you › … chains.
-    private func reveal(_ path: String) -> Node? {
+    ///
+    /// Only walks through folders whose subfolders are already known. When
+    /// it reaches one that isn't, it has the rest of the way listed in the
+    /// background and reports `complete: false`.
+    private func reveal(_ path: String) -> (node: Node?, complete: Bool) {
         let roots = groups.filter { $0.name != "Tags" }.flatMap { $0.children ?? [] }
             .filter { $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
         // Deepest match wins; Favorites win ties (they're listed first).
         guard var node = roots.reduce(nil as Node?, { best, n in
             guard let best else { return n }
             return n.path.count > best.path.count ? n : best
-        }) else { return nil }
+        }) else { return (nil, true) }
         let rest = node.path == "/" ? path : String(path.dropFirst(node.path.count))
-        for comp in rest.split(separator: "/") {
-            guard let child = children(of: node).first(where: { $0.name == String(comp) }) else { break }
+        let comps = rest.split(separator: "/").map(String.init)
+        for (i, comp) in comps.enumerated() {
+            guard let known = node.children else {
+                loadChain(from: node, through: Array(comps[i...]), to: path)
+                return (node, false)
+            }
+            guard let child = known.first(where: { $0.name == comp }) else { return (node, true) }
             expand(node)
             node = child
         }
-        return node
+        // The folder itself is about to be expanded: have its subfolders ready.
+        if node.children == nil {
+            loadChain(from: node, through: [], to: path)
+            return (node, false)
+        }
+        return (node, true)
     }
 
-    /// Re-lists every expanded folder (after copy/move/new folder), keeping
-    /// existing nodes so expansion and selection survive.
-    func refreshExpanded() {
-        func refresh(_ n: Node) {
-            guard let old = n.children else { return }
-            if !n.isGroup {
-                let fresh = listFolders(n.path)
-                n.children = fresh.map { name in
-                    old.first { $0.name == name } ?? Node(path: (n.path as NSString).appendingPathComponent(name), name: name)
-                }
-                outline.reloadItem(n, reloadChildren: true)
-            }
-            for c in n.children ?? [] where outline.isItemExpanded(c) { refresh(c) }
+    // MARK: Listing subfolders (always in the background)
+
+    /// Concurrent, so one slow folder (a network drive, a privacy prompt)
+    /// never holds up the rest of the tree.
+    private let listQueue = DispatchQueue(label: "app.filofinder.tree-list", qos: .userInitiated, attributes: .concurrent)
+    /// The folder `loadChain` is working towards, so repeated `update`
+    /// calls don't start the same work again.
+    private var chainTarget: String?
+
+    private static func subfolders(_ path: String) -> [String] {
+        (try? listSubfolders(path: path, showHidden: false)) ?? []
+    }
+
+    private func makeChildren(_ names: [String], of node: Node, keeping old: [Node] = []) -> [Node] {
+        names.map { name in
+            old.first { $0.name == name } ?? Node(path: (node.path as NSString).appendingPathComponent(name), name: name)
         }
+    }
+
+    /// Lists `node` and each folder below it on the way to `path` in one
+    /// background pass, then fills them in and updates the highlight.
+    private func loadChain(from node: Node, through comps: [String], to path: String) {
+        guard chainTarget != path else { return }
+        chainTarget = path
+        let start = node.path
+        listQueue.async { [weak self] in
+            var levels = [Self.subfolders(start)]
+            var current = start
+            for comp in comps {
+                guard levels[levels.count - 1].contains(comp) else { break }
+                current = (current as NSString).appendingPathComponent(comp)
+                levels.append(Self.subfolders(current))
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.chainTarget == path { self.chainTarget = nil }
+                var n = node
+                for (i, names) in levels.enumerated() {
+                    if n.children == nil { n.children = self.makeChildren(names, of: n) }
+                    guard i < comps.count, let next = n.children?.first(where: { $0.name == comps[i] }) else { break }
+                    n = next
+                }
+                self.reloadKeepingHighlight(node)
+            }
+        }
+    }
+
+    /// Subfolders of a folder the user expanded by hand.
+    private func loadChildren(of node: Node) {
+        guard node.children == nil, !node.loading else { return }
+        node.loading = true
+        let path = node.path
+        listQueue.async { [weak self] in
+            let names = Self.subfolders(path)
+            DispatchQueue.main.async {
+                node.loading = false
+                guard let self, node.children == nil else { return }
+                node.children = self.makeChildren(names, of: node)
+                self.reloadKeepingHighlight(node)
+            }
+        }
+    }
+
+    /// Rows were added under `node`; row numbers below it shift, so the
+    /// highlight is put back on the open folder afterwards.
+    private func reloadKeepingHighlight(_ node: Node) {
         isSyncing = true
-        groups.forEach(refresh)
+        outline.reloadItem(node, reloadChildren: true)
         isSyncing = false
         update()
     }
 
-    private func listFolders(_ path: String) -> [String] {
-        var names: [String] = []
-        if let listing = try? listDir(path: path, showHidden: false, backend: .bulk) {
-            for i in 0..<listing.count() {
-                guard let r = listing.row(index: i), r.kind == .folder else { break } // folders sort first
-                names.append(r.name)
+    /// Re-lists every expanded folder (after copy/move/new folder), keeping
+    /// existing nodes so expansion and selection survive. Only folders whose
+    /// subfolders actually changed are redrawn.
+    func refreshExpanded() {
+        var expanded: [Node] = []
+        func collect(_ n: Node) {
+            guard let known = n.children else { return }
+            if !n.isGroup, n.symbol != "trash", Tags.tag(fromPath: n.path) == nil { expanded.append(n) }
+            for c in known where outline.isItemExpanded(c) { collect(c) }
+        }
+        groups.forEach(collect)
+        let paths = expanded.map(\.path)
+        listQueue.async { [weak self] in
+            let fresh = paths.map(Self.subfolders)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isSyncing = true
+                for (node, names) in zip(expanded, fresh) {
+                    let old = node.children ?? []
+                    guard old.map(\.name) != names else { continue }
+                    node.children = self.makeChildren(names, of: node, keeping: old)
+                    self.outline.reloadItem(node, reloadChildren: true)
+                }
+                self.isSyncing = false
+                self.update()
             }
         }
-        return names
     }
 
+    /// What is known now; a folder not listed yet shows no rows until its
+    /// background listing arrives.
     private func children(of node: Node) -> [Node] {
         if let c = node.children { return c }
-        let result = listFolders(node.path).map { Node(path: (node.path as NSString).appendingPathComponent($0), name: $0) }
-        node.children = result
-        return result
+        loadChildren(of: node)
+        return []
     }
 
     // MARK: Outline data

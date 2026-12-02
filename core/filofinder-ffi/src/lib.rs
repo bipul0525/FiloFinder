@@ -100,6 +100,16 @@ pub struct ListingCounts {
     pub folders: u32,
 }
 
+#[derive(uniffi::Enum)]
+pub enum ListingChange {
+    /// Nothing a view shows is different.
+    None,
+    /// Same names in the same order; these display rows have new details.
+    Rows { rows: Vec<u32> },
+    /// Items were added, removed, renamed or reordered.
+    Structure,
+}
+
 /// A finished folder listing. The data stays in Rust; Swift reads rows by
 /// index. The visible view (filter + sort) can be changed in place.
 #[derive(uniffi::Object)]
@@ -161,6 +171,22 @@ impl ListingHandle {
         })
     }
 
+    /// What a view showing `old` must do to show this listing instead:
+    /// nothing, repaint some rows, or reload. Both must be listings of the
+    /// same folder with the same filter and sort.
+    pub fn changes_from(&self, old: Arc<ListingHandle>) -> ListingChange {
+        if std::ptr::eq(self, Arc::as_ptr(&old)) {
+            return ListingChange::None;
+        }
+        let new = self.lock();
+        let old = old.lock();
+        match new.changes_from(&old) {
+            core::Change::None => ListingChange::None,
+            core::Change::Rows(rows) => ListingChange::Rows { rows },
+            core::Change::Structure => ListingChange::Structure,
+        }
+    }
+
     pub fn stats(&self) -> ListingStats {
         let l = self.lock();
         ListingStats {
@@ -182,6 +208,13 @@ pub fn list_dir(path: String, show_hidden: bool, backend: ListBackend) -> Result
     core::list_dir(&path, show_hidden, backend)
         .map(|l| Arc::new(ListingHandle { inner: Mutex::new(l) }))
         .map_err(|e| FfiError::Io { message: e.to_string() })
+}
+
+/// Names of a folder's plain subfolders, in display order (for the folder
+/// tree). Blocking: call it off the main thread.
+#[uniffi::export]
+pub fn list_subfolders(path: String, show_hidden: bool) -> Result<Vec<String>, FfiError> {
+    core::list_subfolders(&path, show_hidden).map_err(|e| FfiError::Io { message: e.to_string() })
 }
 
 /// A virtual listing of arbitrary items (tag/search results); row names are

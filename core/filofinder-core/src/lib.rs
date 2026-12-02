@@ -6,7 +6,7 @@ pub mod natural;
 pub mod ops;
 pub mod unzip;
 
-pub use listing::{Backend, Kind, ListError, Listing, Row, SortField, is_image_ext, list_dir, list_paths};
+pub use listing::{Backend, Change, Kind, ListError, Listing, Row, SortField, is_image_ext, list_dir, list_paths, list_subfolders};
 
 #[cfg(test)]
 mod tests {
@@ -49,6 +49,50 @@ mod tests {
                 assert_eq!(ra.file_id, rb.file_id, "{}", ra.name);
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn subfolders_match_the_folders_of_a_full_listing() {
+        let dir = fixture();
+        fs::create_dir_all(dir.join("sub10")).unwrap();
+        fs::create_dir_all(dir.join("sub2")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let path = dir.to_str().unwrap();
+        // Plain folders only, in natural order: no files, links or packages.
+        assert_eq!(list_subfolders(path, false).unwrap(), ["sub", "sub2", "sub10"]);
+        assert_eq!(list_subfolders(path, true).unwrap(), [".git", "sub", "sub2", "sub10"]);
+        let full = list_dir(path, false, Backend::Bulk).unwrap();
+        let folders: Vec<String> = names(&full).into_iter().take(3).collect();
+        assert_eq!(list_subfolders(path, false).unwrap(), folders);
+        assert!(list_subfolders(dir.join("missing").to_str().unwrap(), false).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn changes_between_two_listings() {
+        let dir = fixture();
+        let path = dir.to_str().unwrap();
+        let old = list_dir(path, false, Backend::Bulk).unwrap();
+        assert_eq!(list_dir(path, false, Backend::Bulk).unwrap().changes_from(&old), Change::None);
+
+        // A file grows: same rows, one with new details.
+        fs::write(dir.join("file2.txt"), b"abcdef").unwrap();
+        let grown = list_dir(path, false, Backend::Bulk).unwrap();
+        assert_eq!(grown.changes_from(&old), Change::Rows(vec![1]));
+
+        // A hidden file appears: the visible rows are the same, but not the folder.
+        fs::write(dir.join(".new"), b"").unwrap();
+        assert_eq!(list_dir(path, false, Backend::Bulk).unwrap().changes_from(&grown), Change::None);
+
+        fs::write(dir.join("added.txt"), b"").unwrap();
+        assert_eq!(list_dir(path, false, Backend::Bulk).unwrap().changes_from(&grown), Change::Structure);
+
+        // Same count, different names.
+        fs::rename(dir.join("added.txt"), dir.join("renamed.txt")).unwrap();
+        let renamed = list_dir(path, false, Backend::Bulk).unwrap();
+        fs::rename(dir.join("renamed.txt"), dir.join("again.txt")).unwrap();
+        assert_eq!(list_dir(path, false, Backend::Bulk).unwrap().changes_from(&renamed), Change::Structure);
         fs::remove_dir_all(dir).unwrap();
     }
 

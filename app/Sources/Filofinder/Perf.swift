@@ -7,11 +7,18 @@ enum Perf {
     private static var reported = false
 
     /// Call when the first folder's rows have been handed to the views.
-    /// Prints the time since the process was created (not since `main`, so
-    /// loading the binary and its libraries is included).
     static func firstListingShown() {
         guard enabled, !reported else { return }
         reported = true
+        mark("first listing")
+        // Two turns of the run loop later the window has drawn with it.
+        DispatchQueue.main.async { DispatchQueue.main.async { mark("first frame") } }
+    }
+
+    /// Prints the time since the process was created (not since `main`, so
+    /// loading the binary and its libraries is included).
+    static func mark(_ label: @autoclosure () -> String) {
+        guard enabled else { return }
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -20,6 +27,6 @@ enum Perf {
         var now = timeval()
         gettimeofday(&now, nil)
         let ms = Double(now.tv_sec - start.tv_sec) * 1000 + Double(now.tv_usec - start.tv_usec) / 1000
-        FileHandle.standardError.write(Data(String(format: "[perf] first listing %.0f ms after launch\n", ms).utf8))
+        FileHandle.standardError.write(Data(String(format: "[perf] %@ %.0f ms after launch\n", label(), ms).utf8))
     }
 }

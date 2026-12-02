@@ -42,6 +42,23 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         get { UserDefaults.standard.object(forKey: "showTree") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "showTree") }
     }
+    /// Thumbnails and custom icons for files on network drives. Off by
+    /// default: each one is a read over the network, which is what makes
+    /// browsing a NAS slow.
+    var networkThumbnails: Bool {
+        get { UserDefaults.standard.bool(forKey: "networkThumbnails") }
+        set { UserDefaults.standard.set(newValue, forKey: "networkThumbnails") }
+    }
+    /// Whether rows of `tab` may read the disk for thumbnails and icons.
+    func loadsThumbnails(for tab: Tab) -> Bool { !tab.isNetwork || networkThumbnails }
+
+    @objc func toggleNetworkThumbnails(_ sender: Any?) {
+        networkThumbnails.toggle()
+        leftPane.panel.reload()
+        if splitMode { rightPane.panel.reload() }
+        tree.reloadPreviews()
+    }
+
     var showPreview: Bool {
         get { UserDefaults.standard.bool(forKey: "showPreview") }
         set { UserDefaults.standard.set(newValue, forKey: "showPreview") }
@@ -90,9 +107,16 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if window.frame.origin == .zero { window.center() }
         super.init(window: window)
         window.delegate = self
+        Perf.mark("window created")
+        // The first folder is read while the views are being built, and
+        // applied before the window is shown when it is ready in time
+        // (it nearly always is), so the window opens with its files in place.
+        let showFirstListing = load(leftTab)
         buildLayout()
-        load(leftTab)
-        refreshAll()
+        Perf.mark("layout built")
+        showFirstListing(0.05)
+        if leftTab.listing == nil { refreshAll() }
+        Perf.mark("first refresh")
         trafficLights = TrafficLights(window: window, barHeight: Self.toolbarHeight)
     }
 
@@ -253,8 +277,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     /// keeping the selection (skipped while our own job is running — it
     /// refreshes when done).
     private func externalChange(_ side: Side) {
-        guard !ops.busy, side == .left || splitMode else { return }
-        load(tab(for: side), keepSelection: true)
+        // Not while the pane is on its way to another folder: a refresh of
+        // the old one would cancel that.
+        guard !ops.busy, side == .left || splitMode, !tab(for: side).loading else { return }
+        load(tab(for: side), keepSelection: true, quiet: true)
     }
 
     private func updateWatchers() {
@@ -358,26 +384,59 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: Loading
 
-    /// Lists the tab's folder off the main thread. A newer request bumps
-    /// `generation`, so a slow older listing never overwrites a newer one.
-    /// Lists `path` (default: the tab's folder) off the main thread. The
-    /// current folder stays on screen until the new one is ready (Finder
-    /// behaviour); `onSuccess` runs only if the new folder opened.
-    private func load(_ tab: Tab, path target: String? = nil, keepSelection: Bool = false, onSuccess: (() -> Void)? = nil) {
+    /// What the background half of `load` hands back to the main thread.
+    private final class Loaded {
+        var result: Result<ListingHandle, Error>?
+        /// Quiet refreshes: how the new listing differs from the one on screen.
+        var change: ListingChange?
+        var isNetwork = false
+        /// Signalled once the fields above are final.
+        let ready = DispatchSemaphore(value: 0)
+        /// Main thread only: the result has been applied (or dropped).
+        var delivered = false
+    }
+
+    /// Lists `path` (default: the tab's folder) off the main thread. A newer
+    /// request bumps `generation`, so a slow older listing never overwrites
+    /// a newer one. The current folder stays on screen until the new one is
+    /// ready (Finder behaviour); `onSuccess` runs only if the new folder opened.
+    ///
+    /// `quiet` is for refreshes nobody asked for (the folder changed on
+    /// disk): no spinner, and only what actually changed is redrawn. If
+    /// nothing a row shows is different, nothing is touched at all.
+    ///
+    /// Returns a function that waits up to the given time for the listing
+    /// and applies it right there on the main thread. Launch uses it so the
+    /// first window appears with its files already in place.
+    @discardableResult
+    private func load(_ tab: Tab, path target: String? = nil, keepSelection: Bool = false, quiet: Bool = false,
+                      onSuccess: (() -> Void)? = nil) -> (TimeInterval) -> Void {
         let path = target ?? tab.path
         tab.generation += 1
         let gen = tab.generation
         let started = CACurrentMediaTime()
         let hidden = showHidden, field = sortField, desc = sortDescending, query = target == nil ? tab.query : ""
-        tab.loading = true
-        // A slow open is almost always macOS checking privacy permission
-        // (Desktop, Documents, Downloads, drives). Say so instead of looking frozen.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, tab.loading, tab.generation == gen, self.pane(showing: tab) != nil else { return }
-            let name = (path as NSString).lastPathComponent
-            self.setActivity("Opening “\(name)”… if macOS is asking for permission, click Allow")
+        let shown = quiet && target == nil ? tab.listing : nil
+        if !quiet {
+            tab.loading = true
+            // A slow open is almost always macOS checking privacy permission
+            // (Desktop, Documents, Downloads, drives). Say so instead of looking frozen.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, tab.loading, tab.generation == gen, self.pane(showing: tab) != nil else { return }
+                let name = (path as NSString).lastPathComponent
+                self.setActivity("Opening “\(name)”… if macOS is asking for permission, click Allow")
+            }
         }
-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+        let loaded = Loaded()
+        let deliver = { [weak self] in
+            guard !loaded.delivered, let result = loaded.result else { return }
+            loaded.delivered = true
+            guard let self, gen == tab.generation else { return }
+            self.finishLoad(tab, path: path, isNavigation: target != nil, result: result, change: loaded.change, shown: shown,
+                            isNetwork: loaded.isNetwork, view: (field, desc, query), keepSelection: keepSelection,
+                            started: started, onSuccess: onSuccess)
+        }
+        DispatchQueue.global(qos: .userInteractive).async {
             let result = Result { () -> ListingHandle in
                 // Tag tabs list Spotlight results instead of a folder.
                 let l = try Tags.tag(fromPath: path).map { listPaths(paths: Tags.search($0), title: path, showHidden: hidden) }
@@ -385,48 +444,96 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                 if field != .name || desc || !query.isEmpty { l.setView(field: field, descending: desc, query: query) }
                 return l
             }
-            DispatchQueue.main.async {
-                guard let self, gen == tab.generation else { return }
-                tab.loading = false
-                if self.activity?.hasPrefix("Opening “") == true { self.setActivity(nil) }
-                switch result {
-                case .success(let listing):
-                    Tags.clearCache()
-                    tab.accessDenied = false
-                    if !keepSelection { tab.selection = [] }
-                    if target != nil { tab.query = "" }
-                    onSuccess?()
+            if let shown, let fresh = try? result.get() { loaded.change = fresh.changesFrom(old: shown) }
+            if path.hasPrefix("/") { loaded.isNetwork = Volumes.isNetwork(path) }
+            loaded.result = result
+            Perf.mark("listing read")
+            loaded.ready.signal()
+            DispatchQueue.main.async(execute: deliver)
+        }
+        return { timeout in
+            if loaded.ready.wait(timeout: .now() + timeout) == .success { deliver() }
+        }
+    }
+
+    private func finishLoad(_ tab: Tab, path: String, isNavigation: Bool, result: Result<ListingHandle, Error>,
+                            change: ListingChange?, shown: ListingHandle?, isNetwork: Bool,
+                            view: (field: SortField, descending: Bool, query: String), keepSelection: Bool,
+                            started: CFTimeInterval, onSuccess: (() -> Void)?) {
+        tab.loading = false
+        if activity?.hasPrefix("Opening “") == true { setActivity(nil) }
+        switch result {
+        case .success(let listing):
+            // The sort or filter changed while this was being read: bring
+            // the listing up to date, and don't trust a comparison made
+            // against the old order.
+            var change = change
+            let query = isNavigation ? "" : tab.query
+            if view.field != sortField || view.descending != sortDescending || view.query != query {
+                listing.setView(field: sortField, descending: sortDescending, query: query)
+                change = nil
+            }
+            // A quiet refresh of the listing that is still on screen.
+            if let change, let shown, tab.listing === shown, !tab.accessDenied {
+                Perf.mark("quiet refresh of \((path as NSString).lastPathComponent): \(change)")
+                switch change {
+                case .none:
+                    return
+                case .rows(let rows):
                     tab.listing = listing
-                    tab.path = listing.path()
                     tab.resetRows()
-                    let s = listing.stats()
-                    tab.timing = String(format: "list %.0f ms · sort %.0f ms · %.0f ms total",
-                                         Double(s.listMicros) / 1000, Double(s.sortMicros) / 1000,
-                                         (CACurrentMediaTime() - started) * 1000)
-                    if let pane = self.pane(showing: tab) {
-                        if !keepSelection { pane.panel.scrollToTop() }
-                        self.refreshAll()
-                        Perf.firstListingShown()
+                    pane(showing: tab)?.panel.reloadRows(rows)
+                    updateStatus()
+                    return
+                case .structure:
+                    tab.listing = listing
+                    tab.resetRows()
+                    Tags.clearCache()
+                    if let pane = pane(showing: tab) {
+                        pane.panel.reload()
+                        toolbar.update()
+                        updateStatus()
+                        if showPreview && !splitMode { preview.update() }
+                        quickLook.selectionChanged()
                     }
-                case .failure(let error):
-                    let denied = "\(error)".contains("not permitted") || "\(error)".contains("Permission denied")
-                    if denied {
-                        // Open the folder anyway and explain in place (Finder
-                        // does the same), instead of silently staying put.
-                        onSuccess?()
-                        tab.path = path
-                        tab.listing = nil
-                        tab.rows = []
-                        tab.selection = []
-                        tab.accessDenied = true
-                        tab.timing = ""
-                    } else {
-                        UI.hud("⚠︎ \(error)", in: self.window)
-                        NSSound.beep()
-                    }
-                    self.refreshAll()
+                    return
                 }
             }
+            Tags.clearCache()
+            tab.accessDenied = false
+            tab.isNetwork = isNetwork
+            if !keepSelection { tab.selection = [] }
+            if isNavigation { tab.query = "" }
+            onSuccess?()
+            tab.listing = listing
+            tab.path = listing.path()
+            tab.resetRows()
+            let s = listing.stats()
+            tab.timing = String(format: "list %.0f ms · sort %.0f ms · %.0f ms total",
+                                 Double(s.listMicros) / 1000, Double(s.sortMicros) / 1000,
+                                 (CACurrentMediaTime() - started) * 1000)
+            if let pane = pane(showing: tab) {
+                if !keepSelection { pane.panel.scrollToTop() }
+                refreshAll()
+                Perf.firstListingShown()
+            }
+        case .failure(let error):
+            let denied = "\(error)".contains("not permitted") || "\(error)".contains("Permission denied")
+            if denied {
+                // Open the folder anyway and explain in place (Finder
+                // does the same), instead of silently staying put.
+                onSuccess?()
+                tab.path = path
+                tab.listing = nil
+                tab.rows = []
+                tab.selection = []
+                tab.accessDenied = true
+                tab.timing = ""
+            } else {
+                UI.hud("⚠︎ \(error)", in: window)
+                NSSound.beep()
+            }
+            refreshAll()
         }
     }
 
@@ -1007,6 +1114,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         switch item.action {
         case #selector(toggleHidden(_:)): item.state = showHidden ? .on : .off
         case #selector(toggleFrameMonitor(_:)): item.state = frameText.isEmpty ? .off : .on
+        case #selector(toggleNetworkThumbnails(_:)): item.state = networkThumbnails ? .on : .off
         case #selector(toggleTree(_:)): item.state = showTree ? .on : .off; return !splitMode
         case #selector(toggleSplit(_:)): item.state = splitMode ? .on : .off
         case #selector(togglePreview(_:)): item.state = showPreview ? .on : .off

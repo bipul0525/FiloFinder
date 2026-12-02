@@ -69,6 +69,25 @@ final class FilePanel: NSView {
                                                object: listScroll.contentView)
         listScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(tagColorsLoaded(_:)), name: Tags.colorsLoaded, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(iconsLoaded(_:)), name: Icons.loaded, object: nil)
+    }
+
+    /// Icons of folders and apps are read in the background; swap them in
+    /// on the rows that are on screen.
+    @objc private func iconsLoaded(_ note: Notification) {
+        guard let paths = note.object as? Set<String> else { return }
+        if fm.viewMode == .grid {
+            for case let tile as GridTile in grid.visibleItems() where paths.contains(tile.path) { tile.iconLoaded() }
+        } else {
+            let column = list.column(withIdentifier: .init("name"))
+            guard column >= 0 else { return }
+            let visible = list.rows(in: list.visibleRect)
+            for row in visible.location..<NSMaxRange(visible) {
+                guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) as? ListCell,
+                      paths.contains(cell.path), let icon = Icons.loadedIcon(cell.path) else { continue }
+                cell.setIcon(icon)
+            }
+        }
     }
 
     @objc private func listScrolled() { list.updateHover() }
@@ -180,6 +199,23 @@ final class FilePanel: NSView {
         applySelection()
         scrolled()
         list.updateHover()
+    }
+
+    /// Repaints just these display rows, where they are on screen (their
+    /// size or date changed on disk; nothing was added or removed).
+    func reloadRows(_ rows: [UInt32]) {
+        let changed = IndexSet(rows.map(Int.init))
+        if fm.viewMode == .grid {
+            let visible = grid.indexPathsForVisibleItems().filter { changed.contains($0.item) }
+            if !visible.isEmpty { grid.reloadItems(at: visible) }
+        } else {
+            let r = list.rows(in: list.visibleRect)
+            let visible = changed.intersection(IndexSet(integersIn: r.location..<NSMaxRange(r)))
+            if !visible.isEmpty {
+                list.reloadData(forRowIndexes: visible, columnIndexes: IndexSet(integersIn: 0..<list.numberOfColumns))
+            }
+        }
+        applySelection()
     }
 
     /// This pane gained or lost focus: only the toolbar's page label depends on it.
@@ -327,7 +363,7 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
         if let entry = tab.row(indexPath.item) {
             tile.labelSize = fm.textSize
             tile.configure(entry: entry, path: tab.fullPath(entry.name), cell: layout.cellWidth,
-                           previewing: fm.previewName == entry.name)
+                           previewing: fm.previewName == entry.name, readsDisk: fm.loadsThumbnails(for: tab))
             if fm.isCut(tab.fullPath(entry.name)) { tile.view.alphaValue = 0.45 }
         }
         tile.setHovered(grid.hoveredItem == indexPath.item)
@@ -409,7 +445,8 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
             cell.nameFontSize = ListCell.nameSize(fm.textSize)
             cell.path = path
             cell.tagColors = Tags.colorsFor(path)
-            cell.setName(displayName(entry, path: path), icon: Icons.icon(for: entry, path: path), hidden: entry.hidden || fm.isCut(path))
+            let icon = fm.loadsThumbnails(for: tab) ? Icons.icon(for: entry, path: path, pixels: 36) : Icons.icon(for: entry)
+            cell.setName(displayName(entry, path: path), icon: icon, hidden: entry.hidden || fm.isCut(path))
         case "type":
             cell.setText(entry.kind == .folder ? "Folder" : (entry.name as NSString).pathExtension.uppercased())
         default:
@@ -811,7 +848,18 @@ final class GridTile: NSCollectionViewItem {
         textField = name
     }
 
-    func configure(entry: EntryRow, path: String, cell: CGFloat, previewing: Bool) {
+    /// The tile shows the item's own icon (folders, apps, links), which is
+    /// read in the background and swapped in by `iconLoaded`.
+    private var showsOwnIcon = false
+
+    func iconLoaded() {
+        if showsOwnIcon, let icon = Icons.loadedIcon(path) { thumb.image = icon }
+    }
+
+    /// `readsDisk` false (network drive, thumbnails off): type icons only,
+    /// nothing is read from the file or its folder.
+    func configure(entry: EntryRow, path: String, cell: CGFloat, previewing: Bool, readsDisk: Bool = true) {
+        showsOwnIcon = false
         if name.font?.pointSize != labelSize {
             name.font = .systemFont(ofSize: labelSize)
             labelHeightConstraint?.constant = Self.labelHeight(labelSize)
@@ -837,7 +885,10 @@ final class GridTile: NSCollectionViewItem {
                 self.setThumbSize(nil)
             }
         }
-        if entry.kind == .file, isImageName(name: entry.name) {
+        if !readsDisk {
+            thumb.image = Icons.icon(for: entry)
+            setThumbSize(cell * (entry.kind == .folder ? 0.46 : entry.kind == .package ? 0.5 : 0.34))
+        } else if entry.kind == .file, isImageName(name: entry.name) {
             let px = Int(cell * scale)
             thumb.image = Icons.icon(for: entry)
             setThumbSize(thumbH * 0.34)
@@ -848,7 +899,8 @@ final class GridTile: NSCollectionViewItem {
                 self.setThumbSize(nil)
             }
         } else {
-            thumb.image = Icons.icon(for: entry, path: path)
+            showsOwnIcon = entry.kind != .file
+            thumb.image = Icons.icon(for: entry, path: path, pixels: Int(cell * 0.5 * scale))
             // captools: folder icon at 46% of the tile, other files 34%.
             setThumbSize(cell * (entry.kind == .folder ? 0.46 : 0.34))
             // Files get Quick Look thumbnails (PDF, video, docs…). Apps and
@@ -1003,6 +1055,9 @@ final class ListCell: NSTableCellView {
         alphaValue = hidden ? 0.55 : 1
     }
 
+    /// The item's own icon, which arrived after the row was drawn.
+    func setIcon(_ image: NSImage) { icon.image = image }
+
     /// Tag colours that arrived after the row was drawn.
     func setTagColors(_ colors: [NSColor]) {
         guard colors != tagColors else { return }
@@ -1064,8 +1119,20 @@ final class ListRowView: NSTableRowView {
 /// user's "Show all filename extensions" setting. Operations always use the
 /// real name.
 func displayName(_ entry: EntryRow, path: String) -> String {
-    entry.kind == .file ? (path as NSString).lastPathComponent : FileManager.default.displayName(atPath: path)
+    if entry.kind == .file { return (path as NSString).lastPathComponent }
+    // Asking the system reads the disk, and this runs for every folder row
+    // drawn; the answer only changes with the name (and so the path).
+    if let hit = displayNames.object(forKey: path as NSString) { return hit as String }
+    let name = FileManager.default.displayName(atPath: path)
+    displayNames.setObject(name as NSString, forKey: path as NSString)
+    return name
 }
+
+private let displayNames: NSCache<NSString, NSString> = {
+    let c = NSCache<NSString, NSString>()
+    c.countLimit = 20000
+    return c
+}()
 
 /// "12 selected" pill that follows the pointer during box selection.
 final class SelectionBadge: NSView {

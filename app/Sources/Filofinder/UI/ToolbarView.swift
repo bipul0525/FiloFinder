@@ -229,6 +229,7 @@ final class ToolbarView: DraggableBackgroundView {
             menu.addItem(i)
         }
         item("Show Hidden Files", #selector(FM.toggleHidden(_:)), on: fm.showsHidden, key: ".", mods: [.command, .shift])
+        item("Thumbnails on Network Drives", #selector(FM.toggleNetworkThumbnails(_:)), on: fm.networkThumbnails)
         menu.addItem(.separator())
         item("Folder Tree", #selector(FM.toggleTree(_:)), on: fm.showTree)
         item("Preview Pane", #selector(FM.togglePreview(_:)), on: fm.showPreview)

@@ -24,11 +24,20 @@ building the FiloBroot fork. Thank you.
 
 ## v0.1.3: speed
 
-1. Expand tree folders in the background, with a Rust call that lists subfolders only.
-2. Update a listing with what changed on disk, without re-listing the whole folder or losing scroll position.
-3. Remove the remaining file-system calls from the main thread.
-4. Skip thumbnails on network drives (a setting, on by default for network volumes).
-5. Faster launch: show the first folder before building anything else.
+| Change | Effect |
+|---|---|
+| The folder tree lists subfolders in the background, with a Rust call that reads folders only | Expanding or revealing a folder never blocks the window, even on a slow drive |
+| A folder that changes on disk is compared with what is on screen | Nothing is redrawn if no row changed; only the changed rows if sizes or dates changed; a reload (keeping scroll position) only if items were added or removed |
+| The folder watcher ignores changes to the folder's own metadata, and reports at most about every 2 s during a long burst | No re-reading for every file of an install or unzip |
+| Icons of apps and folders are read and first drawn in the background | Opening a folder of apps no longer stalls the window (it took about 15 ms per app on the main thread) |
+| Folder display names are cached | No disk read per folder row while scrolling |
+| Thumbnails and custom icons are off on network drives by default (View Options → Thumbnails on Network Drives) | Browsing a NAS reads only the file list |
+| The first folder is read while the window is being built | The window opens with its files in place, not empty |
+
+Still open: launch takes about 445 ms to the first fully drawn frame (the window appears at about
+305 ms). Nearly all of it is inside AppKit (starting the app, the first layout and the first draw),
+and a release build is no faster than a debug build. Getting under the 300 ms budget means building
+fewer views before the first frame.
 
 ## v0.2: lightweight features
 
