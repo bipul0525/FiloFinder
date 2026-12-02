@@ -526,6 +526,12 @@ extension NSEvent {
 /// visible part of `view` in the key window. Asks the window (not an event),
 /// so it is right at any time, including in the middle of a scroll.
 func pointerLocation(in view: NSView) -> NSPoint? {
+    #if DEBUG
+    if let fake = DebugTests.pointerInWindow {
+        let p = view.convert(fake, from: nil)
+        return view.visibleRect.contains(p) ? p : nil
+    }
+    #endif
     guard let window = view.window, window.isKeyWindow else { return nil }
     let p = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
     return view.visibleRect.contains(p) ? p : nil
@@ -636,7 +642,9 @@ final class GridCollectionView: NSCollectionView {
     override func mouseExited(with event: NSEvent) { setHoveredItem(-1) }
 
     func updateHover() {
-        setHoveredItem(pointerLocation(in: self).flatMap { indexPathForItem(at: $0)?.item } ?? -1)
+        // Asked of the layout, not the collection view: right after a
+        // scroll the tile under the pointer may not have been created yet.
+        setHoveredItem(pointerLocation(in: self).flatMap { (collectionViewLayout as? CaptoolsGridLayout)?.item(at: $0) } ?? -1)
     }
 
     private func setHoveredItem(_ new: Int) {
@@ -743,12 +751,18 @@ final class CaptoolsGridLayout: NSCollectionViewLayout {
         return a
     }
 
+    /// The item whose tile covers `point`, if any (pure arithmetic).
+    func item(at point: NSPoint) -> Int? {
+        guard point.x >= pad, point.y >= pad else { return nil }
+        let col = Int((point.x - pad) / (cellWidth + gap)), row = Int((point.y - pad) / (rowHeight + gap))
+        let item = row * columns + col
+        return col < columns && item < count && frame(for: item).contains(point) ? item : nil
+    }
+
     /// Drop targeting: the tile under the pointer (→ "drop on"), or the end
     /// of the list (→ drop into the current folder).
     override func layoutAttributesForDropTarget(at point: NSPoint) -> NSCollectionViewLayoutAttributes? {
-        let col = Int((point.x - pad) / (cellWidth + gap)), row = Int((point.y - pad) / (rowHeight + gap))
-        let item = row * columns + col
-        if col >= 0, col < columns, row >= 0, item < count, frame(for: item).contains(point) {
+        if let item = item(at: point) {
             return attributes(for: item)
         }
         let gapAttrs = NSCollectionViewLayoutAttributes(forInterItemGapBefore: IndexPath(item: count, section: 0))
@@ -775,8 +789,10 @@ final class GridTile: NSCollectionViewItem {
     private(set) var path = ""
     private var previewing = false
     var labelSize: CGFloat = 10
-    private var labelHeightConstraint: NSLayoutConstraint?
-    private var thumbHeightConstraint: NSLayoutConstraint?
+    /// Height of the thumbnail area (cell × 0.75).
+    private var thumbAreaHeight: CGFloat = 75
+    /// Side of the icon inside it; nil = fill the area (image thumbnails).
+    private var thumbSide: CGFloat?
 
     /// Names wrap onto up to two lines, like Finder, so larger text stays readable.
     static func labelHeight(_ size: CGFloat) -> CGFloat { (size * 1.25 * 2 + 2).rounded(.up) }
@@ -785,8 +801,12 @@ final class GridTile: NSCollectionViewItem {
     private var displayText = ""
     private var tagColors: [NSColor] = []
 
+    // Laid out by hand, with no constraints. A grid creates a tile for
+    // every visible item and reconfigures them all the time while
+    // scrolling; solving constraints for each one was a large part of that.
     override func loadView() {
-        let root = NSView()
+        let root = TileView()
+        root.onLayout = { [weak self] in self?.layoutTile() }
         root.wantsLayer = true
         root.layer?.cornerRadius = 8
         thumbBox.wantsLayer = true
@@ -804,48 +824,36 @@ final class GridTile: NSCollectionViewItem {
         name.maximumNumberOfLines = 2
         name.cell?.truncatesLastVisibleLine = true
         name.usesSingleLineMode = false
-        for v in [thumbBox, thumb, name] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-        }
-        root.addSubview(thumbBox)
+        name.wantsLayer = true
+        name.layer?.cornerRadius = 5
         backdrop.wantsLayer = true
         backdrop.layer?.cornerRadius = 8
-        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(thumbBox)
         thumbBox.addSubview(backdrop)
         thumbBox.addSubview(thumb)
         root.addSubview(name)
-        NSLayoutConstraint.activate([
-            thumbBox.topAnchor.constraint(equalTo: root.topAnchor),
-            thumbBox.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            thumbBox.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            name.topAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: 4),
-            // Finder: the selection backdrop hugs the icon, with a little padding.
-            backdrop.centerXAnchor.constraint(equalTo: thumb.centerXAnchor),
-            backdrop.centerYAnchor.constraint(equalTo: thumb.centerYAnchor),
-            backdrop.widthAnchor.constraint(equalTo: thumb.widthAnchor, constant: 12).withPriority(.defaultHigh),
-            backdrop.heightAnchor.constraint(equalTo: thumb.heightAnchor, constant: 12).withPriority(.defaultHigh),
-            backdrop.widthAnchor.constraint(lessThanOrEqualTo: thumbBox.widthAnchor),
-            backdrop.heightAnchor.constraint(lessThanOrEqualTo: thumbBox.heightAnchor),
-            thumb.centerXAnchor.constraint(equalTo: thumbBox.centerXAnchor),
-            thumb.centerYAnchor.constraint(equalTo: thumbBox.centerYAnchor),
-            thumb.widthAnchor.constraint(lessThanOrEqualTo: thumbBox.widthAnchor, constant: -6),
-            thumb.heightAnchor.constraint(lessThanOrEqualTo: thumbBox.heightAnchor, constant: -6),
-            // Centred and hugging its text, so the selection pill wraps the name (Finder).
-            name.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            name.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 6),
-            name.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -6),
-        ])
-        // The thumbnail area has a fixed height (cell × 0.75); the name sits
-        // below it and is only as tall as its text (1–2 lines), so the
-        // selection pill hugs the name like Finder's.
-        thumbHeightConstraint = thumbBox.heightAnchor.constraint(equalToConstant: 75)
-        thumbHeightConstraint?.isActive = true
-        labelHeightConstraint = name.heightAnchor.constraint(lessThanOrEqualToConstant: 14)
-        labelHeightConstraint?.isActive = true
         view = root
         // AppKit builds the drag image (the "ghost") from these outlets.
         imageView = thumb
         textField = name
+    }
+
+    /// The thumbnail area has a fixed height (cell × 0.75) at the top; the
+    /// icon is centred in it with the selection backdrop hugging it (Finder).
+    /// The name sits below, centred, only as wide and tall as its text
+    /// (1–2 lines), so the selection pill wraps the name.
+    private func layoutTile() {
+        let b = view.bounds
+        thumbBox.frame = NSRect(x: 0, y: b.height - thumbAreaHeight, width: b.width, height: thumbAreaHeight)
+        let room = NSSize(width: max(b.width - 6, 0), height: max(thumbAreaHeight - 6, 0))
+        let size = NSSize(width: min(thumbSide ?? room.width, room.width), height: min(thumbSide ?? room.height, room.height))
+        thumb.frame = NSRect(x: ((b.width - size.width) / 2).rounded(), y: ((thumbAreaHeight - size.height) / 2).rounded(),
+                             width: size.width, height: size.height)
+        backdrop.frame = thumb.frame.insetBy(dx: -6, dy: -6).intersection(thumbBox.bounds)
+        let maxWidth = max(b.width - 12, 20), maxHeight = Self.labelHeight(labelSize)
+        let fit = name.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxWidth, height: maxHeight)) ?? .zero
+        let w = min(ceil(fit.width), maxWidth), h = min(ceil(fit.height), maxHeight)
+        name.frame = NSRect(x: ((b.width - w) / 2).rounded(), y: thumbBox.frame.minY - 4 - h, width: w, height: h)
     }
 
     /// The tile shows the item's own icon (folders, apps, links), which is
@@ -860,20 +868,16 @@ final class GridTile: NSCollectionViewItem {
     /// nothing is read from the file or its folder.
     func configure(entry: EntryRow, path: String, cell: CGFloat, previewing: Bool, readsDisk: Bool = true) {
         showsOwnIcon = false
-        if name.font?.pointSize != labelSize {
-            name.font = .systemFont(ofSize: labelSize)
-            labelHeightConstraint?.constant = Self.labelHeight(labelSize)
-        }
+        if name.font?.pointSize != labelSize { name.font = .systemFont(ofSize: labelSize) }
         op?.cancel()
         ThumbnailLoader.shared.cancel(qlRequest)
         qlRequest = nil
         self.path = path
         self.previewing = previewing
-        thumbHeightConstraint?.constant = (cell * 0.75).rounded()
+        thumbAreaHeight = (cell * 0.75).rounded()
         // Narrow no-break spaces pad the pill (Finder) without creating a line break.
         displayText = "\u{202F}" + displayName(entry, path: path) + "\u{202F}"
         tagColors = Tags.colorsFor(path)
-        name.preferredMaxLayoutWidth = max(cell - 12, 20)
         view.alphaValue = entry.hidden ? 0.55 : 1
         let thumbH = cell * 0.75
         let scale = view.window?.backingScaleFactor ?? 2
@@ -909,7 +913,12 @@ final class GridTile: NSCollectionViewItem {
             else if entry.kind == .package { setThumbSize(cell * 0.5) }
         }
         updateLook()
+        layoutTile()
     }
+
+    #if DEBUG
+    var debugHovered: Bool { hovered }
+    #endif
 
     /// Set by the collection view, which tracks the pointer for all tiles.
     func setHovered(_ on: Bool) {
@@ -922,20 +931,15 @@ final class GridTile: NSCollectionViewItem {
         guard colors != tagColors else { return }
         tagColors = colors
         updateLook()
+        layoutTile() // the dots change the name's width
     }
 
-    private var sizeConstraints: [NSLayoutConstraint] = []
-
+    /// nil = fill the thumbnail area. Thumbnails arrive later, so the tile
+    /// is laid out again when this changes after `configure`.
     private func setThumbSize(_ side: CGFloat?) {
-        NSLayoutConstraint.deactivate(sizeConstraints)
-        if let side {
-            sizeConstraints = [thumb.widthAnchor.constraint(equalToConstant: side), thumb.heightAnchor.constraint(equalToConstant: side)]
-        } else {
-            sizeConstraints = [thumb.widthAnchor.constraint(equalTo: thumbBox.widthAnchor, constant: -6),
-                               thumb.heightAnchor.constraint(equalTo: thumbBox.heightAnchor, constant: -6)]
-        }
-        sizeConstraints.forEach { $0.priority = .defaultHigh }
-        NSLayoutConstraint.activate(sizeConstraints)
+        guard side != thumbSide else { return }
+        thumbSide = side
+        view.needsLayout = true
     }
 
     override var isSelected: Bool { didSet { updateLook() } }
@@ -947,8 +951,6 @@ final class GridTile: NSCollectionViewItem {
         // During a selection box AppKit only sets highlightState; treat it as
         // the selection the user will get on release.
         let selected = highlightState == .forSelection || (isSelected && highlightState != .forDeselection)
-        name.wantsLayer = true
-        name.layer?.cornerRadius = 5
         name.layer?.backgroundColor = selected ? accent.cgColor : NSColor.clear.cgColor
         name.attributedStringValue = Tags.label(displayText, colors: tagColors, font: .systemFont(ofSize: labelSize),
                                                 textColor: selected ? .white : .labelColor.withAlphaComponent(0.85),
@@ -980,6 +982,22 @@ final class GridTile: NSCollectionViewItem {
         ThumbnailLoader.shared.cancel(qlRequest)
         qlRequest = nil
         thumb.image = nil
+    }
+}
+
+/// Root view of a grid tile: tells the tile when to place its subviews.
+final class TileView: NSView {
+    var onLayout: () -> Void = {}
+
+    override func layout() {
+        super.layout()
+        onLayout()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsLayout = true }
     }
 }
 

@@ -12,7 +12,9 @@ private final class PaneRingView: NSView {
 /// never because the pointer passed over it.
 final class PaneView: NSView {
     let side: Side
-    let header: PanelHeader
+    /// Split view only, so it is built the first time split view is used.
+    private var header: PanelHeader?
+    private let column = NSStackView()
     let panel: FilePanel
     let footer = StatusBarView()
     private unowned let fm: FileManagerWindowController
@@ -21,11 +23,11 @@ final class PaneView: NSView {
     init(fm: FileManagerWindowController, side: Side) {
         self.fm = fm
         self.side = side
-        header = PanelHeader(fm: fm, side: side)
         panel = FilePanel(fm: fm, side: side)
         super.init(frame: .zero)
         footer.translatesAutoresizingMaskIntoConstraints = false
-        let column = NSStackView(views: [header, panel, footer])
+        column.addArrangedSubview(panel)
+        column.addArrangedSubview(footer)
         column.orientation = .vertical
         column.spacing = 0
         column.distribution = .fill
@@ -34,7 +36,6 @@ final class PaneView: NSView {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
-        header.heightAnchor.constraint(equalToConstant: 36).isActive = true
         footer.heightAnchor.constraint(equalToConstant: 24).isActive = true
         panel.setContentHuggingPriority(.init(1), for: .vertical)
         addSubview(column)
@@ -64,11 +65,28 @@ final class PaneView: NSView {
     /// panes, which must not reload either file list.
     func updateFocus() {
         let split = fm.splitMode
-        header.isHidden = !split
-        if split { header.update() }
+        if split {
+            let header = self.header ?? makeHeader()
+            header.isHidden = false
+            header.update()
+        } else {
+            header?.isHidden = true
+        }
         ring.isHidden = !(split && fm.focused == side)
         ring.layer?.borderColor = side.tone.color.withAlphaComponent(0.7).cgColor
         panel.focusChanged()
+    }
+
+    private func makeHeader() -> PanelHeader {
+        let header = PanelHeader(fm: fm, side: side)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        column.insertArrangedSubview(header, at: 0)
+        NSLayoutConstraint.activate([
+            header.widthAnchor.constraint(equalTo: column.widthAnchor),
+            header.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        self.header = header
+        return header
     }
 
     /// Clicks on the pane's own chrome (status bar, empty header space).

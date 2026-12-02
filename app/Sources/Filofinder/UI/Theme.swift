@@ -226,7 +226,7 @@ final class NavCapsule: NSView {
 /// Colour of a place, shared by the sidebar and tabs: each top-level
 /// location has its own hue and everything inside it inherits it.
 enum PlaceColor {
-    private static var table: [(String, NSColor)] {
+    private static let table: [(String, NSColor)] = {
         let home = Tab.home
         func h(_ p: String) -> String { (home as NSString).appendingPathComponent(p) }
         return [
@@ -234,6 +234,21 @@ enum PlaceColor {
             (h("Pictures"), .systemOrange), (h("Movies"), .systemPink), (h("Music"), .systemRed),
             ("/Applications", .systemMint), (Tab.trashPath, .systemGray), (home, .systemBlue),
         ]
+    }()
+
+    /// Finished sidebar icons by place, symbol and strength. Every row of
+    /// the tree asks for one, and there are only a handful of distinct ones.
+    private static var sidebarIcons: [String: NSImage] = [:]
+
+    /// The tinted icon for a tree row (see `color(for:)`, `muted`, `icon`).
+    static func sidebarIcon(_ symbol: String, path: String, strength: CGFloat) -> NSImage? {
+        let place = table.filter { path == $0.0 || path.hasPrefix($0.0 + "/") }.max { $0.0.count < $1.0.count }?.0 ?? ""
+        // The colours are fixed when the image is made, so light and dark get their own.
+        let key = "\(symbol)|\(place)|\(strength)|\(NSApp.effectiveAppearance.name.rawValue)"
+        if let hit = sidebarIcons[key] { return hit }
+        let image = icon(symbol, color: muted(color(for: path), strength: strength))
+        sidebarIcons[key] = image
+        return image
     }
 
     /// Deepest matching place wins (Downloads beats Home).

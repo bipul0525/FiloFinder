@@ -35,7 +35,9 @@ enum MainMenu {
         add(file, titled: "File", to: main)
 
         let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: #selector(FM.undoAction(_:)), keyEquivalent: "z")
+        let undo = NSMenuItem(title: "Undo", action: #selector(UndoRouter.undo(_:)), keyEquivalent: "z")
+        undo.target = UndoRouter.shared
+        edit.addItem(undo)
         edit.addItem(.separator())
         // Cut, Copy, Paste and Select All send the standard actions, so a
         // text field being edited (Go to Folder, the filter) handles them
@@ -102,6 +104,31 @@ enum MainMenu {
         NSApp.windowsMenu = window
 
         return main
+    }
+
+    /// Edit → Undo. It has its own target because macOS switches off every
+    /// menu item that would be handled by a window with a sheet on it, and
+    /// Undo has to keep working in the Go to Folder sheet's text field.
+    final class UndoRouter: NSObject, NSMenuItemValidation {
+        static let shared = UndoRouter()
+
+        private var controller: FM? {
+            (NSApp.mainWindow ?? NSApp.keyWindow)?.windowController as? FM
+        }
+
+        /// Typing while a text field is being edited, else the last file operation.
+        @objc func undo(_ sender: Any?) {
+            if let editor = FM.textBeingEdited { editor.undoManager?.undo() } else { controller?.ops.undo() }
+        }
+
+        func validateMenuItem(_ item: NSMenuItem) -> Bool {
+            if let editor = FM.textBeingEdited {
+                item.title = "Undo"
+                return editor.undoManager?.canUndo ?? false
+            }
+            item.title = controller?.ops.undoTitle.map { "Undo \($0)" } ?? "Undo"
+            return controller?.ops.canUndo ?? false
+        }
     }
 
     private static func add(_ submenu: NSMenu, titled title: String, to main: NSMenu) {

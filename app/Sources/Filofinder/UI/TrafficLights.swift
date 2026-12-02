@@ -13,6 +13,7 @@ final class TrafficLights {
     private weak var window: NSWindow?
     private let barHeight: CGFloat
     private var observers: [NSObjectProtocol] = []
+    private var keyValueObservers: [NSKeyValueObservation] = []
     private var placing = false
     /// Left edge of the close button and the step between buttons, as in
     /// Mac apps that have a toolbar.
@@ -29,10 +30,22 @@ final class TrafficLights {
                 self?.place()
             })
         }
+        // didUpdate arrives at the end of every pass of the event loop,
+        // before the window is redrawn. It is the safety net: AppKit can
+        // swap a button for a new one (it does so for the zoom button when
+        // the title changes), and a new button has no frame observer on it.
+        // Checking three frames costs next to nothing.
         for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification,
-                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didUpdateNotification] {
             observers.append(nc.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in self?.place() })
         }
+        // Setting the title or the represented file makes AppKit put the
+        // zoom button back where it wants it, without a frame notification.
+        keyValueObservers = [
+            window.observe(\.title) { [weak self] _, _ in self?.place() },
+            window.observe(\.representedURL) { [weak self] _, _ in self?.place() },
+        ]
         place()
     }
 

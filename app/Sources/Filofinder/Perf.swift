@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 
 /// Launch timing for the speed budgets (docs/PERF.md). Off unless the app is
 /// started with FILOFINDER_PERF=1, so it costs nothing normally.
@@ -12,7 +13,35 @@ enum Perf {
         reported = true
         mark("first listing")
         // Two turns of the run loop later the window has drawn with it.
-        DispatchQueue.main.async { DispatchQueue.main.async { mark("first frame") } }
+        DispatchQueue.main.async { DispatchQueue.main.async { mark("first frame"); printTotals() } }
+    }
+
+    // Totals for work done in many small pieces (creating rows and tiles).
+    private static var totals: [String: (ms: Double, count: Int)] = [:]
+
+    /// Adds the time `work` takes to the running total for `label`.
+    @inline(__always)
+    static func measure<T>(_ label: String, _ work: () -> T) -> T {
+        guard enabled else { return work() }
+        let t = CFAbsoluteTimeGetCurrent()
+        let result = work()
+        let old = totals[label] ?? (0, 0)
+        totals[label] = (old.ms + (CFAbsoluteTimeGetCurrent() - t) * 1000, old.count + 1)
+        return result
+    }
+
+    /// Marks the moment the drawing done in this turn of the run loop has
+    /// been handed to the window server (the frame the user is about to see).
+    static func afterNextCommit(_ label: String) {
+        guard enabled else { return }
+        CATransaction.setCompletionBlock { mark(label) }
+    }
+
+    static func printTotals() {
+        guard enabled else { return }
+        for (label, total) in totals.sorted(by: { $0.key < $1.key }) {
+            FileHandle.standardError.write(Data(String(format: "[perf]   %@: %.1f ms in %d calls\n", label, total.ms, total.count).utf8))
+        }
     }
 
     /// Prints the time since the process was created (not since `main`, so

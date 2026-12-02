@@ -25,7 +25,8 @@ final class Tab {
     var pinnedPath: String?
     var isPinned: Bool { pinnedPath != nil }
 
-    static var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    // Looked up once: these are asked for on every refresh and every tree row.
+    static let home: String = FileManager.default.homeDirectoryForCurrentUser.path
 
     init(path: String = Tab.home) {
         self.path = path
@@ -34,10 +35,9 @@ final class Tab {
     /// A tag-results tab ("tag:Red"): rows are files from anywhere.
     var isVirtual: Bool { Tags.tag(fromPath: path) != nil }
 
-    static var trashPath: String {
+    static let trashPath: String =
         (try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false))?.path
             ?? (home as NSString).appendingPathComponent(".Trash")
-    }
     var isTrash: Bool { path == Tab.trashPath }
 
     var name: String {

@@ -17,7 +17,7 @@ building the FiloBroot fork. Thank you.
 | Sidebar highlight jumped between two rows for the same folder | The row you clicked keeps the highlight |
 | Hover highlight stuck on the wrong row while scrolling | Hover is worked out from the pointer position, including during scrolling (list and grid) |
 | Close/minimise/zoom buttons sat too high and too close to the corner | They are placed on the toolbar's centre line. A system toolbar was not used, because it covers our toolbar and takes its clicks |
-| ⌘C ⌘X ⌘V ⌘A ⌘Z didn't work in text fields (Go to Folder, filter) | The Edit menu sends the standard actions, so a focused text field handles them first |
+| ⌘C ⌘X ⌘V ⌘A ⌘Z didn't work in text fields (Go to Folder, filter) | The Edit menu sends the standard actions, so a focused text field handles them first. Undo has its own target, because macOS switches off menu items handled by a window that has a sheet on it |
 | First row hidden under the column header in list view after opening a folder | Scrolling to the top accounts for the header |
 | Menu items never greyed out or showed a tick (Paste, Undo, Show Hidden Files…) | Menu validation is connected |
 | Thumbnails could download files kept only in Dropbox, OneDrive or Google Drive | Files whose contents are not on this Mac are skipped, as iCloud files already were |
@@ -34,10 +34,24 @@ building the FiloBroot fork. Thank you.
 | Thumbnails and custom icons are off on network drives by default (View Options → Thumbnails on Network Drives) | Browsing a NAS reads only the file list |
 | The first folder is read while the window is being built | The window opens with its files in place, not empty |
 
-Still open: launch takes about 445 ms to the first fully drawn frame (the window appears at about
-305 ms). Nearly all of it is inside AppKit (starting the app, the first layout and the first draw),
-and a release build is no faster than a debug build. Getting under the 300 ms budget means building
-fewer views before the first frame.
+### Launch
+
+Launch to the first drawn frame went from about 420 ms to about 305 ms (warm, release build,
+Apple M2; the budget is 300 ms). The window is on screen at about 230 ms.
+
+| Change | Why it helps |
+|---|---|
+| Tree rows and grid tiles place their own subviews, with no constraints | The constraint solver was most of the cost of building a row or a tile. Also makes scrolling and expanding cheaper |
+| The tree waits a moment for its listings at launch | It is built once, already open at the first folder, not built collapsed and rebuilt |
+| The right pane, the preview pane and the split-view headers are built when first shown | Most launches never show them |
+| File rows are created once, by one layout pass, after the folder is filled in | They used to be built by the first layout and thrown away by the reload that followed |
+| The window is only laid out on the spot when a panel appears or goes | That used to happen on every folder change |
+| Toolbar and sidebar symbols are drawn once in the background while AppKit starts | The main thread finds them ready |
+| Sidebar icons, the home folder and the Trash location are looked up once | They were recomputed for every tree row |
+
+About 130 ms of what is left is AppKit starting up and creating the window, before any of our
+code builds a view. The very first launch after an install or update is slower (around a second),
+because macOS checks the new app before running it.
 
 ## v0.2: lightweight features
 

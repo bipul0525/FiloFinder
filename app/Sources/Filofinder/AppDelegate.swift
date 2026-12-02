@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
         }
         Perf.mark("window shown")
+        Perf.afterNextCommit("first commit")
         askForDiskAccessIfNeeded()
         Perf.mark("disk access checked")
         launched = true
@@ -66,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Filofinder browses the whole disk, so ask for Full Disk Access up front.
     private func askForDiskAccessIfNeeded() {
         let env = ProcessInfo.processInfo.environment
-        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, env["FILOFINDER_SNAPSHOT"] == nil, env["FILOFINDER_EDIT_TARGETS"] == nil,
+        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, env["FILOFINDER_SNAPSHOT"] == nil, env["FILOFINDER_EDIT_TARGETS"] == nil, env["FILOFINDER_TEST"] == nil,
               let main = windows.first, let window = main.window else { return }
         let sheet = DiskAccessSheet()
         sheet.onGranted = { [weak main] in
@@ -164,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { report("file list"); controller.focusPath(nil) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { report("Go to Folder"); exit(0) }
         }
+        DebugTests.install(controller, env: env)
         // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
         // bottom-left) prints which view a click at each point would reach.
         if let spec = env["FILOFINDER_HITTEST"] {

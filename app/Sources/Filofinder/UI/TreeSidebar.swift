@@ -302,17 +302,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let rest = node.path == "/" ? path : String(path.dropFirst(node.path.count))
         let comps = rest.split(separator: "/").map(String.init)
         for (i, comp) in comps.enumerated() {
-            guard let known = node.children else {
-                loadChain(from: node, through: Array(comps[i...]), to: path)
+            if node.children == nil, !loadChain(from: node, through: Array(comps[i...]), to: path) {
                 return (node, false)
             }
-            guard let child = known.first(where: { $0.name == comp }) else { return (node, true) }
+            guard let child = node.children?.first(where: { $0.name == comp }) else { return (node, true) }
             expand(node)
             node = child
         }
         // The folder itself is about to be expanded: have its subfolders ready.
-        if node.children == nil {
-            loadChain(from: node, through: [], to: path)
+        if node.children == nil, !loadChain(from: node, through: [], to: path) {
             return (node, false)
         }
         return (node, true)
@@ -326,6 +324,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// The folder `loadChain` is working towards, so repeated `update`
     /// calls don't start the same work again.
     private var chainTarget: String?
+    /// Launch only: how long `update` may wait for the listings it needs,
+    /// so the tree is built once, already open at the first folder, and
+    /// not built collapsed and then rebuilt a moment later.
+    var waitForListings: TimeInterval = 0
 
     private static func subfolders(_ path: String) -> [String] {
         (try? listSubfolders(path: path, showHidden: false)) ?? []
@@ -339,30 +341,49 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     /// Lists `node` and each folder below it on the way to `path` in one
     /// background pass, then fills them in and updates the highlight.
-    private func loadChain(from node: Node, through comps: [String], to path: String) {
-        guard chainTarget != path else { return }
+    /// Returns true if the listings were filled in before returning
+    /// (launch only, see `waitForListings`); the caller carries on.
+    @discardableResult
+    private func loadChain(from node: Node, through comps: [String], to path: String) -> Bool {
+        guard chainTarget != path else { return false }
         chainTarget = path
         let start = node.path
-        listQueue.async { [weak self] in
-            var levels = [Self.subfolders(start)]
-            var current = start
-            for comp in comps {
-                guard levels[levels.count - 1].contains(comp) else { break }
-                current = (current as NSString).appendingPathComponent(comp)
-                levels.append(Self.subfolders(current))
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.chainTarget == path { self.chainTarget = nil }
-                var n = node
-                for (i, names) in levels.enumerated() {
-                    if n.children == nil { n.children = self.makeChildren(names, of: n) }
-                    guard i < comps.count, let next = n.children?.first(where: { $0.name == comps[i] }) else { break }
-                    n = next
-                }
-                self.reloadKeepingHighlight(node)
+        var levels: [[String]] = []     // written by the background block before `ready` is signalled
+        var filled = false              // main thread only
+        let ready = DispatchSemaphore(value: 0)
+        let fill = { [weak self] in
+            guard let self, !filled else { return }
+            filled = true
+            if self.chainTarget == path { self.chainTarget = nil }
+            var n = node
+            for (i, names) in levels.enumerated() {
+                if n.children == nil { n.children = self.makeChildren(names, of: n) }
+                guard i < comps.count, let next = n.children?.first(where: { $0.name == comps[i] }) else { break }
+                n = next
             }
         }
+        listQueue.async { [weak self] in
+            var found = [Self.subfolders(start)]
+            var current = start
+            for comp in comps {
+                guard found[found.count - 1].contains(comp) else { break }
+                current = (current as NSString).appendingPathComponent(comp)
+                found.append(Self.subfolders(current))
+            }
+            levels = found
+            ready.signal()
+            DispatchQueue.main.async {
+                guard !filled else { return }
+                fill()
+                self?.reloadKeepingHighlight(node)
+            }
+        }
+        if waitForListings > 0, ready.wait(timeout: .now() + waitForListings) == .success {
+            fill()
+            outline.reloadItem(node, reloadChildren: true)
+            return true
+        }
+        return false
     }
 
     /// Subfolders of a folder the user expanded by hand.
@@ -457,11 +478,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
         if node.isGroup {
-            let cell = outlineView.makeView(withIdentifier: .init("group"), owner: self) as? NSTableCellView ?? makeCell(group: true)
+            let cell = outlineView.makeView(withIdentifier: .init("group"), owner: self) as? NSTableCellView ?? makeGroupCell()
             cell.textField?.stringValue = node.name
             return cell
         }
-        let cell = outlineView.makeView(withIdentifier: .init("node"), owner: self) as? TreeCell ?? makeCell(group: false) as! TreeCell
+        let cell = outlineView.makeView(withIdentifier: TreeCell.id, owner: self) as? TreeCell ?? TreeCell()
         cell.textField?.stringValue = node.name
         if let tagColor = Tags.tag(fromPath: node.path).flatMap(Tags.color(named:)) {
             // Pre-coloured (non-template) dot: the sidebar style would recolour a template image.
@@ -474,12 +495,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             // Each place has its own colour; subfolders inherit it (Downloads → green…).
             // Muted: top-level places get a soft tint; subfolders an even softer outline.
             let sub = node.symbol == "folder"
-            cell.imageView?.image = PlaceColor.icon(node.symbol,
-                                                    color: PlaceColor.muted(PlaceColor.color(for: node.path),
-                                                                            strength: sub ? 0.65 : 0.8))
+            cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8)
             cell.imageView?.contentTintColor = nil
         }
-        (cell as? TreeCell)?.addButton.isEnabled = Tags.tag(fromPath: node.path) == nil
+        cell.canAddFolder = Tags.tag(fromPath: node.path) == nil
         cell.toolTip = node.path
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
         let previewable = showPreviews && Tags.tag(fromPath: node.path) == nil && node.symbol != "trash"
@@ -488,47 +507,20 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         return cell
     }
 
-    private func makeCell(group: Bool) -> NSTableCellView {
-        let cell: NSTableCellView = group ? NSTableCellView() : TreeCell()
-        cell.identifier = .init(group ? "group" : "node")
+    private func makeGroupCell() -> NSTableCellView {
+        let cell = NSTableCellView()
+        cell.identifier = .init("group")
         let text = NSTextField(labelWithString: "")
         text.lineBreakMode = .byTruncatingMiddle
         text.translatesAutoresizingMaskIntoConstraints = false
+        text.font = .systemFont(ofSize: 11, weight: .semibold)
+        text.textColor = .secondaryLabelColor
         cell.addSubview(text)
         cell.textField = text
-        if group {
-            text.font = .systemFont(ofSize: 11, weight: .semibold)
-            text.textColor = .secondaryLabelColor
-            NSLayoutConstraint.activate([
-                text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-        } else {
-            text.font = .systemFont(ofSize: 12.5)
-            let image = NSImageView()
-            image.unregisterDraggedTypes() // drops go to the outline row
-            image.symbolConfiguration = .init(pointSize: 12.5, weight: .regular)
-            image.contentTintColor = .secondaryLabelColor
-            image.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(image)
-            cell.imageView = image
-            let add = (cell as! TreeCell).addButton
-            let thumbs = (cell as! TreeCell).previewStack
-            cell.addSubview(add)
-            cell.addSubview(thumbs)
-            NSLayoutConstraint.activate([
-                image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                image.widthAnchor.constraint(equalToConstant: 16),
-                text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5),
-                text.trailingAnchor.constraint(lessThanOrEqualTo: thumbs.leadingAnchor, constant: -6),
-                thumbs.trailingAnchor.constraint(lessThanOrEqualTo: add.leadingAnchor, constant: -2),
-                thumbs.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                add.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-                add.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-        }
+        NSLayoutConstraint.activate([
+            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
         return cell
     }
 
@@ -578,43 +570,87 @@ final class TreeOutlineView: NSOutlineView {
     override func selectAll(_ sender: Any?) { onSelectAll() }
 }
 
-/// Tree row with captools' hover-only "New Folder" button.
+/// Tree row: icon, name, folder-preview thumbnails and captools' hover-only
+/// "New Folder" button.
+///
+/// Laid out by hand, with no constraints: a tree shows dozens of these at
+/// launch and builds more with every expansion, and the constraint solver
+/// was most of the cost of a row. The button and the thumbnails are only
+/// created for rows that need them.
 final class TreeCell: NSTableCellView {
+    static let id = NSUserInterfaceItemIdentifier("node")
+
     var onNewFolder: (() -> Void)?
-    let addButton: NSButton
-    /// Folder preview thumbnails (captools tree previews).
-    let previewStack: NSStackView = {
-        let s = NSStackView()
-        s.orientation = .horizontal
-        s.spacing = 3
-        s.translatesAutoresizingMaskIntoConstraints = false
-        s.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        return s
-    }()
+    var canAddFolder = true {
+        didSet { addButton?.isEnabled = canAddFolder }
+    }
+    private let label = NSTextField(labelWithString: "")
+    private let icon = NSImageView()
+    /// Made the first time the pointer enters the row.
+    private var addButton: NSButton?
+    private var thumbs: [TreeThumb] = []
     private var shownPreviews: [String] = []
     private var shownSize: CGFloat = 0
-
-    func setPreviews(_ paths: [String], size: CGFloat) {
-        guard paths != shownPreviews || size != shownSize else { return }
-        shownPreviews = paths
-        shownSize = size
-        previewStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        previewStack.isHidden = paths.isEmpty
-        for path in paths { previewStack.addArrangedSubview(TreeThumb(path: path, size: size)) }
-    }
     private var tracking: NSTrackingArea?
 
+    private static let font = NSFont.systemFont(ofSize: 12.5)
+    private static let labelHeight: CGFloat = {
+        let probe = NSTextField(labelWithString: "Ag")
+        probe.font = font
+        return ceil(probe.fittingSize.height)
+    }()
+
     override init(frame: NSRect) {
-        addButton = UI.iconButton("folder.badge.plus", "New Folder", target: nil, action: nil, size: 20)
         super.init(frame: frame)
-        addButton.isBordered = false
-        addButton.target = self
-        addButton.action = #selector(add)
-        addButton.isHidden = true
+        identifier = Self.id
+        label.font = Self.font
+        label.lineBreakMode = .byTruncatingMiddle
+        icon.unregisterDraggedTypes() // drops go to the outline row
+        icon.symbolConfiguration = .init(pointSize: 12.5, weight: .regular)
+        icon.contentTintColor = .secondaryLabelColor
+        addSubview(icon)
+        addSubview(label)
+        textField = label
+        imageView = icon
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Folder preview thumbnails (captools tree previews).
+    func setPreviews(_ paths: [String], size: CGFloat) {
+        guard paths != shownPreviews || size != shownSize else { return }
+        shownPreviews = paths
+        shownSize = size
+        thumbs.forEach { $0.removeFromSuperview() }
+        thumbs = paths.map { TreeThumb(path: $0, size: size) }
+        thumbs.forEach(addSubview)
+        needsLayout = true
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        needsLayout = true
+    }
+
+    // [icon] name ………… [thumbs] [new-folder button]
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        func centred(_ side: CGFloat) -> CGFloat { ((h - side) / 2).rounded() }
+        icon.frame = NSRect(x: 2, y: centred(16), width: 16, height: 16)
+        // Room for the button is kept whether or not it exists yet, so
+        // nothing moves when it appears.
+        var right = bounds.width - 4 - 20
+        addButton?.frame = NSRect(x: right, y: centred(16), width: 20, height: 16)
+        right -= 2
+        for thumb in thumbs.reversed() {
+            thumb.frame = NSRect(x: right - shownSize, y: centred(shownSize), width: shownSize, height: shownSize)
+            right -= shownSize + 3
+        }
+        if !thumbs.isEmpty { right -= 3 }
+        label.frame = NSRect(x: 23, y: centred(Self.labelHeight), width: max(0, right - 23), height: Self.labelHeight)
+    }
 
     @objc private func add() { onNewFolder?() }
 
@@ -633,11 +669,26 @@ final class TreeCell: NSTableCellView {
         tracking = t
     }
 
-    override func mouseEntered(with event: NSEvent) { addButton.isHidden = false }
-    override func mouseExited(with event: NSEvent) { addButton.isHidden = true }
+    override func mouseEntered(with event: NSEvent) {
+        if addButton == nil {
+            let b = UI.iconButton("folder.badge.plus", "New Folder", target: self, action: #selector(add), size: 20)
+            b.isBordered = false
+            // Placed by `layout`, like everything else in the row.
+            b.removeConstraints(b.constraints)
+            b.translatesAutoresizingMaskIntoConstraints = true
+            b.isEnabled = canAddFolder
+            addSubview(b)
+            addButton = b
+            needsLayout = true
+        }
+        addButton?.isHidden = false
+    }
+
+    override func mouseExited(with event: NSEvent) { addButton?.isHidden = true }
+
     override func prepareForReuse() {
         super.prepareForReuse()
-        addButton.isHidden = true
+        addButton?.isHidden = true
     }
 }
 
@@ -656,8 +707,7 @@ final class TreeThumb: NSImageView {
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
         layer?.borderColor = NSColor.separatorColor.cgColor
-        translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: size), heightAnchor.constraint(equalToConstant: size)])
+        setFrameSize(NSSize(width: size, height: size)) // positioned by TreeCell.layout
         toolTip = (path as NSString).lastPathComponent
         ThumbnailLoader.shared.load(path, pixels: Int(size * 2)) { [weak self] img in
             if let img { self?.image = img; return }

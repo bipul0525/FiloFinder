@@ -74,11 +74,31 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private var breadcrumbs: BreadcrumbBar!
     private var tree: TreeSidebar!
     private var leftPane: PaneView!
-    private var rightPane: PaneView!
+    // The right pane and the preview pane are built the first time they are
+    // shown. Most launches never show them, and every view built before the
+    // first frame is paid for in launch time.
+    private var rightPaneIfBuilt: PaneView?
+    private var rightPane: PaneView {
+        if let pane = rightPaneIfBuilt { return pane }
+        let pane = PaneView(fm: self, side: .right)
+        pane.isHidden = true
+        panes.addArrangedSubview(pane)
+        rightPaneIfBuilt = pane
+        return pane
+    }
     private let panes = TintSplitView()
     /// The focused pane's file view.
     private var panel: FilePanel { (splitMode && focused == .right ? rightPane : leftPane).panel }
-    private var preview: PreviewPaneView!
+    private var previewIfBuilt: PreviewPaneView?
+    private var preview: PreviewPaneView {
+        if let pane = previewIfBuilt { return pane }
+        let pane = PreviewPaneView(fm: self)
+        pane.isHidden = true
+        split.addArrangedSubview(pane)
+        split.setHoldingPriority(.init(250), forSubviewAt: split.arrangedSubviews.count - 1)
+        previewIfBuilt = pane
+        return pane
+    }
     private(set) lazy var ops = FileOps(fm: self)
     /// Live refresh for the folder shown in each pane.
     private var appearanceObservation: NSKeyValueObservation?
@@ -114,8 +134,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let showFirstListing = load(leftTab)
         buildLayout()
         Perf.mark("layout built")
+        tree.waitForListings = 0.03
         showFirstListing(0.05)
         if leftTab.listing == nil { refreshAll() }
+        tree.waitForListings = 0
         Perf.mark("first refresh")
         trafficLights = TrafficLights(window: window, barHeight: Self.toolbarHeight)
     }
@@ -127,18 +149,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     private func buildLayout() {
         guard let content = window?.contentView else { return }
-        toolbar = ToolbarView(fm: self)
+        toolbar = Perf.measure("build toolbar") { ToolbarView(fm: self) }
         tabBar = TabBarView(fm: self)
-        breadcrumbs = BreadcrumbBar(fm: self)
-        tree = TreeSidebar(fm: self)
-        leftPane = PaneView(fm: self, side: .left)
-        rightPane = PaneView(fm: self, side: .right)
-        preview = PreviewPaneView(fm: self)
+        breadcrumbs = Perf.measure("build breadcrumbs") { BreadcrumbBar(fm: self) }
+        tree = Perf.measure("build tree") { TreeSidebar(fm: self) }
+        leftPane = Perf.measure("build file pane") { PaneView(fm: self, side: .left) }
         panes.isVertical = true
         panes.dividerStyle = .thick
         panes.delegate = self
         panes.addArrangedSubview(leftPane)
-        panes.addArrangedSubview(rightPane)
 
         let top = UI.bar(material: .titlebar, height: Self.toolbarHeight)
         toolbar.translatesAutoresizingMaskIntoConstraints = false
@@ -156,10 +175,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         split.delegate = self
         split.addArrangedSubview(tree)
         split.addArrangedSubview(panes)
-        split.addArrangedSubview(preview)
         split.setHoldingPriority(.init(260), forSubviewAt: 0)
         split.setHoldingPriority(.init(200), forSubviewAt: 1)
-        split.setHoldingPriority(.init(250), forSubviewAt: 2)
 
         let body = NSView()
         split.translatesAutoresizingMaskIntoConstraints = false
@@ -219,18 +236,28 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         set { UserDefaults.standard.set(Double(newValue), forKey: "previewWidth") }
     }
     private var restoringWidths = false
+    private var panelsLaidOutFor: [Bool]?
 
     /// Gives visible side panels their remembered width (captools defaults:
     /// tree 220, preview 400) whenever they appear.
     private func restoreSideWidths() {
+        // Only when a panel has appeared or gone: that is the only time the
+        // widths can be off, and finding out means laying the window out on
+        // the spot, which is far too slow to do on every folder change.
+        let shown = [tree.isHidden, previewIfBuilt?.isHidden ?? true, splitMode]
+        guard shown != panelsLaidOutFor else { return }
+        panelsLaidOutFor = shown
         restoringWidths = true
         defer { restoringWidths = false }
         split.layoutSubtreeIfNeeded()
+        // Preview first. A panel that has just been added starts with the
+        // whole width, leaving the file panes none, and the tree's divider
+        // cannot move while there is nothing next to it to take room from.
+        if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width < 200 || abs(preview.frame.width - previewWidth) > 1 {
+            split.setPosition(split.bounds.width - min(max(previewWidth, 200), 700) - split.dividerThickness, ofDividerAt: 1)
+        }
         if !tree.isHidden, tree.frame.width < 80 || abs(tree.frame.width - treeWidth) > 1 {
             split.setPosition(min(max(treeWidth, 80), 540), ofDividerAt: 0)
-        }
-        if !preview.isHidden, preview.frame.width < 200 || abs(preview.frame.width - previewWidth) > 1 {
-            split.setPosition(split.bounds.width - min(max(previewWidth, 200), 700) - split.dividerThickness, ofDividerAt: 1)
         }
     }
 
@@ -288,18 +315,26 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         rightWatcher.watch(splitMode && !(rightTab?.isVirtual ?? true) ? rightTab?.path : nil)
     }
 
+    /// Shows or hides the panels for the current mode.
+    private func showPanels() {
+        tabBar.isHidden = splitMode
+        breadcrumbs.isHidden = splitMode
+        tree.isHidden = splitMode || !showTree
+        if showPreview && !splitMode { preview.isHidden = false } else { previewIfBuilt?.isHidden = true }
+        if splitMode { rightPane.isHidden = false } else { rightPaneIfBuilt?.isHidden = true }
+        split.adjustSubviews()
+        panes.adjustSubviews()
+    }
+
     func refreshAll() {
         updateWatchers()
         // captools: split view hides the tab bar, breadcrumbs, tree and
         // preview pane; each pane gets its own header and status bar.
-        tabBar.isHidden = splitMode
-        breadcrumbs.isHidden = splitMode
-        tree.isHidden = splitMode || !showTree
-        preview.isHidden = splitMode || !showPreview
-        rightPane.isHidden = !splitMode
-        split.adjustSubviews()
-        panes.adjustSubviews()
-        restoreSideWidths()
+        showPanels()
+        // Content first, layout second: the views below only note that
+        // they need new rows, and the one layout pass that follows creates
+        // them. The other way round, the first layout builds rows that
+        // the reload then throws away.
         toolbar.update()
         if !splitMode {
             tabBar.update()
@@ -310,6 +345,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         leftPane.update()
         if splitMode { rightPane.update() }
         if showPreview && !splitMode { preview.update() }
+        Perf.measure("first layout") { restoreSideWidths() }
         updateStatus()
         window?.title = activeTab.name
         window?.representedURL = URL(fileURLWithPath: activeTab.path)
@@ -328,6 +364,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     #if DEBUG
     func debugTreeRows() -> String { tree.debugRows() }
+    var debugPanel: FilePanel { panel }
 
     func debugDumpLayout() -> String {
         func f(_ v: NSView) -> String { "\(type(of: v)) hidden=\(v.isHidden) frame=\(v.frame)" }
@@ -340,8 +377,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// A pane's frame in window coordinates (the toolbar aligns to it).
     func paneFrameInWindow(_ side: Side) -> NSRect? {
-        let pane: NSView = side == .right ? rightPane : leftPane
-        guard !pane.isHidden, pane.window != nil else { return nil }
+        guard let pane: NSView = side == .right ? rightPaneIfBuilt : leftPane, !pane.isHidden, pane.window != nil else { return nil }
         return pane.convert(pane.bounds, to: nil)
     }
 
@@ -351,7 +387,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         // Remember widths the user sets by dragging (visible panels only).
         guard (notification.object as? NSSplitView) === split, !restoringWidths else { return }
         if let tree, !tree.isHidden, tree.frame.width >= 80 { treeWidth = tree.frame.width }
-        if let preview, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
+        if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
     }
 
     /// Makes `side` the target of toolbar and keyboard actions (a click in
@@ -773,12 +809,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     @objc func newFolder(_ sender: Any?) { if requireRealFolder() { ops.newFolder(in: activeTab.path) } }
     @objc func copyItems(_ sender: Any?) { if let p = requireSelection() { ops.copy(p); panel.reloadVisible(); toolbar.update() } }
-    @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPane.panel.reloadVisible(); toolbar.update() } }
+    @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPaneIfBuilt?.panel.reloadVisible(); toolbar.update() } }
     @objc func pasteItems(_ sender: Any?) { if requireRealFolder() { ops.paste(into: activeTab.path) } }
-    /// ⌘Z undoes typing while a text field is being edited, else the last file operation.
-    @objc func undoAction(_ sender: Any?) {
-        if let editor = Self.textBeingEdited { editor.undoManager?.undo() } else { ops.undo() }
-    }
+    /// The toolbar's Undo button. (Edit → Undo goes through `MainMenu.UndoRouter`.)
+    @objc func undoAction(_ sender: Any?) { ops.undo() }
 
     /// The text field editor that has keyboard focus, in this window or in
     /// a sheet on it (Go to Folder), if any.
@@ -889,7 +923,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     @objc func togglePreview(_ sender: Any?) {
         showPreview.toggle()
-        if showPreview { syncPreviewToSelection() } else { previewName = nil; preview.stop() }
+        if showPreview { syncPreviewToSelection() } else { previewName = nil; previewIfBuilt?.stop() }
         refreshAll()
     }
 
@@ -1121,13 +1155,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(setListView(_:)): item.state = viewMode == .list ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off
         case #selector(pasteItems(_:)), #selector(pasteStandard(_:)): return ops.canPaste && !ops.busy
-        case #selector(undoAction(_:)):
-            if let editor = Self.textBeingEdited {
-                item.title = "Undo"
-                return editor.undoManager?.canUndo ?? false
-            }
-            item.title = ops.undoTitle.map { "Undo \($0)" } ?? "Undo"
-            return ops.canUndo
+        case #selector(undoAction(_:)): return ops.canUndo
         case #selector(redoAction(_:)): return false
         case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(copyStandard(_:)), #selector(cutStandard(_:)),
              #selector(moveToBin(_:)),
