@@ -22,7 +22,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     private unowned let fm: FileManagerWindowController
-    private let outline = NSOutlineView()
+    private let outline = TreeOutlineView()
     private var groups: [Node] = []
     private var isSyncing = false
 
@@ -51,6 +51,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.indentationPerLevel = 8
         outline.dataSource = self
         outline.delegate = self
+        outline.onSelectAll = { [weak fm] in fm?.selectAllItems(nil) }
         outline.backgroundColor = .clear
         outline.registerForDraggedTypes([.fileURL])
         outline.draggingDestinationFeedbackStyle = .sourceList
@@ -221,17 +222,35 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             outline.selectRowIndexes([outline.row(forItem: node)], byExtendingSelection: false)
             return
         }
+        // The Trash is its own row. Its folder sits inside the home folder,
+        // so without this the highlight would land on the Home row.
+        if fm.activeTab.isTrash, let node = trashNode {
+            select(node)
+            return
+        }
+        // The same folder can be listed twice (Documents under Favorites and
+        // again under the home row). If the highlighted row already is the
+        // open folder, it stays there; it must not jump to the other copy.
+        let current = outline.item(atRow: outline.selectedRow) as? Node
+        let keep = current.flatMap { !$0.isGroup && $0 !== trashNode && $0.path == path ? $0 : nil }
         for n in autoExpanded.reversed() where !isAncestorOrSelf(n.path, of: path) {
             outline.collapseItem(n)
         }
         autoExpanded.removeAll { !isAncestorOrSelf($0.path, of: path) }
-        guard let target = reveal(path) else { outline.deselectAll(nil); return }
+        guard let target = keep ?? reveal(path) else { outline.deselectAll(nil); return }
         expand(target)
-        let row = outline.row(forItem: target)
-        if row >= 0 {
-            outline.selectRowIndexes([row], byExtendingSelection: false)
-            outline.scrollRowToVisible(row)
-        }
+        select(target)
+    }
+
+    private var trashNode: Node? {
+        groups.lazy.flatMap { $0.children ?? [] }.first { $0.symbol == "trash" }
+    }
+
+    private func select(_ node: Node) {
+        let row = outline.row(forItem: node)
+        guard row >= 0 else { return }
+        outline.selectRowIndexes([row], byExtendingSelection: false)
+        outline.scrollRowToVisible(row)
     }
 
     private func isAncestorOrSelf(_ a: String, of path: String) -> Bool {
@@ -428,12 +447,29 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         FileHandle.standardError.write(Data("[tree] selected row \(row) (\((outline.item(atRow: row) as? Node)?.path ?? "?"))\n".utf8))
     }
 
+    #if DEBUG
+    /// Test hook: every row with its path; "*" marks the highlighted one.
+    func debugRows() -> String {
+        (0..<outline.numberOfRows).map { row in
+            let node = outline.item(atRow: row) as? Node
+            return "\(row == outline.selectedRow ? "*" : " ")\(row) \(node?.isGroup == true ? "[\(node?.name ?? "")]" : node?.path ?? "?")"
+        }.joined(separator: "\n")
+    }
+    #endif
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
         fm.navigate(to: node.path)
     }
+}
+
+/// The sidebar's outline. ⌘A always means "select every file in the open
+/// folder", including right after a folder was clicked here.
+final class TreeOutlineView: NSOutlineView {
+    var onSelectAll: () -> Void = {}
+    override func selectAll(_ sender: Any?) { onSelectAll() }
 }
 
 /// Tree row with captools' hover-only "New Folder" button.

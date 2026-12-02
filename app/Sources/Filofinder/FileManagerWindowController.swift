@@ -2,7 +2,7 @@ import AppKit
 
 /// One Filofinder window: captools' File Manager layout (UI-SPEC §2).
 /// Owns all state; views read it and call back into the action methods.
-final class FileManagerWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
+final class FileManagerWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate, NSMenuItemValidation {
     static let zoomRange: ClosedRange<CGFloat> = 0.5...2.5
 
     // MARK: State
@@ -70,6 +70,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private(set) lazy var quickLook = QuickLookController(fm: self)
     private var activity: String?
     private let split = TintSplitView()
+    private static let toolbarHeight: CGFloat = 40
+    private var trafficLights: TrafficLights?
     private let frameMonitor = FrameMonitor()
     private var frameText = ""
 
@@ -91,6 +93,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         buildLayout()
         load(leftTab)
         refreshAll()
+        trafficLights = TrafficLights(window: window, barHeight: Self.toolbarHeight)
     }
 
     @available(*, unavailable)
@@ -113,7 +116,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         panes.addArrangedSubview(leftPane)
         panes.addArrangedSubview(rightPane)
 
-        let top = UI.bar(material: .titlebar, height: 40)
+        let top = UI.bar(material: .titlebar, height: Self.toolbarHeight)
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         top.addSubview(toolbar)
         pin(toolbar, to: top)
@@ -298,6 +301,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func debugTreeClick(row: Int) { tree.debugClick(row: row) }
 
     #if DEBUG
+    func debugTreeRows() -> String { tree.debugRows() }
+
     func debugDumpLayout() -> String {
         func f(_ v: NSView) -> String { "\(type(of: v)) hidden=\(v.isHidden) frame=\(v.frame)" }
         var out = "split: \(split.frame) divider=\(split.dividerThickness)\n"
@@ -323,14 +328,17 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if let preview, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
     }
 
-    /// Makes `side` the target of toolbar actions (click or hover, captools).
+    /// Makes `side` the target of toolbar and keyboard actions (a click in
+    /// the pane, or Tab). Only the panes' chrome changes; the file lists are
+    /// left alone, so focusing mid-click never rebuilds what was clicked.
     func focus(_ side: Side) {
         let side = splitMode ? side : .left
         guard side != focused else { return }
         focused = side
         toolbar.update()
-        leftPane.update()
-        if splitMode { rightPane.update() }
+        leftPane.updateFocus()
+        if splitMode { rightPane.updateFocus() }
+        updateStatus()
         quickLook.selectionChanged()
         window?.title = activeTab.name
     }
@@ -398,6 +406,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                     if let pane = self.pane(showing: tab) {
                         if !keepSelection { pane.panel.scrollToTop() }
                         self.refreshAll()
+                        Perf.firstListingShown()
                     }
                 case .failure(let error):
                     let denied = "\(error)".contains("not permitted") || "\(error)".contains("Permission denied")
@@ -659,7 +668,23 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func copyItems(_ sender: Any?) { if let p = requireSelection() { ops.copy(p); panel.reloadVisible(); toolbar.update() } }
     @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPane.panel.reloadVisible(); toolbar.update() } }
     @objc func pasteItems(_ sender: Any?) { if requireRealFolder() { ops.paste(into: activeTab.path) } }
-    @objc func undoAction(_ sender: Any?) { ops.undo() }
+    /// ⌘Z undoes typing while a text field is being edited, else the last file operation.
+    @objc func undoAction(_ sender: Any?) {
+        if let editor = Self.textBeingEdited { editor.undoManager?.undo() } else { ops.undo() }
+    }
+
+    /// The text field editor that has keyboard focus, in this window or in
+    /// a sheet on it (Go to Folder), if any.
+    static var textBeingEdited: NSTextView? {
+        (NSApp.keyWindow?.firstResponder as? NSTextView).flatMap { $0.isEditable ? $0 : nil }
+    }
+
+    // The Edit menu sends the standard copy:/cut:/paste:/selectAll: (see
+    // MainMenu). A focused text field takes them; otherwise they arrive here.
+    @objc(copy:) func copyStandard(_ sender: Any?) { copyItems(sender) }
+    @objc(cut:) func cutStandard(_ sender: Any?) { cutItems(sender) }
+    @objc(paste:) func pasteStandard(_ sender: Any?) { pasteItems(sender) }
+    @objc(selectAll:) func selectAllStandard(_ sender: Any?) { selectAllItems(sender) }
     @objc func moveToBin(_ sender: Any?) {
         guard let p = requireSelection() else { return }
         if activeTab.isTrash { ops.deletePermanently(p) } else { ops.moveToTrash(p) }
@@ -987,12 +1012,17 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(togglePreview(_:)): item.state = showPreview ? .on : .off
         case #selector(setListView(_:)): item.state = viewMode == .list ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off
-        case #selector(pasteItems(_:)): return ops.canPaste && !ops.busy
+        case #selector(pasteItems(_:)), #selector(pasteStandard(_:)): return ops.canPaste && !ops.busy
         case #selector(undoAction(_:)):
+            if let editor = Self.textBeingEdited {
+                item.title = "Undo"
+                return editor.undoManager?.canUndo ?? false
+            }
             item.title = ops.undoTitle.map { "Undo \($0)" } ?? "Undo"
             return ops.canUndo
         case #selector(redoAction(_:)): return false
-        case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(moveToBin(_:)),
+        case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(copyStandard(_:)), #selector(cutStandard(_:)),
+             #selector(moveToBin(_:)),
              #selector(deletePermanently(_:)), #selector(duplicateItems(_:)):
             return !activeTab.selection.isEmpty && !ops.busy
         case #selector(renameItem(_:)): return activeTab.selection.count == 1 && !ops.busy

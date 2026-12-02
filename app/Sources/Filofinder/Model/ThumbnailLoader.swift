@@ -82,6 +82,9 @@ final class ThumbnailLoader {
         "\(pixels)|\(path)" as NSString
     }
 
+    /// SF_DATALESS from <sys/stat.h>.
+    private static let datalessFlag: UInt32 = 0x4000_0000
+
     private static func makeThumbnail(_ path: String, pixels: Int) -> NSImage? {
         let url = URL(fileURLWithPath: path)
         // Reading a cloud placeholder would download the whole file.
@@ -89,6 +92,10 @@ final class ThumbnailLoader {
            status != .current {
             return nil
         }
+        // Same for other cloud drives (Dropbox, OneDrive, Google Drive…):
+        // a file whose contents are not on this Mac is marked "dataless".
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_flags & Self.datalessFlag != 0 { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         let options: [CFString: Any] = [

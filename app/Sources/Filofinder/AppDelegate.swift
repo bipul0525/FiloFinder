@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Filofinder browses the whole disk, so ask for Full Disk Access up front.
     private func askForDiskAccessIfNeeded() {
         let env = ProcessInfo.processInfo.environment
-        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, env["FILOFINDER_SNAPSHOT"] == nil,
+        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, env["FILOFINDER_SNAPSHOT"] == nil, env["FILOFINDER_EDIT_TARGETS"] == nil,
               let main = windows.first, let window = main.window else { return }
         let sheet = DiskAccessSheet()
         sheet.onGranted = { [weak main] in
@@ -130,6 +130,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if env["FILOFINDER_SELECT_ALL"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { controller.selectAllItems(nil) }
+        }
+        // Test hook: FILOFINDER_TREE_SEQ="4,12" clicks sidebar rows one
+        // after another and prints the tree (path per row, * = highlighted)
+        // after each folder has opened.
+        if let seq = env["FILOFINDER_TREE_SEQ"] {
+            for (i, row) in seq.split(separator: ",").compactMap({ Int($0) }).enumerated() {
+                let at = 1.0 + Double(i) * 1.2
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) { if row >= 0 { controller.debugTreeClick(row: row) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + at + 0.9) {
+                    FileHandle.standardError.write(Data("[tree] after row \(row): \(controller.activeTab.path)\n\(controller.debugTreeRows())\n".utf8))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(seq.split(separator: ",").count) * 1.2) { exit(0) }
+        }
+        // Test hook: FILOFINDER_EDIT_TARGETS=1 prints which object the Edit
+        // menu's actions would reach, with the file list focused and then
+        // with the Go to Folder sheet open.
+        if env["FILOFINDER_EDIT_TARGETS"] == "1" {
+            let report = { (label: String) in
+                let line = ["copy:", "cut:", "paste:", "selectAll:", "undoAction:"].map { name -> String in
+                    let target = NSApp.target(forAction: Selector(name))
+                    return "\(name)\(target.map { "\(type(of: $0))" } ?? "nil")"
+                }.joined(separator: "  ")
+                let key = NSApp.keyWindow.map { "\(type(of: $0)) first=\($0.firstResponder.map { "\(type(of: $0))" } ?? "nil")" } ?? "none"
+                FileHandle.standardError.write(Data("[edit] \(label) (key window: \(key)): \(line)\n".utf8))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.activate(ignoringOtherApps: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { report("file list"); controller.focusPath(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { report("Go to Folder"); exit(0) }
+        }
+        // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
+        // bottom-left) prints which view a click at each point would reach.
+        if let spec = env["FILOFINDER_HITTEST"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard let frame = controller.window?.contentView?.superview else { return }
+                for pair in spec.split(separator: ";") {
+                    let xy = pair.split(separator: ",").compactMap { Double($0) }
+                    guard xy.count == 2 else { continue }
+                    var view = frame.hitTest(NSPoint(x: xy[0], y: xy[1]))
+                    var chain: [String] = []
+                    while let v = view, chain.count < 4 { chain.append("\(type(of: v))"); view = v.superview }
+                    FileHandle.standardError.write(Data("[hit] \(pair) → \(chain.joined(separator: " < "))\n".utf8))
+                }
+            }
         }
         // Test hook: FILOFINDER_SNAPSHOT=/path.png renders this window to a
         // PNG (no screen-recording permission needed), then quits.

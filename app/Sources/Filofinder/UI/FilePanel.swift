@@ -63,6 +63,35 @@ final class FilePanel: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: gridScroll.contentView)
         gridScroll.contentView.postsBoundsChangedNotifications = true
+        // Scrolling moves rows under a still pointer without any mouse
+        // event, so the hover highlight is recomputed from the pointer.
+        NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification,
+                                               object: listScroll.contentView)
+        listScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(tagColorsLoaded(_:)), name: Tags.colorsLoaded, object: nil)
+    }
+
+    @objc private func listScrolled() { list.updateHover() }
+
+    /// Tag colours are read in the background; paint them on the rows that
+    /// are on screen once they arrive (rows off screen pick them up from the
+    /// cache when they scroll in).
+    @objc private func tagColorsLoaded(_ note: Notification) {
+        guard let paths = note.object as? Set<String> else { return }
+        if fm.viewMode == .grid {
+            for case let tile as GridTile in grid.visibleItems() where paths.contains(tile.path) {
+                tile.setTagColors(Tags.colorsFor(tile.path))
+            }
+        } else {
+            let column = list.column(withIdentifier: .init("name"))
+            guard column >= 0 else { return }
+            let visible = list.rows(in: list.visibleRect)
+            for row in visible.location..<NSMaxRange(visible) {
+                guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) as? ListCell,
+                      paths.contains(cell.path) else { continue }
+                cell.setTagColors(Tags.colorsFor(cell.path))
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -150,7 +179,11 @@ final class FilePanel: NSView {
         if tab.accessDenied { accessView.show(for: tab) }
         applySelection()
         scrolled()
+        list.updateHover()
     }
+
+    /// This pane gained or lost focus: only the toolbar's page label depends on it.
+    func focusChanged() { scrolled() }
 
     /// Repaints visible cells (e.g. after cut marks changed).
     func reloadVisible() {
@@ -165,8 +198,11 @@ final class FilePanel: NSView {
     }
 
     func scrollToTop() {
-        gridScroll.contentView.scroll(to: .zero)
-        listScroll.contentView.scroll(to: .zero)
+        // The top is above zero when the scroll view has an inset (the list's
+        // column header); scrolling to zero would hide the first row under it.
+        for scroll in [gridScroll, listScroll] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentView.contentInsets.top))
+        }
         gridScroll.reflectScrolledClipView(gridScroll.contentView)
         listScroll.reflectScrolledClipView(listScroll.contentView)
     }
@@ -202,6 +238,7 @@ final class FilePanel: NSView {
         let total = max(1, Int(ceil(grid.frame.height / pageH)))
         let current = min(total, Int(clip.bounds.minY / pageH) + 1)
         if fm.focused == side { fm.pageChanged(current: current, total: total) }
+        grid.updateHover()
     }
 
     func page(_ direction: Int) {
@@ -293,6 +330,7 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
                            previewing: fm.previewName == entry.name)
             if fm.isCut(tab.fullPath(entry.name)) { tile.view.alphaValue = 0.45 }
         }
+        tile.setHovered(grid.hoveredItem == indexPath.item)
         return tile
     }
 
@@ -367,9 +405,11 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
         case "check":
             cell.setCheck(tableView.isRowSelected(index))
         case "name":
+            let path = tab.fullPath(entry.name)
             cell.nameFontSize = ListCell.nameSize(fm.textSize)
-            cell.tagColors = Tags.colorsFor(tab.fullPath(entry.name))
-            cell.setName(displayName(entry, path: tab.fullPath(entry.name)), icon: Icons.icon(for: entry, path: tab.fullPath(entry.name)), hidden: entry.hidden || fm.isCut(tab.fullPath(entry.name)))
+            cell.path = path
+            cell.tagColors = Tags.colorsFor(path)
+            cell.setName(displayName(entry, path: path), icon: Icons.icon(for: entry, path: path), hidden: entry.hidden || fm.isCut(path))
         case "type":
             cell.setText(entry.kind == .folder ? "Folder" : (entry.name as NSString).pathExtension.uppercased())
         default:
@@ -379,8 +419,11 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let rv = ListRowView()
+        // Reused, like cells: scrolling a big folder creates no new row views.
+        let rv = tableView.makeView(withIdentifier: ListRowView.id, owner: self) as? ListRowView ?? ListRowView()
+        rv.identifier = ListRowView.id
         rv.previewing = tab.row(row)?.name == fm.previewName
+        rv.hovered = row == list.hoveredRow
         return rv
     }
 
@@ -442,6 +485,15 @@ extension NSEvent {
     }
 }
 
+/// The pointer in `view`'s coordinates, or nil when it is not over the
+/// visible part of `view` in the key window. Asks the window (not an event),
+/// so it is right at any time, including in the middle of a scroll.
+func pointerLocation(in view: NSView) -> NSPoint? {
+    guard let window = view.window, window.isKeyWindow else { return nil }
+    let p = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+    return view.visibleRect.contains(p) ? p : nil
+}
+
 final class ListTableView: NSTableView {
     weak var fm: FileManagerWindowController?
     var side: Side = .left
@@ -450,12 +502,48 @@ final class ListTableView: NSTableView {
         if fm?.handleKey(event) != true { super.keyDown(with: event) }
     }
 
+    /// ⌘A goes through the controller, like every other selection change.
+    override func selectAll(_ sender: Any?) { fm?.selectAllItems(sender) }
+
     var onBoxSelect: ((Int, NSPoint)?) -> Void = { _ in }
 
     override func mouseDown(with event: NSEvent) {
         fm?.focus(side)
         super.mouseDown(with: fm?.multiSelect == true ? event.addingCommand() : event)
         onBoxSelect(nil) // drag-select finished
+    }
+
+    // Hover highlight. One tracking area for the whole list (not one per
+    // row), and the hovered row is always worked out from where the pointer
+    // is, so it stays right while rows scroll under a still pointer.
+    private(set) var hoveredRow = -1
+    private var hoverTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                               owner: self)
+        addTrackingArea(t)
+        hoverTracking = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateHover() }
+    override func mouseMoved(with event: NSEvent) { updateHover() }
+    override func mouseExited(with event: NSEvent) { setHoveredRow(-1) }
+
+    func updateHover() {
+        setHoveredRow(pointerLocation(in: self).map { row(at: $0) } ?? -1)
+    }
+
+    private func setHoveredRow(_ new: Int) {
+        // Row views are reused, so the view at the old index may now show
+        // another row; clear and set by index every time.
+        if hoveredRow != new, hoveredRow >= 0, hoveredRow < numberOfRows {
+            (rowView(atRow: hoveredRow, makeIfNecessary: false) as? ListRowView)?.hovered = false
+        }
+        hoveredRow = new
+        if new >= 0, new < numberOfRows { (rowView(atRow: new, makeIfNecessary: false) as? ListRowView)?.hovered = true }
     }
 
     // Quick Look (Space) for the selected rows.
@@ -486,8 +574,42 @@ final class GridCollectionView: NSCollectionView {
         if fm?.handleKey(event) != true { super.keyDown(with: event) }
     }
 
+    /// ⌘A goes through the controller, like every other selection change.
+    override func selectAll(_ sender: Any?) { fm?.selectAllItems(sender) }
+
     /// Live box-selection feedback: (count, pointer in this view), nil = hide.
     var onBoxSelect: ((Int, NSPoint)?) -> Void = { _ in }
+
+    // Hover highlight: same approach as the list (one tracking area, worked
+    // out from the pointer, correct while scrolling).
+    private(set) var hoveredItem = -1
+    private var hoverTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                               owner: self)
+        addTrackingArea(t)
+        hoverTracking = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { updateHover() }
+    override func mouseMoved(with event: NSEvent) { updateHover() }
+    override func mouseExited(with event: NSEvent) { setHoveredItem(-1) }
+
+    func updateHover() {
+        setHoveredItem(pointerLocation(in: self).flatMap { indexPathForItem(at: $0)?.item } ?? -1)
+    }
+
+    private func setHoveredItem(_ new: Int) {
+        let count = numberOfSections > 0 ? numberOfItems(inSection: 0) : 0
+        if hoveredItem != new, hoveredItem >= 0, hoveredItem < count {
+            (item(at: IndexPath(item: hoveredItem, section: 0)) as? GridTile)?.setHovered(false)
+        }
+        hoveredItem = new
+        if new >= 0, new < count { (item(at: IndexPath(item: new, section: 0)) as? GridTile)?.setHovered(true) }
+    }
 
     override func mouseDown(with event: NSEvent) {
         fm?.focus(side)
@@ -613,7 +735,7 @@ final class GridTile: NSCollectionViewItem {
     private let backdrop = NSView()
     private var op: Operation?
     private var qlRequest: QLThumbnailGenerator.Request?
-    private var path = ""
+    private(set) var path = ""
     private var previewing = false
     var labelSize: CGFloat = 10
     private var labelHeightConstraint: NSLayoutConstraint?
@@ -627,8 +749,7 @@ final class GridTile: NSCollectionViewItem {
     private var tagColors: [NSColor] = []
 
     override func loadView() {
-        let root = HoverView()
-        root.onHover = { [weak self] on in self?.hovered = on; self?.updateLook() }
+        let root = NSView()
         root.wantsLayer = true
         root.layer?.cornerRadius = 8
         thumbBox.wantsLayer = true
@@ -735,6 +856,19 @@ final class GridTile: NSCollectionViewItem {
             if entry.kind == .file { quickLook() }
             else if entry.kind == .package { setThumbSize(cell * 0.5) }
         }
+        updateLook()
+    }
+
+    /// Set by the collection view, which tracks the pointer for all tiles.
+    func setHovered(_ on: Bool) {
+        guard on != hovered else { return }
+        hovered = on
+        updateLook()
+    }
+
+    func setTagColors(_ colors: [NSColor]) {
+        guard colors != tagColors else { return }
+        tagColors = colors
         updateLook()
     }
 
@@ -857,12 +991,24 @@ final class ListCell: NSTableCellView {
     }
 
     var tagColors: [NSColor] = []
+    /// Full path of the row this cell shows (name column only).
+    var path = ""
+    private var nameText = ""
 
     func setName(_ name: String, icon image: NSImage, hidden: Bool) {
+        nameText = name
         label.attributedStringValue = Tags.label(name, colors: tagColors, font: .systemFont(ofSize: nameFontSize),
                                                  textColor: .labelColor, alignment: .left)
         icon.image = image
         alphaValue = hidden ? 0.55 : 1
+    }
+
+    /// Tag colours that arrived after the row was drawn.
+    func setTagColors(_ colors: [NSColor]) {
+        guard colors != tagColors else { return }
+        tagColors = colors
+        label.attributedStringValue = Tags.label(nameText, colors: colors, font: .systemFont(ofSize: nameFontSize),
+                                                 textColor: .labelColor, alignment: .left)
     }
 
     func setText(_ text: String) { label.stringValue = text }
@@ -875,19 +1021,16 @@ final class ListCell: NSTableCellView {
 
 /// captools list row: 6 px accent edge when selected, yellow when previewing.
 final class ListRowView: NSTableRowView {
-    var previewing = false
-    private var hovered = false {
+    static let id = NSUserInterfaceItemIdentifier("ListRow")
+
+    var previewing = false {
+        didSet { if previewing != oldValue { needsDisplay = true } }
+    }
+    /// Set by the table, which tracks the pointer for all rows.
+    var hovered = false {
         didSet { if hovered != oldValue { needsDisplay = true } }
     }
 
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                       owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
     override func prepareForReuse() {
         super.prepareForReuse()
         hovered = false
@@ -922,20 +1065,6 @@ final class ListRowView: NSTableRowView {
 /// real name.
 func displayName(_ entry: EntryRow, path: String) -> String {
     entry.kind == .file ? (path as NSString).lastPathComponent : FileManager.default.displayName(atPath: path)
-}
-
-/// Root view of a grid tile that reports pointer enter/exit (hover effect).
-final class HoverView: NSView {
-    var onHover: (Bool) -> Void = { _ in }
-
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                       owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { onHover(true) }
-    override func mouseExited(with event: NSEvent) { onHover(false) }
 }
 
 /// "12 selected" pill that follows the pointer during box selection.

@@ -1,16 +1,22 @@
 import AppKit
 
+/// The focus ring is drawn over the whole pane, so it must never take
+/// clicks, scrolling or drags away from the views below it.
+private final class PaneRingView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// One side of the window: [header (split only)] / file panel / status bar.
 /// In split view the focused pane gets a ring in its tone (captools: blue
-/// left, amber right), and hovering a pane focuses it.
+/// left, amber right). A pane takes focus when it is clicked (or with Tab),
+/// never because the pointer passed over it.
 final class PaneView: NSView {
     let side: Side
     let header: PanelHeader
     let panel: FilePanel
     let footer = StatusBarView()
     private unowned let fm: FileManagerWindowController
-    private let ring = NSView()
-    private var tracking: NSTrackingArea?
+    private let ring = PaneRingView()
 
     init(fm: FileManagerWindowController, side: Side) {
         self.fm = fm
@@ -50,31 +56,26 @@ final class PaneView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update() {
-        let split = fm.splitMode
-        header.isHidden = !split
-        if split { header.update() }
-        let focused = split && fm.focused == side
-        ring.isHidden = !focused
-        ring.layer?.borderColor = side.tone.color.withAlphaComponent(0.7).cgColor
+        updateFocus()
         panel.reload()
     }
 
-    /// The ring never intercepts clicks.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return hit === ring ? nil : hit
+    /// Header, ring and page label only. Used when focus moves between
+    /// panes, which must not reload either file list.
+    func updateFocus() {
+        let split = fm.splitMode
+        header.isHidden = !split
+        if split { header.update() }
+        ring.isHidden = !(split && fm.focused == side)
+        ring.layer?.borderColor = side.tone.color.withAlphaComponent(0.7).cgColor
+        panel.focusChanged()
     }
 
-    override func updateTrackingAreas() {
-        if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                               owner: self)
-        addTrackingArea(t)
-        tracking = t
-    }
-
-    override func mouseEntered(with event: NSEvent) {
+    /// Clicks on the pane's own chrome (status bar, empty header space).
+    /// The file views and header controls focus the pane themselves.
+    override func mouseDown(with event: NSEvent) {
         if fm.splitMode { fm.focus(side) }
+        super.mouseDown(with: event)
     }
 }
 

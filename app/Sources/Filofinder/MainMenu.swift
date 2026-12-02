@@ -37,13 +37,17 @@ enum MainMenu {
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: #selector(FM.undoAction(_:)), keyEquivalent: "z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(FM.cutItems(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(FM.copyItems(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(FM.pasteItems(_:)), keyEquivalent: "v")
+        // Cut, Copy, Paste and Select All send the standard actions, so a
+        // text field being edited (Go to Folder, the filter) handles them
+        // first. When no text field has focus they reach the window
+        // controller, which applies them to files.
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         let copyPath = NSMenuItem(title: "Copy Path", action: #selector(FM.copyPathAction(_:)), keyEquivalent: "c")
         copyPath.keyEquivalentModifierMask = [.command, .option]
         edit.addItem(copyPath)
-        edit.addItem(withTitle: "Select All", action: #selector(FM.selectAllItems(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Invert Selection", action: #selector(FM.invertSelection(_:)), keyEquivalent: "")
         add(edit, titled: "Edit", to: main)
 
