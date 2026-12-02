@@ -24,9 +24,17 @@ final class TrafficLights {
         self.window = window
         self.barHeight = barHeight
         let nc = NotificationCenter.default
-        for button in buttons {
-            button.postsFrameChangedNotifications = true
-            observers.append(nc.addObserver(forName: NSView.frameDidChangeNotification, object: button, queue: nil) { [weak self] _ in
+        // The buttons, and the title bar that holds them: AppKit puts the
+        // title bar back to its own height when the appearance changes
+        // (light/dark), which moves the buttons with it.
+        var watched: [NSView] = buttons
+        if let titlebar = buttons.first?.superview {
+            watched.append(titlebar)
+            if let container = titlebar.superview { watched.append(container) }
+        }
+        for view in watched {
+            view.postsFrameChangedNotifications = true
+            observers.append(nc.addObserver(forName: NSView.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in
                 self?.place()
             })
         }

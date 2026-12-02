@@ -19,6 +19,7 @@ FILOFINDER_TEST=hover   $B ~/Downloads   # hover highlight follows the pointer, 
 FILOFINDER_TEST=keys    $B ~/Downloads   # ⌘A and ⌘Z act on the Go to Folder field
 FILOFINDER_TEST=buttons $B ~/Downloads   # window buttons stay put (resize, title change, full screen)
 FILOFINDER_TEST=scroll  $B ~/Downloads   # fast scroll, counts dropped frames
+FILOFINDER_TEST=fileops $B /tmp/scratch  # ⌘C ⌘V ⌘Z ⌘D through the menu (use a scratch folder with a file in it)
 ```
 
 Add `-viewMode list` or `-viewMode grid` after the folder to pick the view without changing your own setting.

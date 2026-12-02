@@ -298,6 +298,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             window?.contentView?.needsDisplay = true
             window?.contentView?.subviews.forEach { $0.needsDisplay = true }
         }
+        trafficLights?.place()
     }
 
     /// Something outside Filofinder changed a visible folder: re-list it,

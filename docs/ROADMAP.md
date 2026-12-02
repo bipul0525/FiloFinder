@@ -4,7 +4,9 @@ FiloFinder's direction: **light and fast above everything else.** Every change h
 [speed budgets](PERF.md). We keep our own style, we never remove a feature to fix a bug, and
 installing stays a one-line Terminal command.
 
-## v0.1.2: fixes
+## v0.1.3 (released)
+
+### Fixes
 
 Most of these were found and reported by [@vsenderov](https://github.com/vsenderov) while
 building the FiloBroot fork. Thank you.
@@ -16,13 +18,13 @@ building the FiloBroot fork. Thank you.
 | Opening Trash moved the sidebar highlight to Home | The Trash row is selected directly |
 | Sidebar highlight jumped between two rows for the same folder | The row you clicked keeps the highlight |
 | Hover highlight stuck on the wrong row while scrolling | Hover is worked out from the pointer position, including during scrolling (list and grid) |
-| Close/minimise/zoom buttons sat too high and too close to the corner | They are placed on the toolbar's centre line. A system toolbar was not used, because it covers our toolbar and takes its clicks |
+| Close/minimise/zoom buttons sat too high and too close to the corner | They are placed on the toolbar's centre line. A system toolbar was not used, because it covers our toolbar and takes its clicks. They are put back whenever macOS moves them (title change, light/dark switch, full screen) |
 | ⌘C ⌘X ⌘V ⌘A ⌘Z didn't work in text fields (Go to Folder, filter) | The Edit menu sends the standard actions, so a focused text field handles them first. Undo has its own target, because macOS switches off menu items handled by a window that has a sheet on it |
 | First row hidden under the column header in list view after opening a folder | Scrolling to the top accounts for the header |
 | Menu items never greyed out or showed a tick (Paste, Undo, Show Hidden Files…) | Menu validation is connected |
 | Thumbnails could download files kept only in Dropbox, OneDrive or Google Drive | Files whose contents are not on this Mac are skipped, as iCloud files already were |
 
-## v0.1.3: speed
+### Speed
 
 | Change | Effect |
 |---|---|

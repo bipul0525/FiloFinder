@@ -9,6 +9,8 @@ import AppKit
 ///   keys     ⌘A and ⌘Z act on the Go to Folder text field
 ///   buttons  the window buttons stay put through resize, title change and full screen
 ///   scroll   scrolls the open folder fast and counts dropped frames
+///   fileops  ⌘C ⌘V ⌘Z ⌘D through the menu on the first file of the open folder
+///            (use a scratch folder; the clipboard is put back afterwards)
 enum DebugTests {
     /// Stands in for the real pointer (window coordinates) in `pointerLocation`.
     static var pointerInWindow: NSPoint?
@@ -28,6 +30,7 @@ enum DebugTests {
         case "keys": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { keys(fm) }
         case "buttons": after(1.0) { buttons(fm) }
         case "scroll": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(2.0) { scroll(fm) }
+        case "fileops": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { fileOps(fm) }
         default: break
         }
     }
@@ -134,6 +137,63 @@ enum DebugTests {
         }
     }
 
+    // MARK: file operations through the menu
+
+    private static func fileOps(_ fm: FileManagerWindowController) {
+        guard let window = fm.window else { return }
+        let folder = fm.activeTab.path
+        func names() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted() }
+        // Keep whatever the user had on the clipboard.
+        let pasteboard = NSPasteboard.general
+        let saved: [[(NSPasteboard.PasteboardType, Data)]] = (pasteboard.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        }
+        func finish(_ code: Int32) -> Never {
+            pasteboard.clearContents()
+            pasteboard.writeObjects(saved.map { pairs in
+                let item = NSPasteboardItem()
+                pairs.forEach { item.setData($0.1, forType: $0.0) }
+                return item
+            })
+            exit(code)
+        }
+        func enabled(_ menu: String, key: String, mods: NSEvent.ModifierFlags = .command) -> Bool {
+            let m = NSApp.mainMenu?.items.first { $0.title == menu }?.submenu
+            m?.update()
+            return m?.items.first { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == mods }?.isEnabled ?? false
+        }
+        let start = names()
+        guard let first = fm.activeTab.row(0)?.name else { log("fileops: the folder is empty"); finish(1) }
+        log("fileops: nothing selected: Copy enabled=\(enabled("Edit", key: "c")) Cut enabled=\(enabled("Edit", key: "x")) → \(!enabled("Edit", key: "c") && !enabled("Edit", key: "x") ? "OK" : "WRONG")")
+        fm.activeTab.selection = [first]
+        fm.debugPanel.applySelection()
+        fm.selectionDidChange()
+        log("fileops: \(first) selected: Copy enabled=\(enabled("Edit", key: "c")) Cut enabled=\(enabled("Edit", key: "x")) → \(enabled("Edit", key: "c") && enabled("Edit", key: "x") ? "OK" : "WRONG")")
+        key("c", code: 8, in: window)
+        log("fileops: after ⌘C, Paste enabled=\(enabled("Edit", key: "v")) → \(enabled("Edit", key: "v") ? "OK" : "WRONG")")
+        key("v", code: 9, in: window)
+        after(1.5) {
+            let pasted = names()
+            log("fileops: ⌘V added \(pasted.filter { !start.contains($0) }) → \(pasted.count == start.count + 1 ? "OK" : "WRONG")")
+            log("fileops: Undo enabled=\(enabled("Edit", key: "z")) → \(enabled("Edit", key: "z") ? "OK" : "WRONG")")
+            key("z", code: 6, in: window)
+            after(1.5) {
+                // Undoing a paste asks before it removes the copy; confirm it.
+                if let sheet = window.attachedSheet { NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil); log("fileops: undo showed a sheet: \(sheet)") }
+                log("fileops: ⌘Z removed the copy → \(names() == start ? "OK" : "WRONG (\(names()))")")
+                fm.activeTab.selection = [first]
+                fm.debugPanel.applySelection()
+                fm.selectionDidChange()
+                key("d", code: 2, in: window)
+                after(1.5) {
+                    let duplicated = names()
+                    log("fileops: ⌘D added \(duplicated.filter { !start.contains($0) }) → \(duplicated.count == start.count + 1 ? "OK" : "WRONG")")
+                    finish(0)
+                }
+            }
+        }
+    }
+
     // MARK: window buttons
 
     private static func buttons(_ fm: FileManagerWindowController) {
@@ -162,6 +222,11 @@ enum DebugTests {
         fm.navigate(to: "/Applications")
         after(0.8) {
             check("title changed and another folder opened")
+            let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            NSApp.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+            after(0.6) {
+            check("appearance switched")
+            NSApp.appearance = nil
             window.toggleFullScreen(nil)
             after(2.5) {
                 log("buttons/in full screen: \(window.styleMask.contains(.fullScreen) ? "entered" : "did not enter")")
@@ -171,6 +236,7 @@ enum DebugTests {
                     log("buttons: \(failures == 0 ? "all OK" : "\(failures) FAILED")")
                     exit(0)
                 }
+            }
             }
         }
     }
