@@ -16,6 +16,8 @@ extension DebugTests {
         case "sort": after(1.5) { sort(fm) }
         case "zip": after(1.5) { zipTest(fm) }
         case "update": after(1.0) { update(fm) }
+        case "index": after(1.0) { index(fm) }
+        case "indexboot": after(1.0) { indexBoot(fm) }
         default: break
         }
     }
@@ -199,6 +201,124 @@ extension DebugTests {
                 }
             }
         }
+    }
+
+    // MARK: index
+
+    /// Run with FILOFINDER_INDEX_ROOT=<scratch folder> and FILOFINDER_INDEX_DIR=<empty folder>.
+    private static func index(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        var service: IndexService { IndexService.shared }
+        let root = service.boot.root
+        guard root != "/" else { log("index: set FILOFINDER_INDEX_ROOT to a scratch folder → WRONG"); exit(1) }
+        func found(_ text: String) -> [String] {
+            service.store.search(query: SearchQuery(text: text, foldersOnly: false, filesOnly: false, classes: [], exts: [], minSize: 0,
+                                                    maxSize: 0, after: 0, before: 0, under: "", volumes: [], skipBuried: false, sort: nil,
+                                                    limit: 50, boost: [], home: "", now: 0)).rows.map(\.name).sorted()
+        }
+        func onDisk() -> Int { (fmgr.enumerator(atPath: root)?.allObjects.count ?? 0) + 1 }
+        /// Polls until `condition` holds (or 8 s pass), then reports.
+        func wait(_ label: String, _ condition: @escaping () -> Bool, then: @escaping () -> Void) {
+            var tries = 0
+            func poll() {
+                if condition() { check("index: \(label)", true); then(); return }
+                tries += 1
+                if tries > 80 { check("index: \(label)", false, "state \(service.bootState)"); exit(1) }
+                after(0.1, poll)
+            }
+            poll()
+        }
+        check("index: nothing is built at launch", service.bootState == .missing)
+        service.ensureBootIndex()
+        wait("the first use builds it", { service.bootState == .ready }) {
+            let info = service.store.volumes()[0]
+            check("index: it holds every item on disk", Int(info.entries) == onDisk(), "\(info.entries) vs \(onDisk())")
+            let size = service.folderSize(root + "/Documents")
+            check("index: a folder's size is known", size?.files == 2 && size?.size == 30, "\(String(describing: size))")
+            let builtAt = info.builtAt
+
+            // Changes made while the app runs.
+            fmgr.createFile(atPath: root + "/Documents/quarterly-figures.txt", contents: Data(count: 70))
+            try? fmgr.createDirectory(atPath: root + "/Fresh/Deeper", withIntermediateDirectories: true)
+            fmgr.createFile(atPath: root + "/Fresh/Deeper/brand-new-item.md", contents: Data("x".utf8))
+            try? fmgr.removeItem(atPath: root + "/Old")
+            wait("a new file is found within moments", { found("quarterly") == ["quarterly-figures.txt"] }) {
+                wait("a file in a new folder is found", { found("brand-new") == ["brand-new-item.md"] }) {
+                    wait("a deleted folder's files are gone", { found("stale").isEmpty }) {
+                        check("index: the folder's size follows", service.folderSize(root + "/Documents")?.size == 100)
+                        check("index: counts still match the disk", Int(service.store.volumes()[0].entries) == onDisk(),
+                              "\(service.store.volumes()[0].entries) vs \(onDisk())")
+
+                        // Quit, change things while closed, start again.
+                        service.shutdown()
+                        fmgr.createFile(atPath: root + "/Documents/made-while-closed.txt", contents: Data(count: 5))
+                        try? fmgr.removeItem(atPath: root + "/Documents/quarterly-figures.txt")
+                        after(1.5) {
+                            IndexService.relaunchForTests()
+                            check("index: after a restart the saved index is used, not rebuilt",
+                                  service.bootState.isUsable && service.store.volumes().first?.builtAt == builtAt, "\(service.bootState)")
+                            wait("what changed while closed is caught up", { found("made-while-closed").count == 1 && found("quarterly").isEmpty }) {
+                                wait("and the index reports ready", { service.bootState == .ready }) {
+                                    check("index: counts match the disk again", Int(service.store.volumes()[0].entries) == onDisk(),
+                                          "\(service.store.volumes()[0].entries) vs \(onDisk())")
+                                    exit(0)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The real disk: build, then measure searches and the app's memory.
+    /// Run with FILOFINDER_INDEX_DIR=<scratch folder> to leave the real index alone.
+    private static func indexBoot(_ fm: FileManagerWindowController) {
+        let service = IndexService.shared
+        func footprintMB() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let ok = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+            return ok == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+        }
+        let before = footprintMB()
+        let started = CFAbsoluteTimeGetCurrent()
+        service.ensureBootIndex()
+        var waited = 0
+        func poll() {
+            if service.bootState == .ready || service.bootState == .catchingUp {
+                let info = service.store.volumes()[0]
+                log(String(format: "indexboot: %d items indexed in %.1f s, %.1f GB on disk in %d files", info.entries,
+                           CFAbsoluteTimeGetCurrent() - started, Double(info.disk) / 1e9, info.files))
+                check("indexboot: the disk was indexed", info.entries > 100_000, "\(service.bootState)")
+                after(4) {
+                    for text in ["roadmap", "filofinder main", "invoice", "zzqx"] {
+                        var best = UInt64.max, total: UInt64 = 0, first = ""
+                        for _ in 0..<5 {
+                            let r = service.store.search(query: SearchQuery(text: text, foldersOnly: false, filesOnly: false, classes: [], exts: [],
+                                                                            minSize: 0, maxSize: 0, after: 0, before: 0, under: "", volumes: [],
+                                                                            skipBuried: false, sort: nil, limit: 100, boost: [],
+                                                                            home: Tab.home, now: UInt32(Date().timeIntervalSince1970)))
+                            best = min(best, r.micros); total = r.total; first = r.rows.first.map { $0.parent + "/" + $0.name } ?? "-"
+                        }
+                        check("indexboot: \"\(text)\" \(total) matches in \(String(format: "%.1f", Double(best) / 1000)) ms, first: \(first)", best < 20_000)
+                    }
+                    let now = service.store.volumes()[0]
+                    log("indexboot: state \(service.bootState), \(now.pending) changes recorded since the build")
+                    log(String(format: "indexboot: app memory %.0f MB before, %.0f MB with the index open", before, footprintMB()))
+                    check("indexboot: the index adds less than 60 MB to the app's memory", footprintMB() - before < 60, "\(footprintMB() - before)")
+                    exit(0)
+                }
+                return
+            }
+            if case .failed(let why) = service.bootState { log("indexboot: \(why) → WRONG"); exit(1) }
+            if service.bootState == .needsAccess { log("indexboot: needs Full Disk Access → WRONG"); exit(1) }
+            waited += 1
+            if waited > 240 { log("indexboot: still building after 120 s → WRONG"); exit(1) }
+            after(0.5, poll)
+        }
+        poll()
     }
 
     // MARK: update

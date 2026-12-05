@@ -17,6 +17,7 @@ use crate::listing::{Kind, RawEntry};
 const ATTR_BIT_MAP_COUNT: u16 = 5;
 
 const ATTR_CMN_NAME: u32 = 0x0000_0001;
+const ATTR_CMN_DEVID: u32 = 0x0000_0002;
 const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
 const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
 const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
@@ -31,6 +32,7 @@ const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
 /// "Extended common" attributes travel in the fork bitmap when
 /// `FSOPT_ATTR_CMN_EXTENDED` is passed.
 const ATTR_CMNEXT_PRIVATESIZE: u32 = 0x0000_0008;
+const ATTR_CMNEXT_CLONEID: u32 = 0x0000_0100;
 const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x0000_0020;
 
 /// How much to ask the file system for.
@@ -125,8 +127,9 @@ pub(crate) fn read_dir_bulk(dir: &Path, detail: Detail, sink: &mut dyn FnMut(Raw
     };
     let mut options = 0u64;
     if detail == Detail::Index {
+        attrs.commonattr |= ATTR_CMN_DEVID;
         attrs.fileattr |= ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
-        attrs.forkattr = ATTR_CMNEXT_PRIVATESIZE;
+        attrs.forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID;
         options = FSOPT_ATTR_CMN_EXTENDED;
     }
     let mut buf = vec![0u8; BUF_SIZE];
@@ -192,6 +195,11 @@ fn parse_entry(buf: &[u8], mut pos: usize) -> Option<RawEntry> {
         name = String::from_utf8_lossy(bytes).into_owned();
     }
 
+    let mut dev = 0i32;
+    if common & ATTR_CMN_DEVID != 0 {
+        dev = take(buf, &mut pos)?;
+    }
+
     let mut kind = Kind::Other;
     if common & ATTR_CMN_OBJTYPE != 0 {
         kind = match take::<u32>(buf, &mut pos)? {
@@ -244,9 +252,13 @@ fn parse_entry(buf: &[u8], mut pos: usize) -> Option<RawEntry> {
     if returned.forkattr & ATTR_CMNEXT_PRIVATESIZE != 0 {
         private = Some(take::<i64>(buf, &mut pos)?.max(0) as u64);
     }
+    let mut clone_id = 0u64;
+    if returned.forkattr & ATTR_CMNEXT_CLONEID != 0 {
+        clone_id = take(buf, &mut pos)?;
+    }
 
     if name.is_empty() {
         return None;
     }
-    Some(RawEntry { name, kind, size, modified_ms, created_ms, added_ms, flags, file_id, links, alloc, private })
+    Some(RawEntry { name, kind, size, modified_ms, created_ms, added_ms, flags, file_id, links, alloc, private, clone_id, dev })
 }

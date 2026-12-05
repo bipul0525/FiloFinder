@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Perf.mark("didFinishLaunching")
         NSApp.mainMenu = MainMenu.build()
         Updater.shared.start()
+        IndexService.shared.start()
         Perf.mark("menu built")
         // A folder passed on the command line opens in the first tab;
         // otherwise start at the empty state, like captools.
@@ -77,6 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         accessSheet = sheet
         DispatchQueue.main.async { sheet.present(on: window) }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        IndexService.shared.shutdown()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

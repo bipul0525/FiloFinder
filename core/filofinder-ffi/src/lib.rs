@@ -7,6 +7,9 @@ use filofinder_core as core;
 
 uniffi::setup_scaffolding!();
 
+mod index;
+pub use index::*;
+
 #[derive(uniffi::Enum, Clone, Copy)]
 pub enum EntryKind {
     Folder,

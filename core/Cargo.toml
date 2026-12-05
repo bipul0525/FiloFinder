@@ -10,6 +10,11 @@ license = "MIT"
 [workspace.dependencies]
 uniffi = "0.32"
 
+# Debug builds of the app still need a usable core: unoptimised, a search
+# of the disk index takes a second instead of a few milliseconds.
+[profile.dev]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"

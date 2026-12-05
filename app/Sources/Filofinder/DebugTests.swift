@@ -14,7 +14,7 @@ import AppKit
 enum DebugTests {
     /// Stands in for the real pointer (window coordinates) in `pointerLocation`.
     static var pointerInWindow: NSPoint?
-    private static var keep: [Any] = []
+    static var keep: [Any] = []
 
     static func log(_ text: String) {
         FileHandle.standardError.write(Data("[test] \(text)\n".utf8))
@@ -25,6 +25,12 @@ enum DebugTests {
     }
 
     static func install(_ fm: FileManagerWindowController, env: [String: String]) {
+        if env["FILOFINDER_TEST"] != nil {
+            // Tests often run with the screen locked or the app in the
+            // background, where macOS slows an idle-looking app down
+            // (App Nap). Timings have to be the ones a user would see.
+            keep.append(ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "in-app tests"))
+        }
         switch env["FILOFINDER_TEST"] {
         case "hover": after(1.5) { hover(fm) }
         case "keys": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { keys(fm) }

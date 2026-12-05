@@ -72,6 +72,10 @@ pub(crate) struct RawEntry {
     /// Space that deleting this file would free: its data not shared with
     /// clones or snapshots. Only on file systems that report it (APFS).
     pub private: Option<u64>,
+    /// Shared by every clone of the same data (APFS); 0 if unknown.
+    pub clone_id: u64,
+    /// Device the item is on; 0 if not asked for.
+    pub dev: i32,
 }
 
 pub struct Row<'a> {
@@ -284,6 +288,20 @@ fn is_always_skipped(name: &str) -> bool {
     name == "Icon\r"
 }
 
+/// Research/diagnostics: every attribute the index asks for, per entry.
+#[doc(hidden)]
+pub fn debug_index_attrs(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut unreadable = 0;
+    let _ = crate::bulk::read_dir_bulk(Path::new(path), crate::bulk::Detail::Index, &mut |e: RawEntry| {
+        out.push(format!(
+            "{:<28} size={:<10} alloc={:<10?} private={:<10?} links={} clone={} dev={}",
+            e.name, e.size, e.alloc, e.private, e.links, e.clone_id, e.dev
+        ));
+    }, &mut unreadable);
+    out
+}
+
 pub fn list_dir(path: &str, show_hidden: bool, backend: Backend) -> Result<Listing, ListError> {
     let err = |message: String| ListError { path: path.to_string(), message };
     let dir: PathBuf = fs::canonicalize(path).map_err(|e| err(e.to_string()))?;
@@ -406,6 +424,8 @@ fn read_with_readdir(dir: &Path, sink: &mut dyn FnMut(RawEntry), unreadable: &mu
             links: meta.st_nlink() as u32,
             alloc: Some(meta.st_blocks() as u64 * 512),
             private: None,
+            clone_id: 0,
+            dev: meta.st_dev() as i32,
         });
     }
     Ok(())
