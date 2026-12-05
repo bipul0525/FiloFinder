@@ -41,6 +41,9 @@ pub struct EntryRow {
     pub size: u64,
     /// Milliseconds since the Unix epoch.
     pub modified_ms: i64,
+    pub created_ms: i64,
+    /// When the item was put in its folder ("Date Added"); 0 if unknown.
+    pub added_ms: i64,
     pub hidden: bool,
 }
 
@@ -91,6 +94,22 @@ pub enum SortField {
     Name,
     Kind,
     Size,
+    Modified,
+    Created,
+    Added,
+}
+
+impl From<SortField> for core::SortField {
+    fn from(f: SortField) -> Self {
+        match f {
+            SortField::Name => Self::Name,
+            SortField::Kind => Self::Kind,
+            SortField::Size => Self::Size,
+            SortField::Modified => Self::Modified,
+            SortField::Created => Self::Created,
+            SortField::Added => Self::Added,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -144,12 +163,7 @@ impl ListingHandle {
     }
 
     pub fn set_view(&self, field: SortField, descending: bool, query: String) {
-        let field = match field {
-            SortField::Name => core::SortField::Name,
-            SortField::Kind => core::SortField::Kind,
-            SortField::Size => core::SortField::Size,
-        };
-        self.lock().set_view(field, descending, &query);
+        self.lock().set_view(field.into(), descending, &query);
     }
 
     pub fn counts(&self) -> ListingCounts {
@@ -167,6 +181,8 @@ impl ListingHandle {
             kind: r.kind.into(),
             size: r.size,
             modified_ms: r.modified_ms,
+            created_ms: r.created_ms,
+            added_ms: r.added_ms,
             hidden: r.hidden,
         })
     }
@@ -297,6 +313,23 @@ pub fn extract_zip(archive: String, dest_dir: String) -> Result<ExtractSummary, 
         skipped_unsafe: r.skipped_unsafe,
         failed: r.failed,
     })
+}
+
+#[derive(uniffi::Record)]
+pub struct ZipSummary {
+    /// The archive that was created.
+    pub output: String,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+}
+
+/// Compresses items into one ZIP in `dest_dir` (never replaces a file).
+#[uniffi::export]
+pub fn create_zip(items: Vec<String>, dest_dir: String) -> Result<ZipSummary, FfiError> {
+    let items: Vec<std::path::PathBuf> = items.into_iter().map(Into::into).collect();
+    let r = core::zipwrite::create_zip(&items, Path::new(&dest_dir))?;
+    Ok(ZipSummary { output: r.output.to_string_lossy().into_owned(), files: r.files, folders: r.folders, bytes: r.bytes })
 }
 
 #[uniffi::export]

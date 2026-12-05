@@ -45,6 +45,7 @@ final class ContextMenuBuilder: NSObject {
 
         add(menu, "Rename…", #selector(rename)).isEnabled = single
         add(menu, "Duplicate", #selector(duplicate))
+        add(menu, "Compress \(label)", #selector(compress))
         add(menu, "Quick Look \(label)", #selector(quickLook))
         menu.addItem(.separator())
 
@@ -93,9 +94,9 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(.separator())
 
         let sort = NSMenu()
-        for (title, field) in [("Name", SortField.name), ("Kind", .kind), ("Size", .size)] {
-            let i = add(sort, title, #selector(sortBy(_:)))
-            i.representedObject = field == .name ? "name" : field == .kind ? "kind" : "size"
+        for field in SortField.allCases {
+            let i = add(sort, field.title, #selector(sortBy(_:)))
+            i.representedObject = field.key
             i.state = fm.currentSort == field ? .on : .off
         }
         let sortItem = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
@@ -181,10 +182,11 @@ final class ContextMenuBuilder: NSObject {
     @objc private func toggleHidden() { fm.toggleHidden(nil) }
     @objc private func refresh() { fm.refresh(nil) }
 
+    @objc private func compress() { fm.createZip(nil) }
+
     @objc private func sortBy(_ sender: NSMenuItem) {
-        let field: SortField = (sender.representedObject as? String) == "kind" ? .kind
-            : (sender.representedObject as? String) == "size" ? .size : .name
-        fm.setSort(field, descending: false)
+        guard let field = (sender.representedObject as? String).flatMap(SortField.init(key:)) else { return }
+        fm.setSort(field, descending: field.startsDescending)
     }
 
     @objc private func copyFolderPath() {

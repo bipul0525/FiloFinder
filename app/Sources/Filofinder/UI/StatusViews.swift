@@ -36,6 +36,12 @@ final class StatusBarView: NSView {
         NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
 
+    #if DEBUG
+    /// Test hook: the "N selected" chip's text, nil while it is hidden.
+    var debugSelectedText: String? { selected.isHidden ? nil : selectedText }
+    #endif
+    private var selectedText = ""
+
     func update(tab: Tab, timing: String, tone: Tone = .left) {
         guard let listing = tab.listing else {
             count.stringValue = ""
@@ -50,7 +56,8 @@ final class StatusBarView: NSView {
         let plural = total == 1 ? noun : noun + "s"
         count.stringValue = visible == total ? "\(total.formatted()) \(plural)" : "\(visible.formatted()) of \(total.formatted()) \(plural)"
         selected.isHidden = tab.selection.isEmpty
-        selected.set("\(tab.selection.count.formatted()) selected", tone: tone)
+        selectedText = "\(tab.selection.count.formatted()) selected"
+        selected.set(selectedText, tone: tone)
         info.stringValue = "\(c.images.formatted()) images · \(c.files.formatted()) files · \(c.folders.formatted()) folders   \(timing)"
     }
 }

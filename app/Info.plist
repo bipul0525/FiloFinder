@@ -40,6 +40,10 @@
 	<string>Filofinder shows and manages files on external drives.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

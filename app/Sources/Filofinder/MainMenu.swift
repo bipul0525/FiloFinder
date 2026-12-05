@@ -1,5 +1,4 @@
 import AppKit
-import Sparkle
 
 /// The menu bar, built in code. Items target the first responder, so the
 /// key window's controller handles them. Shortcuts follow captools (UI-SPEC §14).
@@ -11,9 +10,8 @@ enum MainMenu {
 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Filofinder", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-                                 keyEquivalent: "")
-        updates.target = Updater.controller
+        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(Updater.showUpdate(_:)), keyEquivalent: "")
+        updates.target = Updater.shared
         appMenu.addItem(updates)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Default File Browser…", action: #selector(AppDelegate.toggleDefaultFileBrowser(_:)),
@@ -30,6 +28,7 @@ enum MainMenu {
         file.addItem(.separator())
         file.addItem(withTitle: "New Folder", action: #selector(FM.newFolder(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Duplicate", action: #selector(FM.duplicateItems(_:)), keyEquivalent: "d")
+        file.addItem(withTitle: "Compress", action: #selector(FM.createZip(_:)), keyEquivalent: "")
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         add(file, titled: "File", to: main)

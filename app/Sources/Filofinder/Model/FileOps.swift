@@ -338,6 +338,21 @@ final class FileOps {
         }
     }
 
+    /// Compresses items into one ZIP in `dest` (never replaces a file).
+    func compress(_ paths: [String], into dest: String) {
+        let label = paths.count == 1 ? "“\((paths[0] as NSString).lastPathComponent)”" : "\(paths.count) items"
+        run("Compressing \(label)", total: 1) { _ in
+            do {
+                let r = try createZip(items: paths, destDir: dest)
+                let out = (r.output as NSString).lastPathComponent
+                return Outcome(undo: ("Compress", .created([r.output])), select: [out], errors: [],
+                               summary: "Created “\(out)” from \(r.files.formatted()) files")
+            } catch {
+                return Outcome(undo: nil, select: [], errors: ["Compress: \(error)"], summary: nil)
+            }
+        }
+    }
+
     // MARK: Trash
 
     /// Moves trashed items back to where Filofinder deleted them from.

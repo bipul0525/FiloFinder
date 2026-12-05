@@ -5,6 +5,7 @@ pub mod listing;
 pub mod natural;
 pub mod ops;
 pub mod unzip;
+pub mod zipwrite;
 
 pub use listing::{Backend, Change, Kind, ListError, Listing, Row, SortField, is_image_ext, list_dir, list_paths, list_subfolders};
 

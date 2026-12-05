@@ -64,8 +64,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         set { UserDefaults.standard.set(newValue, forKey: "showPreview") }
     }
     private var showHidden = false
-    private var sortField: SortField = .name
-    private var sortDescending = false
+
+    /// The sort order of the folder a tab shows (remembered per folder).
+    func sort(for tab: Tab) -> Sorting.Choice { Sorting.choice(for: tab.path) }
 
     // MARK: Views
 
@@ -205,6 +206,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         // rebuilt right away, not on the next relaunch.
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.appearanceChanged() }
+        }
+
+        NotificationCenter.default.addObserver(forName: Updater.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.toolbar.update()
         }
 
         // Tags changed (context menu): refresh dots everywhere.
@@ -366,6 +371,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     #if DEBUG
     func debugTreeRows() -> String { tree.debugRows() }
     var debugPanel: FilePanel { panel }
+    var debugSelectedText: String? { leftPane.footer.debugSelectedText }
+    var debugToolbar: ToolbarView { toolbar }
 
     func debugDumpLayout() -> String {
         func f(_ v: NSView) -> String { "\(type(of: v)) hidden=\(v.isHidden) frame=\(v.frame)" }
@@ -452,7 +459,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tab.generation += 1
         let gen = tab.generation
         let started = CACurrentMediaTime()
-        let hidden = showHidden, field = sortField, desc = sortDescending, query = target == nil ? tab.query : ""
+        let sort = Sorting.choice(for: (path as NSString).standardizingPath)
+        let hidden = showHidden, field = sort.field, desc = sort.descending, query = target == nil ? tab.query : ""
         let shown = quiet && target == nil ? tab.listing : nil
         if !quiet {
             tab.loading = true
@@ -506,8 +514,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             // against the old order.
             var change = change
             let query = isNavigation ? "" : tab.query
-            if view.field != sortField || view.descending != sortDescending || view.query != query {
-                listing.setView(field: sortField, descending: sortDescending, query: query)
+            let sort = Sorting.choice(for: listing.path())
+            if view.field != sort.field || view.descending != sort.descending || view.query != query {
+                listing.setView(field: sort.field, descending: sort.descending, query: query)
                 change = nil
             }
             // A quiet refresh of the listing that is still on screen.
@@ -785,7 +794,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         navigate(to: Tab.trashPath)
     }
     @objc func redoAction(_ sender: Any?) { notYet("Redo arrives in a later build") }
-    @objc func createZip(_ sender: Any?) { notYet("Create ZIP arrives in v0.2") }
+    /// Compress the selection into one ZIP next to it.
+    @objc func createZip(_ sender: Any?) {
+        guard let paths = requireSelection() else { return }
+        let dest = activeTab.isVirtual ? (paths[0] as NSString).deletingLastPathComponent : activeTab.path
+        ops.compress(paths, into: dest)
+    }
 
     // MARK: File operations (FileOps → Rust core)
 
@@ -1011,15 +1025,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let tab = activeTab
         guard let listing = tab.listing, query != tab.query else { return }
         tab.query = query
-        listing.setView(field: sortField, descending: sortDescending, query: query)
+        let order = sort(for: tab)
+        listing.setView(field: order.field, descending: order.descending, query: query)
         tab.resetRows()
         pane(showing: tab)?.update()
         updateStatus()
     }
 
     func setSort(_ field: SortField, descending: Bool) {
-        sortField = field
-        sortDescending = descending
+        Sorting.set(.init(field: field, descending: descending), for: activeTab.path)
         guard let listing = activeTab.listing else { return }
         listing.setView(field: field, descending: descending, query: activeTab.query)
         activeTab.resetRows()
@@ -1122,10 +1136,24 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return onItems && !paths.isEmpty ? contextMenus.itemMenu(for: paths) : contextMenus.backgroundMenu()
     }
 
-    var currentSort: SortField { sortField }
+    var currentSort: SortField { sort(for: activeTab).field }
 
     @objc func sortMenuChosen(_ sender: NSMenuItem) {
-        setSort(sender.tag == 1 ? .kind : sender.tag == 2 ? .size : .name, descending: false)
+        guard SortField.allCases.indices.contains(sender.tag) else { return }
+        let field = SortField.allCases[sender.tag]
+        // Choosing the current field again flips its direction.
+        let current = sort(for: activeTab)
+        setSort(field, descending: current.field == field ? !current.descending : field.startsDescending)
+    }
+
+    @objc func toggleColumn(_ sender: NSMenuItem) {
+        guard FilePanel.optionalColumns.indices.contains(sender.tag) else { return }
+        let id = FilePanel.optionalColumns[sender.tag].0
+        var hidden = FilePanel.hiddenColumns
+        if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
+        FilePanel.hiddenColumns = hidden
+        leftPane.panel.reload()
+        rightPaneIfBuilt?.panel.reload()
     }
 
     static func isZip(_ path: String) -> Bool {
@@ -1160,7 +1188,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(redoAction(_:)): return false
         case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(copyStandard(_:)), #selector(cutStandard(_:)),
              #selector(moveToBin(_:)),
-             #selector(deletePermanently(_:)), #selector(duplicateItems(_:)):
+             #selector(deletePermanently(_:)), #selector(duplicateItems(_:)), #selector(createZip(_:)):
             return !activeTab.selection.isEmpty && !ops.busy
         case #selector(renameItem(_:)): return activeTab.selection.count == 1 && !ops.busy
         case #selector(goBack(_:)): return !activeTab.back.isEmpty

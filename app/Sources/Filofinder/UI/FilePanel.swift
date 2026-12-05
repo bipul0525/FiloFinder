@@ -139,14 +139,19 @@ final class FilePanel: NSView {
     }
 
     private func buildList() {
-        for (id, title, width, field) in [("check", "", 22.0, nil), ("name", "Name", 420.0, SortField.name),
-                                          ("type", "Type", 70.0, SortField.kind), ("size", "Size", 80.0, SortField.size)] {
+        let columns: [(String, String, CGFloat, SortField?)] = [
+            ("check", "", 22, nil), ("name", "Name", 380, .name), ("modified", "Date Modified", 150, .modified),
+            ("added", "Date Added", 150, .added), ("created", "Date Created", 150, .created),
+            ("type", "Kind", 70, .kind), ("size", "Size", 80, .size),
+        ]
+        for (id, title, width, field) in columns {
             let c = NSTableColumn(identifier: .init(id))
             c.title = title
             c.width = width
             if id == "check" { c.minWidth = 22; c.maxWidth = 22 } else { c.minWidth = 50 }
             if id == "type" || id == "size" { c.headerCell.alignment = .right }
-            if let field { c.sortDescriptorPrototype = NSSortDescriptor(key: "\(field)", ascending: true) }
+            if let field { c.sortDescriptorPrototype = NSSortDescriptor(key: field.key, ascending: !field.startsDescending) }
+            c.isHidden = FilePanel.hiddenColumns.contains(id)
             list.addTableColumn(c)
         }
         list.style = .fullWidth
@@ -172,6 +177,30 @@ final class FilePanel: NSView {
         list.backgroundColor = .controlBackgroundColor
     }
 
+    /// Optional list columns the user has switched off (or never switched on).
+    static var hiddenColumns: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "hiddenColumns") ?? ["added", "created"]) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "hiddenColumns") }
+    }
+    static let optionalColumns = [("modified", "Date Modified"), ("added", "Date Added"), ("created", "Date Created"),
+                                  ("type", "Kind"), ("size", "Size")]
+
+    private var settingSortIndicator = false
+
+    /// Column visibility and the header's sort arrow for the folder shown.
+    private func syncColumns() {
+        for (id, _) in Self.optionalColumns {
+            list.tableColumn(withIdentifier: .init(id))?.isHidden = Self.hiddenColumns.contains(id)
+        }
+        let sort = fm.sort(for: tab)
+        let wanted = [NSSortDescriptor(key: sort.field.key, ascending: !sort.descending)]
+        if list.sortDescriptors != wanted {
+            settingSortIndicator = true
+            list.sortDescriptors = wanted
+            settingSortIndicator = false
+        }
+    }
+
     // MARK: - Updates
 
     /// Full reload after navigation, filter or sort changes.
@@ -184,6 +213,7 @@ final class FilePanel: NSView {
         gridScroll.isHidden = fm.viewMode != .grid
         listScroll.isHidden = fm.viewMode != .list
         list.tableColumn(withIdentifier: .init("check"))?.isHidden = !fm.multiSelect
+        syncColumns()
         if tab.loading && tab.listing == nil { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         if fm.viewMode == .grid {
             layout.invalidateLayout()
@@ -372,6 +402,10 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { selectionChanged() }
 
+    // Deselecting (a click on empty space, ⌘-click on a selected tile) is a
+    // selection change too; without this the "N selected" count went stale.
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { selectionChanged() }
+
     /// Live selection-box feedback: AppKit reports which tiles the box covers
     /// before the selection is committed; tiles light up from their
     /// highlightState, and the count pill follows the pointer.
@@ -449,6 +483,12 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
             cell.setName(displayName(entry, path: path), icon: icon, hidden: entry.hidden || fm.isCut(path))
         case "type":
             cell.setText(entry.kind == .folder ? "Folder" : (entry.name as NSString).pathExtension.uppercased())
+        case "modified":
+            cell.setText(FileDates.string(ms: entry.modifiedMs))
+        case "added":
+            cell.setText(FileDates.string(ms: entry.addedMs))
+        case "created":
+            cell.setText(FileDates.string(ms: entry.createdMs))
         default:
             cell.setText(entry.kind == .folder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
         }
@@ -479,8 +519,8 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-        guard let d = tableView.sortDescriptors.first, let key = d.key else { return }
-        let field: SortField = key == "\(SortField.kind)" ? .kind : key == "\(SortField.size)" ? .size : .name
+        guard !settingSortIndicator, let d = tableView.sortDescriptors.first, let field = d.key.flatMap(SortField.init(key:))
+        else { return }
         fm.setSort(field, descending: !d.ascending)
     }
 

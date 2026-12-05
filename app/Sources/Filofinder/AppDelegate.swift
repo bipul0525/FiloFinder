@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Perf.mark("didFinishLaunching")
         NSApp.mainMenu = MainMenu.build()
+        Updater.shared.start()
         Perf.mark("menu built")
         // A folder passed on the command line opens in the first tab;
         // otherwise start at the empty state, like captools.

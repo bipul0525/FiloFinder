@@ -16,11 +16,11 @@ enum DebugTests {
     static var pointerInWindow: NSPoint?
     private static var keep: [Any] = []
 
-    private static func log(_ text: String) {
+    static func log(_ text: String) {
         FileHandle.standardError.write(Data("[test] \(text)\n".utf8))
     }
 
-    private static func after(_ seconds: Double, _ work: @escaping () -> Void) {
+    static func after(_ seconds: Double, _ work: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
@@ -31,7 +31,7 @@ enum DebugTests {
         case "buttons": after(1.0) { buttons(fm) }
         case "scroll": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(2.0) { scroll(fm) }
         case "fileops": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { fileOps(fm) }
-        default: break
+        default: installMore(fm, env: env)
         }
     }
 
@@ -89,7 +89,7 @@ enum DebugTests {
 
     // MARK: keys
 
-    private static func key(_ character: String, code: UInt16, in window: NSWindow) {
+    static func key(_ character: String, code: UInt16, in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: character,
