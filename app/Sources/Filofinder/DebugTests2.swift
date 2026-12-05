@@ -18,6 +18,7 @@ extension DebugTests {
         case "update": after(1.0) { update(fm) }
         case "index": after(1.0) { index(fm) }
         case "indexboot": after(1.0) { indexBoot(fm) }
+        case "search": after(1.0) { searchTest(fm) }
         default: break
         }
     }
@@ -269,6 +270,62 @@ extension DebugTests {
                 }
             }
         }
+    }
+
+    /// Polls until `condition` holds (or `seconds` pass), reports, and carries on.
+    static func wait(_ label: String, seconds: Double = 8, _ condition: @escaping () -> Bool, then: @escaping () -> Void) {
+        var waited = 0.0
+        func poll() {
+            if condition() { check(label, true); then(); return }
+            waited += 0.1
+            if waited > seconds { check(label, false, "timed out"); exit(1) }
+            after(0.1, poll)
+        }
+        poll()
+    }
+
+    /// Runs steps one after another: each acts, then waits for its condition.
+    static func run(_ steps: [(String, () -> Void, () -> Bool)], done: @escaping () -> Void = { exit(0) }) {
+        var rest = steps[...]
+        func next() {
+            guard let (label, action, condition) = rest.popFirst() else { done(); return }
+            action()
+            wait(label, condition, then: next)
+        }
+        next()
+    }
+
+    /// Run with FILOFINDER_INDEX_ROOT=<search scratch tree> and FILOFINDER_INDEX_DIR=<empty folder>.
+    private static func searchTest(_ fm: FileManagerWindowController) {
+        let panel = fm.searchPanel
+        let root = IndexService.shared.boot.root
+        guard root != "/" else { log("search: set FILOFINDER_INDEX_ROOT to the scratch tree → WRONG"); exit(1) }
+        func names() -> [String] { panel.debugRows.map(\.name) }
+        run([
+            ("search: ⌘F opens the panel and indexes on first use", { fm.showSearch(nil) }, { !panel.isHidden && IndexService.shared.bootState == .ready }),
+            ("search: an empty field shows a hint, not results", {}, { panel.debugMessage.hasPrefix("Type a name") && names().isEmpty }),
+            ("search: typing finds matches, best first", { panel.setText("report") },
+             { names().first == "Reports" && names().last == "report.js" && names().count == 4 }),
+            ("search: the status line counts them", {}, { panel.debugStatus.hasPrefix("4 results") }),
+            ("search: plain words become filters", { panel.setText("pdfs this month") },
+             { names() == ["Annual Report 2026.pdf"] && panel.debugChips == ["PDFs", "This month"] }),
+            ("search: size words too", { panel.setText("videos larger than 100 mb") },
+             { names() == ["big-video.mov"] && panel.debugChips == ["Videos", "Over 100 MB"] }),
+            ("search: nothing found says so", { panel.setText("zzzzqqqq") }, { names().isEmpty && panel.debugMessage == "Nothing found" }),
+            ("search: Show in Folder goes to the file's folder and selects it", { panel.setText("annual"); after(0.5) { panel.showInFolder() } },
+             { panel.isHidden && fm.activeTab.path == root + "/Documents/Reports" && fm.activeTab.selection == ["Annual Report 2026.pdf"] }),
+            ("search: ⇧⌘J lists folders only", { fm.showFolderJump(nil); panel.setText("proj filo") },
+             { names() == ["filofinder"] && panel.debugRows.allSatisfy(\.isFolder) }),
+            ("search: Return opens the folder", { panel.openSelected() }, { panel.isHidden && fm.activeTab.path == root + "/Projects/filofinder" }),
+            ("search: ⌘P searches inside the open folder only", { fm.showFolderSearch(nil); panel.setText("report") }, { names() == ["report.js"] }),
+            ("search: Esc closes the panel", { panel.close() }, { panel.isHidden }),
+            ("search: the Screenshots smart folder finds screenshots", { fm.showSmartFolder(.screenshots) },
+             { !panel.isHidden && names() == ["Screenshot 2026-12-01 at 10.00.00.png"] }),
+            ("search: Large & Old lists big files untouched for months", { fm.showSmartFolder(.large) },
+             { names() == ["old-backup.dmg"] && panel.debugChips.count == 2 }),
+            ("search: the sidebar lists the smart folders", { panel.close() },
+             { fm.debugTreeRows().contains("smart:screenshots") && fm.debugTreeRows().contains("smart:large") }),
+        ])
     }
 
     /// The real disk: build, then measure searches and the app's memory.

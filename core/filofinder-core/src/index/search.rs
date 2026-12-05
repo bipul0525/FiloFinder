@@ -594,7 +594,7 @@ pub fn parse(input: &str, home: &str, now: u32, tz_offset: i32) -> Parsed {
                     let (n, u) = split_size(value);
                     if let Some(bytes) = size_value(n, u) {
                         if op == '>' { p.min_size = bytes } else { p.max_size = bytes }
-                        p.chips.push(format!("{} {}", if op == '>' { "Over" } else { "Under" }, value.to_uppercase()));
+                        p.chips.push(format!("{} {} {}", if op == '>' { "Over" } else { "Under" }, n, u.to_uppercase()));
                     }
                 }
                 _ => rest.push(&words[i]),

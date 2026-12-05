@@ -83,6 +83,10 @@ final class Chip: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    #if DEBUG
+    var debugText: String { label.stringValue }
+    #endif
+
     func set(_ text: String, tone: Tone) {
         label.stringValue = text
         layer?.backgroundColor = tone.color.cgColor

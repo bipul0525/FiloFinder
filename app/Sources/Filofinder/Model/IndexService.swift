@@ -179,7 +179,11 @@ final class IndexService {
         case .missing, .failed, .needsAccess:
             // Walking the disk without Full Disk Access would bring up one
             // permission prompt per protected folder and still miss a lot.
-            guard boot.root != "/" || DiskAccess.isGranted else { setState(.needsAccess, for: boot.id); return }
+            var allowed = boot.root != "/" || DiskAccess.isGranted
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["FILOFINDER_FAKE_NO_ACCESS"] != nil { allowed = false }
+            #endif
+            guard allowed else { setState(.needsAccess, for: boot.id); return }
             build(boot)
         default: break
         }
@@ -287,6 +291,31 @@ final class IndexService {
         for stream in streams.values { stream.stop() }
         streams.removeAll()
         queue.sync { self.saveAll(compactOver: .max) }
+    }
+
+    // MARK: Names for the UI
+
+    struct OtherVolume {
+        let id: String
+        let name: String
+        let online: Bool
+    }
+
+    /// Indexed volumes other than the Mac's own disk.
+    func otherVolumes() -> [OtherVolume] {
+        store.volumes().filter { $0.id != boot.id }.map { OtherVolume(id: $0.id, name: volumeName($0.id), online: $0.online) }
+    }
+
+    func volumeName(_ id: String) -> String {
+        id == boot.id ? "This Mac" : DriveRegistry.shared.drive(id)?.name ?? "A drive"
+    }
+
+    /// "last seen 3 days ago"
+    func lastSeenText(_ id: String) -> String {
+        guard let seen = DriveRegistry.shared.drive(id)?.lastSeen else { return "last seen some time ago" }
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return "last seen " + f.localizedString(for: seen, relativeTo: Date())
     }
 
     // MARK: Questions

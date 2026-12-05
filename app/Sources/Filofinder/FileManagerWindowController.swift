@@ -549,7 +549,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             tab.accessDenied = false
             tab.isNetwork = isNetwork
             if !keepSelection { tab.selection = [] }
-            if isNavigation { tab.query = "" }
+            if isNavigation {
+                tab.query = ""
+                Recents.note(listing.path())
+            }
             onSuccess?()
             tab.listing = listing
             tab.path = listing.path()
@@ -1007,6 +1010,33 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             self?.navigate(to: path)
         }
     }
+
+    // MARK: Search
+
+    private(set) lazy var searchPanel: SearchPanel = {
+        let panel = SearchPanel(fm: self)
+        if let content = window?.contentView {
+            content.addSubview(panel)
+            pin(panel, to: content)
+        }
+        return panel
+    }()
+
+    /// ⌘F: search every indexed drive.
+    @objc func showSearch(_ sender: Any?) { searchPanel.open(mode: .search) }
+
+    /// ⌘P: search inside the folder that is open.
+    @objc func showFolderSearch(_ sender: Any?) {
+        searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.path))
+    }
+
+    /// A saved search from the sidebar.
+    func showSmartFolder(_ smart: SmartFolder) {
+        searchPanel.open(mode: .search, scope: .thisMac, text: smart.query.text, sort: smart.query.sort)
+    }
+
+    /// ⇧⌘J: type part of a folder's name and go there.
+    @objc func showFolderJump(_ sender: Any?) { searchPanel.open(mode: .folders) }
 
     @objc func toggleFrameMonitor(_ sender: Any?) {
         if frameText.isEmpty {

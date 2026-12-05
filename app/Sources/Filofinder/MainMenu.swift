@@ -50,6 +50,9 @@ enum MainMenu {
         edit.addItem(copyPath)
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Invert Selection", action: #selector(FM.invertSelection(_:)), keyEquivalent: "")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Find…", action: #selector(FM.showSearch(_:)), keyEquivalent: "f")
+        edit.addItem(withTitle: "Find in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
         add(edit, titled: "Edit", to: main)
 
         let view = NSMenu(title: "View")
@@ -94,6 +97,9 @@ enum MainMenu {
         let goto = NSMenuItem(title: "Go to Folder…", action: #selector(FM.focusPath(_:)), keyEquivalent: "g")
         goto.keyEquivalentModifierMask = [.command, .shift]
         go.addItem(goto)
+        let jump = NSMenuItem(title: "Jump to Folder…", action: #selector(FM.showFolderJump(_:)), keyEquivalent: "j")
+        jump.keyEquivalentModifierMask = [.command, .shift]
+        go.addItem(jump)
         add(go, titled: "Go", to: main)
 
         let window = NSMenu(title: "Window")

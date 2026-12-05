@@ -71,6 +71,19 @@ enum FileDates {
         return f
     }()
 
+    private static let shortFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        f.doesRelativeDateFormatting = true
+        return f
+    }()
+
+    /// Date only ("Today", "12 Mar 2026"), from Unix seconds.
+    static func short(seconds: UInt32) -> String {
+        seconds == 0 ? "" : shortFormatter.string(from: Date(timeIntervalSince1970: Double(seconds)))
+    }
+
     static func string(ms: Int64) -> String {
         ms <= 0 ? "--" : formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
     }

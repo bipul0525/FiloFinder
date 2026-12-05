@@ -12,6 +12,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var children: [Node]?
         /// A background listing of this folder's subfolders is under way.
         var loading = false
+        /// Not a folder on disk: a tag's results or a saved search.
+        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") }
         /// First few images inside (folder previews); nil until looked up.
         var previews: [String]?
         init(path: String, name: String, symbol: String = "folder", isGroup: Bool = false, children: [Node]? = nil) {
@@ -113,9 +115,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let trash = (Tab.home as NSString).appendingPathComponent(".Trash")
         locations.append(Node(path: trash, name: "Trash", symbol: "trash", children: []))
         let tags = Tags.colors.map { Node(path: Tags.path(for: $0.name), name: $0.name, symbol: "circle.fill", children: []) }
+        // Saved searches over the disk index.
+        let smart = SmartFolder.allCases.map { Node(path: "smart:" + $0.rawValue, name: $0.title, symbol: $0.symbol, children: []) }
         groups = [
             Node(path: "", name: "Favorites", isGroup: true, children: favorites),
             Node(path: "", name: "Locations", isGroup: true, children: locations),
+            Node(path: "", name: "Smart Folders", isGroup: true, children: smart),
             Node(path: "", name: "Tags", isGroup: true, children: tags),
         ]
         outline.reloadData()
@@ -292,8 +297,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// it reaches one that isn't, it has the rest of the way listed in the
     /// background and reports `complete: false`.
     private func reveal(_ path: String) -> (node: Node?, complete: Bool) {
-        let roots = groups.filter { $0.name != "Tags" }.flatMap { $0.children ?? [] }
-            .filter { $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
+        let roots = groups.flatMap { $0.children ?? [] }
+            .filter { !$0.isVirtual && $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
         // Deepest match wins; Favorites win ties (they're listed first).
         guard var node = roots.reduce(nil as Node?, { best, n in
             guard let best else { return n }
@@ -418,7 +423,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var expanded: [Node] = []
         func collect(_ n: Node) {
             guard let known = n.children else { return }
-            if !n.isGroup, n.symbol != "trash", Tags.tag(fromPath: n.path) == nil { expanded.append(n) }
+            if !n.isGroup, n.symbol != "trash", !n.isVirtual { expanded.append(n) }
             for c in known where outline.isItemExpanded(c) { collect(c) }
         }
         groups.forEach(collect)
@@ -498,10 +503,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8)
             cell.imageView?.contentTintColor = nil
         }
-        cell.canAddFolder = Tags.tag(fromPath: node.path) == nil
+        cell.canAddFolder = !node.isVirtual
         cell.toolTip = node.path
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
-        let previewable = showPreviews && Tags.tag(fromPath: node.path) == nil && node.symbol != "trash"
+        let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
         cell.setPreviews(previewable ? (node.previews ?? []) : [], size: previewSize)
         if previewable && node.previews == nil { loadPreviews(for: node) }
         return cell
@@ -559,6 +564,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
+        if node.path.hasPrefix("smart:") {
+            // A saved search opens the search panel; the highlight goes
+            // back to the folder that is actually open.
+            if let smart = SmartFolder(rawValue: String(node.path.dropFirst(6))) { fm.showSmartFolder(smart) }
+            update()
+            return
+        }
         fm.navigate(to: node.path)
     }
 }

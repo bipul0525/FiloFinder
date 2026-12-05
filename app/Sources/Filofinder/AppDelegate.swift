@@ -172,6 +172,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { report("Go to Folder"); exit(0) }
         }
         DebugTests.install(controller, env: env)
+        // Snapshot hook: FILOFINDER_OPEN_SEARCH=<text> opens the search panel
+        // with that text (FILOFINDER_SEARCH_MODE=folders for folder jump).
+        if let text = env["FILOFINDER_OPEN_SEARCH"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if let smart = SmartFolder(rawValue: text) { controller.showSmartFolder(smart); return }
+                if env["FILOFINDER_SEARCH_MODE"] == "folders" { controller.showFolderJump(nil) } else { controller.showSearch(nil) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.searchPanel.setText(text) }
+            }
+        }
         // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
         // bottom-left) prints which view a click at each point would reach.
         if let spec = env["FILOFINDER_HITTEST"] {
