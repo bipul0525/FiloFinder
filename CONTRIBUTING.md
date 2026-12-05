@@ -23,6 +23,13 @@ FILOFINDER_TEST=fileops $B /tmp/scratch  # ⌘C ⌘V ⌘Z ⌘D through the menu 
 ```
 
 Add `-viewMode list` or `-viewMode grid` after the folder to pick the view without changing your own setting.
+
+More checks, by name: `selection`, `sort`, `zip`, `paste`, `update`, `index`, `sizes`, `search`, `storage`, `drives`, `eject`,
+`transfer`, `archive`, `freeup`, `cloud`, `keychain`, `basics`, `photos`. Each says at its top in
+`app/Sources/Filofinder/DebugTests2.swift` what it needs. The ones about the disk index run on a scratch folder that
+stands in for the Mac's disk (`FILOFINDER_INDEX_ROOT=<folder>`), with their files kept apart from yours
+(`FILOFINDER_INDEX_DIR=<empty folder>`). Drive tests use a small disk image; cloud tests use `scripts/mock_cloud.py`,
+a tiny S3 and WebDAV server that checks every request's signature itself.
 Speed budgets and how to measure them are in [docs/PERF.md](docs/PERF.md).
 
 ## Guidelines

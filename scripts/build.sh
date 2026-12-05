@@ -104,6 +104,8 @@ SPARKLE="$(find "$APP_PKG/.build/${ARCHS[1]}" -path '*macos-arm64_x86_64/Sparkle
 step "Codesign (${SIGN_ID})"
 # Sparkle.framework keeps its own (Sparkle project) signature — it is valid
 # as shipped, and an app may embed frameworks signed by someone else.
+# A release carries no local symbols: about a third of the binary.
+[[ $CONFIG == release ]] && strip -x "$BUNDLE/Contents/MacOS/Filofinder" 2>/dev/null
 codesign --force --sign "$SIGN_ID" "${CODESIGN_KC[@]}" --timestamp=none "$BUNDLE"
 codesign --verify --strict "$BUNDLE"
 

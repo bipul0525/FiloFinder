@@ -36,3 +36,20 @@ helps free space safely, and finds anything at once.
 Auto-clean, auto-sort, a sync engine, our own drive mounting, Google/Dropbox/OneDrive sign-ins,
 bundled rclone, an NTFS driver, help with creating extra free accounts, online-only placeholders
 (they need notarisation), decorative extras.
+
+## How it went
+
+All thirteen steps are built on the `v0.2` branch, one commit each. What differs from the plan:
+
+- **Photo search** uses the image classifier that is part of macOS, not a downloaded model: nothing
+  to download and nothing to keep up to date. It finds pictures by subject words ("beach",
+  "mountain"); it does not understand free descriptions the way a larger model would.
+- **Cloud accounts** open in their own page, not as tabs in the file panes. Files go up by
+  dropping them on the page or on the account in the sidebar, and come down into the folder
+  that is open. Cloud files are not in Find yet.
+- **iCloud**: Download Now and Remove Download are in the context menu and Get Info says where a
+  file is; rows do not carry a status badge yet.
+- **Cleanup and duplicates** live with Archive on one page, Free Up Space.
+- **The first index** shows progress and then results; partial results while it builds are not shown.
+- **Sizes**: the app is 10.8 MB (the budget was 10) and uses more memory with an index open;
+  [PERF.md](PERF.md) has the new budgets and the measurements.

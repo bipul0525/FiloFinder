@@ -55,18 +55,31 @@ About 130 ms of what is left is AppKit starting up and creating the window, befo
 code builds a view. The very first launch after an install or update is slower (around a second),
 because macOS checks the new app before running it.
 
-## v0.2: lightweight features
+## v0.2
 
-Each one runs in the Rust core and adds no background service.
+One release, built in thirteen steps ([the plan](PLAN-0.2.md)), each with a test that runs inside
+the app. What is in it:
 
-- Byte-level copy and move progress, with cancel.
-- ⌘P quick open: fuzzy search of names under the current folder.
-- Folder size on demand.
-- Restore all tabs and the split state on launch; remember sort order per folder.
+| Area | What |
+|---|---|
+| Find | A disk index per volume (one file, read in place), built on first use and kept current from the changes macOS records. Find (⌘F), Find in This Folder (⌘P), Jump to Folder (⇧⌘J), filters in plain words, smart folders. Drives stay searchable when unplugged. Optional search inside pictures |
+| Sizes | Folder sizes in the list, the selection's size, space on disk that counts hard links and clones once |
+| Storage | Storage page (Mac, drives, cloud accounts) and the Space view |
+| Transfers | One queue with byte progress, pause and cancel; moves to another volume compared before the original goes |
+| Free up space | Archive to a drive with a catalog and Bring Back; Clean Up; Duplicates with Share Storage |
+| Cloud | S3-compatible services and WebDAV, several accounts, keys in the Keychain |
+| Everyday | Get Info, batch rename, Smart Rename, Copy Text, Compress, Share, date columns, per-folder sort, Undo History, workspaces, spring-loaded folders |
+| Updates | Told, shown what changed, installed on agreement |
+
+## Next
+
+- Cloud files in Find, like drives.
+- Restore all tabs and the split state on launch.
 - Whole-UI zoom; Tab and ⇧Tab move focus between the tree and the list.
+- iCloud status badges on rows (today: Get Info and the Download Now / Remove Download commands).
 
-## Not now
+## Not building
 
-SFTP and cloud connections, AI features, plugins, an embedded terminal, and a whole-disk index
-running in the background. Each makes the app heavier. We revisit them after v0.2 and add one
-only if it fits the speed budgets.
+Auto-clean, auto-sort, a sync engine, our own drive mounting, sign-ins for Google Drive, Dropbox
+or OneDrive (their folders already work), bundled rclone, plugins, an embedded terminal. Each
+makes the app heavier or takes decisions away from the user.

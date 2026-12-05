@@ -670,7 +670,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// Test hook: selects `row` exactly as a click does (same delegate path).
     func debugClick(row: Int) {
         outline.selectRowIndexes([row], byExtendingSelection: false)
+        #if DEBUG
         FileHandle.standardError.write(Data("[tree] selected row \(row) (\((outline.item(atRow: row) as? Node)?.path ?? "?"))\n".utf8))
+        #endif
     }
 
     #if DEBUG
@@ -684,7 +686,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     #endif
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
+        #if DEBUG
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
+        #endif
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
         if node.path == "storage:" {

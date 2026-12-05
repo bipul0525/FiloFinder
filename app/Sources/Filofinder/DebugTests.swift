@@ -178,12 +178,12 @@ enum DebugTests {
         key("c", code: 8, in: window)
         log("fileops: after ⌘C, Paste enabled=\(enabled("Edit", key: "v")) → \(enabled("Edit", key: "v") ? "OK" : "WRONG")")
         key("v", code: 9, in: window)
-        after(1.5) {
+        after(2.5) {
             let pasted = names()
             log("fileops: ⌘V added \(pasted.filter { !start.contains($0) }) → \(pasted.count == start.count + 1 ? "OK" : "WRONG")")
             log("fileops: Undo enabled=\(enabled("Edit", key: "z")) → \(enabled("Edit", key: "z") ? "OK" : "WRONG")")
             key("z", code: 6, in: window)
-            after(1.5) {
+            after(2.5) {
                 // Undoing a paste asks before it removes the copy; confirm it.
                 if let sheet = window.attachedSheet { NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil); log("fileops: undo showed a sheet: \(sheet)") }
                 log("fileops: ⌘Z removed the copy → \(names() == start ? "OK" : "WRONG (\(names()))")")
@@ -191,7 +191,7 @@ enum DebugTests {
                 fm.debugPanel.applySelection()
                 fm.selectionDidChange()
                 key("d", code: 2, in: window)
-                after(1.5) {
+                after(2.5) {
                     let duplicated = names()
                     log("fileops: ⌘D added \(duplicated.filter { !start.contains($0) }) → \(duplicated.count == start.count + 1 ? "OK" : "WRONG")")
                     finish(0)

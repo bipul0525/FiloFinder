@@ -2,7 +2,7 @@
 
 <h1 align="center">FiloFinder</h1>
 
-<p align="center"><b>A fast, free, open-source Finder alternative for macOS</b> — with real Cut &amp; Paste, split view, tabs and a folder tree.</p>
+<p align="center"><b>A fast, free, open-source Finder alternative for macOS</b> — with real Cut &amp; Paste, split view, instant search of the whole Mac, and a clear view of what is stored where.</p>
 
 <p align="center"><img src="docs/screenshot.png" alt="FiloFinder — a Finder alternative for macOS with a folder tree sidebar, tabs and grid view" width="900"></p>
 
@@ -23,6 +23,10 @@
 | Expandable folder tree sidebar | ✗ | ✓ |
 | Image previews in the folder tree | ✗ | ✓ |
 | Clean ZIP extraction (no `__MACOSX` junk) | ✗ | ✓ |
+| Search the whole Mac as you type, and drives that are unplugged | Slow, and no | ✓ |
+| See what fills the disk, folder by folder | ✗ | ✓ |
+| Pause and cancel a copy; moves checked before the original goes | ✗ | ✓ |
+| Cloud buckets (R2, B2, S3, WebDAV) as folders | ✗ | ✓ |
 | Tabs, Quick Look, tags, Trash | ✓ | ✓ |
 | Open source | ✗ | ✓ |
 
@@ -33,11 +37,39 @@ It's a good fit if you're looking for a **Windows Explorer–style file manager 
 <p align="center"><img src="docs/screenshot-split.png" alt="FiloFinder split view — dual-pane file manager for Mac" width="900"></p>
 
 
-- **Real Cut & Paste** (⌘X → ⌘V moves files), plus copy, duplicate, rename and new folder, with **undo** (⌘Z).
+**Find**
+
+- **Find (⌘F)** searches the whole Mac as you type, in a few milliseconds. Plain words are filters: *pdfs in downloads this month*, *videos larger than 1 gb*.
+- **Find in This Folder (⌘P)** and **Jump to Folder (⇧⌘J)**.
+- **Drives stay searchable when unplugged:** include a drive in search and its files are still found later, marked with when the drive was last seen.
+- **Search inside pictures** (optional, off by default): find photos by what is in them. Read on your Mac only.
+
+**See what is stored where**
+
+- **Storage (⇧⌘S):** the Mac's disk, every drive and every cloud account, how full each is, and what fills it.
+- **Space view:** what is inside any folder, biggest first. Folder sizes also show in the list view.
+
+**Free up space, safely**
+
+- **Archive:** move big things you have not used for six months to another drive. Each is compared with the original before the original goes to the Trash; *Bring Back* returns it.
+- **Clean Up:** caches, build leftovers, logs and old installers go to the Trash after you tick them.
+- **Duplicates:** *Share Storage* keeps every copy where it is and stores the bytes once.
+- Nothing is chosen for you. Code projects, apps and cloud-only files are never offered.
+
+**Cloud storage**
+
+- Connect **Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, DigitalOcean Spaces, IDrive e2, Storj, MinIO**, or a **WebDAV** server (Hetzner Storage Box, Koofr, Nextcloud). Several accounts of one service are fine.
+- Open, upload (drop files in), download, rename, delete, copy share links. Keys stay in your Keychain; files go straight between your Mac and the service.
+
+**Files**
+
+- **Real Cut & Paste** (⌘X → ⌘V moves files), plus copy, duplicate, rename and new folder, with **undo** (⌘Z) and **Undo History** (⌥⌘Z).
+- **Copies you can watch:** progress in bytes, pause and cancel; other work carries on meanwhile.
+- **Get Info** (⌘I), **rename many at once**, **Smart Rename** (names suggested from what is in the files), **Copy Text** from pictures and PDFs, **Compress**, **Share**.
 - **Never overwrites silently:**
   - Name conflicts ask whether to *Keep Both*, *Replace* or *Skip*.
   - Copies are written under a temporary name first, so a crash never leaves a half-copied file.
-  - Moves between drives delete the original only after the copy is verified.
+  - Moves between drives delete the original only after the copy has been compared with it, byte for byte.
 - **Split view** (⌘M) for moving files between two folders, and **tabs**.
 - **Pinned tabs:** right-click a tab → *Pin Tab* to keep your favourite folders open every time FiloFinder starts.
 - **Drag & drop** between folders, panes, the sidebar and other apps.
@@ -51,7 +83,7 @@ It's a good fit if you're looking for a **Windows Explorer–style file manager 
 - **Quick on network drives:** thumbnails are off there by default, so a NAS folder opens as fast as its file list (turn them on in *View Options*).
 - **Copy Path** (⌥⌘C) for any file or folder, handy for pasting into upload windows with ⇧⌘G.
 - **Default file browser (optional):** make "Show in Finder" in other apps (browser downloads, editors…) open FiloFinder instead. Turn it on or off from *Filofinder → Default File Browser…*.
-- **Grid and list views, adjustable icon and text size,** and Finder's keyboard shortcuts.
+- **Grid and list views** with date columns and a sort order remembered per folder, adjustable icon and text size, **workspaces** of tabs, and Finder's keyboard shortcuts.
 
 ## Install
 
@@ -88,15 +120,15 @@ brew install --cask bipul0525/tap/filofinder
 
    **Without Terminal:** try to open the app once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the Filofinder message, and confirm.
 
-You only do this once — updates install automatically afterwards.
+You only do this once. Later updates install from inside the app, when you agree to them.
 
 ### First launch
 
-Filofinder asks for **Full Disk Access** so it can show every folder (including the Trash) without macOS asking again and again. Click **Open Settings**, switch Filofinder on, and come back; the window closes by itself. You only do this once, because the permission stays across updates.
+Filofinder asks for **Full Disk Access** so it can show every folder (including the Trash) without macOS asking again and again, and so Find can cover the whole Mac. Click **Open Settings**, switch Filofinder on, and come back; the window closes by itself. You only do this once, because the permission stays across updates. Without it everything else still works; Find and Storage say what they need when you open them.
 
 ### Updates
 
-Filofinder checks for updates every 6 hours and installs them on relaunch. You can also use **Filofinder → Check for Updates…**. Every update is cryptographically signed and verified before it installs.
+Filofinder checks for updates every 6 hours. When one is ready it tells you and shows what changed; it installs only when you agree. You can also use **Filofinder → Check for Updates…**. Every update is cryptographically signed and verified before it installs.
 
 ## Keyboard
 
@@ -151,11 +183,17 @@ See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 **Does it work on Apple Silicon and Intel?** Yes, it's a universal app for macOS 13 Ventura and newer.
 
+**Does search run in the background?** There is no background service. The index is built the first time you use Find (under a minute for a few million files) and brought up to date when the app starts and while it runs, from the changes macOS records.
+
+**Does anything get deleted automatically?** No. Archive, Clean Up and Duplicates only suggest; what you tick goes to the Trash (or, for duplicates, stays in place and shares storage).
+
 **Why does macOS say the app "is damaged"?** It isn't notarised by Apple, because that requires a paid developer account. See [Install](#install) for the one-time fix.
 
 ## Privacy
 
-Filofinder has no account and no telemetry. Its only network access is the update check against this repository's GitHub Releases.
+Filofinder has no account and no telemetry. It uses the network for two things only: the update check against this repository's GitHub Releases, and the cloud storage accounts you connect yourself (straight to that service, with your keys, which stay in your Keychain). The search index, the archive catalog and what was read from pictures are files on your Mac and never leave it.
+
+Because the app is not notarised by Apple, you are trusting this repository's code and release signature. Both are open: the install script verifies the checksum and signature, and you can build it yourself.
 
 ## License
 
