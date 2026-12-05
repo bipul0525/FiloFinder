@@ -1041,6 +1041,40 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return panel
     }()
 
+    private(set) lazy var storagePage: StoragePage = {
+        let page = StoragePage(fm: self)
+        if let content = window?.contentView {
+            content.addSubview(page)
+            pin(page, to: content)
+        }
+        return page
+    }()
+
+    /// ⇧⌘S: every place files live, and how full each is.
+    @objc func showStorage(_ sender: Any?) {
+        searchPanel.close()
+        storagePage.open()
+    }
+
+    /// What is using the space on one drive (its index id), or in one folder of it.
+    func showSpace(drive id: String, path: String? = nil) {
+        searchPanel.close()
+        storagePage.open(place: id, path: path)
+    }
+
+    /// Whether the Space view can show a folder (its drive is in the index).
+    func canShowSpace(_ folder: String) -> Bool {
+        folder.hasPrefix("/") && IndexService.shared.folderSize(folder) != nil
+    }
+
+    /// What is using the space inside a folder.
+    func showSpace(folder: String) {
+        let service = IndexService.shared
+        let drive = DriveRegistry.shared.drive(containing: folder)
+        let id = drive.map { $0.kind == .startup ? service.boot.id : $0.id } ?? service.boot.id
+        showSpace(drive: id, path: folder)
+    }
+
     /// ⌘F: search every indexed drive.
     @objc func showSearch(_ sender: Any?) { searchPanel.open(mode: .search) }
 

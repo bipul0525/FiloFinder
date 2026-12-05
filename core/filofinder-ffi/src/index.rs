@@ -122,11 +122,27 @@ pub struct FolderSize {
 pub struct SizedChild {
     pub name: String,
     pub is_folder: bool,
+    /// A folder shown as one item (an app, a photo library).
+    pub is_package: bool,
     pub hidden: bool,
     pub size: u64,
     pub disk: u64,
     pub files: u64,
     pub modified: u32,
+}
+
+/// What is inside a folder, biggest first (see `IndexStore::space_in`).
+#[derive(uniffi::Record)]
+pub struct SpaceListing {
+    /// False if the folder is not in an index.
+    pub found: bool,
+    /// The folder itself.
+    pub total: FolderSize,
+    /// The biggest things directly inside, by space on disk.
+    pub children: Vec<SizedChild>,
+    /// How many more there are, and what they add up to.
+    pub rest_count: u32,
+    pub rest_disk: u64,
 }
 
 /// A typed search, understood (see `parse_search`).
@@ -421,9 +437,58 @@ impl IndexStore {
         }
     }
 
+    /// Like `folder_size`, in a named volume's index (also when the drive
+    /// is not connected).
+    pub fn folder_size_in(&self, volume: String, path: String) -> Option<FolderSize> {
+        let store = self.read();
+        let vol = store.volume(&volume)?;
+        let t = vol.totals(vol.resolve_dir(&path)?);
+        Some(FolderSize { size: t.size, disk: t.disk, files: t.files as u64 })
+    }
+
     /// Size of everything inside a folder, if its volume is indexed.
     pub fn folder_size(&self, path: String) -> Option<FolderSize> {
         self.read().folder_totals(&path).map(|t| FolderSize { size: t.size, disk: t.disk, files: t.files as u64 })
+    }
+
+    /// The biggest things directly inside a folder: at most `limit`, by
+    /// space on disk. `volume`: look in that volume's index even if the
+    /// drive is not connected (`path` is then where it was last mounted).
+    pub fn space_in(&self, path: String, volume: Option<String>, limit: u32) -> SpaceListing {
+        let empty = SpaceListing { found: false, total: FolderSize { size: 0, disk: 0, files: 0 }, children: Vec::new(), rest_count: 0, rest_disk: 0 };
+        let store = self.read();
+        let vol = match &volume {
+            Some(id) => store.volume(id),
+            None => store.volume_for_path(&path),
+        };
+        let Some(vol) = vol else { return empty };
+        let Some(dir) = vol.resolve_dir(&path) else { return empty };
+        let t = vol.totals(dir);
+        let mut all = vol.children_with_sizes(dir);
+        all.sort_unstable_by(|a, b| b.2.disk.cmp(&a.2.disk).then_with(|| a.0.cmp(&b.0)));
+        let keep = (limit.max(1) as usize).min(all.len());
+        let rest = &all[keep..];
+        let (rest_count, rest_disk) = (rest.len() as u32, rest.iter().map(|c| c.2.disk).sum());
+        all.truncate(keep);
+        SpaceListing {
+            found: true,
+            total: FolderSize { size: t.size, disk: t.disk, files: t.files as u64 },
+            children: all
+                .into_iter()
+                .map(|(name, flags, t, modified)| SizedChild {
+                    name,
+                    is_folder: flags & F_DIR != 0,
+                    is_package: flags & F_PACKAGE != 0,
+                    hidden: flags & F_HIDDEN != 0,
+                    size: t.size,
+                    disk: t.disk,
+                    files: t.files as u64,
+                    modified,
+                })
+                .collect(),
+            rest_count,
+            rest_disk,
+        }
     }
 
     /// What is directly inside a folder, with sizes (folders: everything
@@ -437,6 +502,7 @@ impl IndexStore {
             .map(|(name, flags, t, modified)| SizedChild {
                 name,
                 is_folder: flags & F_DIR != 0,
+                is_package: flags & F_PACKAGE != 0,
                 hidden: flags & F_HIDDEN != 0,
                 size: t.size,
                 disk: t.disk,

@@ -13,7 +13,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         /// A background listing of this folder's subfolders is under way.
         var loading = false
         /// Not a folder on disk: a tag's results or a saved search.
-        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") }
+        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") || path == "storage:" }
         /// The drive this row stands for (Locations), if any.
         var driveID: String?
         /// First few images inside (folder previews); nil until looked up.
@@ -107,7 +107,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         favorites.insert(Node(path: "/Applications", name: "Applications", symbol: "square.grid.3x3"), at: 1)
 
-        var locations = [Node(path: "/", name: volumeName("/"), symbol: "internaldrive")]
+        var locations = [Node(path: "storage:", name: "Storage", symbol: "chart.pie", children: []),
+                         Node(path: "/", name: volumeName("/"), symbol: "internaldrive")]
         let registry = DriveRegistry.shared
         for drive in registry.drives where registry.isConnected(drive.id) && drive.kind != .startup {
             let symbol = drive.kind == .network ? "network" : drive.kind == .external ? "externaldrive" : "internaldrive"
@@ -160,6 +161,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             _ = add("Forget This Drive", #selector(forgetDrive(_:)))
         } else {
             _ = add("Search “\(node.name)”", #selector(searchDrive(_:)))
+            _ = add("See What’s Using Space", #selector(spaceOnDrive(_:)))
             let include = add("Include in Search", #selector(toggleIndexed(_:)))
             include.state = IndexService.shared.isIndexed(id) ? .on : .off
         }
@@ -171,6 +173,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         // Searching a drive is how it gets into the index.
         if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
         fm.showSearch(drive: id)
+    }
+
+    @objc private func spaceOnDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
+        fm.showStorage(nil)
     }
 
     @objc private func toggleIndexed(_ sender: NSMenuItem) {
@@ -617,6 +625,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
+        if node.path == "storage:" {
+            fm.showStorage(nil)
+            update()
+            return
+        }
         if node.path.hasPrefix("drive:") {
             // A drive that is not plugged in: search what is remembered of it.
             if let id = node.driveID { fm.showSearch(drive: id) }

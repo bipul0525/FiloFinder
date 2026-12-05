@@ -348,8 +348,12 @@ final class IndexService {
             do {
                 let stats = try self.store.build(config: config, eventId: since, fsUuid: historyID, progress: progress)
                 Self.log("built \(config.root): \(stats.entries) items in \(stats.millis) ms, \(stats.fileBytes / 1_000_000) MB")
-                // The walk needed a few hundred MB for a moment; hand it back now.
+                // The walk needed a few hundred MB for a moment; hand it back now,
+                // and again once the worker threads have let go of theirs.
                 malloc_zone_pressure_relief(nil, 0)
+                for delay in [2.0, 10.0] {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { malloc_zone_pressure_relief(nil, 0) }
+                }
                 DispatchQueue.main.async {
                     guard config.id == self.boot.id || self.liveDrives[config.id] != nil else {
                         // Unplugged as the walk finished.

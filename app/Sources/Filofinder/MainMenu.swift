@@ -100,6 +100,10 @@ enum MainMenu {
         let jump = NSMenuItem(title: "Jump to Folder…", action: #selector(FM.showFolderJump(_:)), keyEquivalent: "j")
         jump.keyEquivalentModifierMask = [.command, .shift]
         go.addItem(jump)
+        go.addItem(.separator())
+        let storage = NSMenuItem(title: "Storage", action: #selector(FM.showStorage(_:)), keyEquivalent: "s")
+        storage.keyEquivalentModifierMask = [.command, .shift]
+        go.addItem(storage)
         add(go, titled: "Go", to: main)
 
         let window = NSMenu(title: "Window")

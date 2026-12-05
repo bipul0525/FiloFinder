@@ -66,7 +66,10 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(.separator())
 
         add(menu, "Show in Finder", #selector(showInFinder))
-        if isFolder { add(menu, "Open in Terminal", #selector(openTerminal)) }
+        if isFolder {
+            add(menu, "Open in Terminal", #selector(openTerminal))
+            if fm.canShowSpace(paths[0]) { add(menu, "See What’s Using Space", #selector(showSpace)) }
+        }
         return menu
     }
 
@@ -211,6 +214,10 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func openTerminal() {
         if let p = paths.first { Self.terminal(at: p) }
+    }
+
+    @objc private func showSpace() {
+        if let p = paths.first { fm.showSpace(folder: p) }
     }
 
     @objc private func openTerminalHere() {

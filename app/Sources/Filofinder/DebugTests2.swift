@@ -21,6 +21,7 @@ extension DebugTests {
         case "search": after(1.0) { searchTest(fm) }
         case "drives": after(1.5) { drives(fm) }
         case "sizes": after(1.0) { sizes(fm) }
+        case "storage": after(1.0) { storage(fm) }
         default: break
         }
     }
@@ -280,11 +281,14 @@ extension DebugTests {
         func poll() {
             if condition() { check(label, true); then(); return }
             waited += 0.1
-            if waited > seconds { check(label, false, "timed out"); exit(1) }
+            if waited > seconds { check(label, false, "timed out"); debugOnTimeout(); exit(1) }
             after(0.1, poll)
         }
         poll()
     }
+
+    /// Set by a test to print what it sees when a step times out.
+    nonisolated(unsafe) static var debugOnTimeout: () -> Void = {}
 
     /// Runs steps one after another: each acts, then waits for its condition.
     static func run(_ steps: [(String, () -> Void, () -> Bool)], done: @escaping () -> Void = { exit(0) }) {
@@ -345,6 +349,53 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: storage
+
+    /// Run on the search scratch tree (mksearchroot.sh) with FILOFINDER_INDEX_ROOT and FILOFINDER_INDEX_DIR.
+    private static func storage(_ fm: FileManagerWindowController) {
+        let service = IndexService.shared
+        let root = service.boot.root
+        guard root != "/" else { log("storage: set FILOFINDER_INDEX_ROOT to the scratch tree → WRONG"); exit(1) }
+        let page = fm.storagePage
+        func du(_ path: String) -> UInt64 {
+            let p = Process(), pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
+            p.arguments = ["-sk", path]
+            p.standardOutput = pipe
+            try? p.run()
+            p.waitUntilExit()
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (UInt64(out.split(separator: "\t").first ?? "") ?? 0) * 1024
+        }
+        func text(_ bytes: UInt64) -> String { Storage.text(Int64(bytes)) }
+        var mac: PlaceCard? { page.debugCards.first { $0.place.isMac } }
+        debugOnTimeout = { log("storage: path \(page.debugPath) title \(page.debugTitle) total \(page.debugTotal) rows \(page.debugRows.map { "\($0.name)=\($0.bytes)" }) legend \(mac?.debugLegend ?? [])") }
+        run([
+            ("storage: the page lists this Mac with its capacity", { fm.showStorage(nil) },
+             { !page.isHidden && mac.map { $0.place.capacity > 0 && $0.place.available > 0 && $0.place.name == DriveRegistry.shared.drives.first { $0.kind == .startup }?.name } == true }),
+            ("storage: before anything is read, it offers to", {}, { mac?.place.indexed == false && mac?.debugLegend.isEmpty == true }),
+            ("storage: once read, the bar is split by what fills the disk", { mac?.onAnalyze() }, {
+                let legend = mac?.debugLegend ?? []
+                return legend.contains("● Documents  " + text(du(root + "/Documents"))) && legend.contains("● Photos & Video  " + text(du(root + "/Pictures")))
+                    && legend.contains { $0.hasPrefix("● Other  ") }
+            }),
+            ("storage: a part opens the Space view on its folder", { mac?.onOpen(root + "/Documents") },
+             { page.debugPath == root + "/Documents" && page.debugTitle == "Documents" && page.debugRows.map(\.name) == ["Reports", "old-backup.dmg", "notes.md", "report-draft.txt"] }),
+            ("storage: with what each thing takes on disk, biggest first", {},
+             { page.debugRows.first?.bytes == du(root + "/Documents/Reports") && page.debugTotal == text(du(root + "/Documents")) }),
+            ("storage: a folder opens", { page.debugSelect("Reports"); page.openSelected() },
+             { page.debugPath == root + "/Documents/Reports" && page.debugRows.map(\.name) == ["Annual Report 2026.pdf"] }),
+            ("storage: Back goes up, to the place and then the overview", { page.debugUp(); page.debugUp() },
+             { page.debugPath == root && page.debugRows.first?.name == "Documents" }),
+            ("storage: a sparse file counts what it really takes, not its length", {},
+             { page.debugRows.first { $0.name == "Downloads" }.map { $0.bytes < 1_000_000 } == true }),
+            ("storage: Largest Files lists files from every folder", { page.debugShowFiles(true) },
+             { page.debugRows.first?.name == "Annual Report 2026.pdf" && page.debugRows.allSatisfy { !$0.isFolder } && page.debugRows.count >= 8 }),
+            ("storage: (overview again)", { page.debugShowFiles(false); page.debugUp() }, { page.debugPath.isEmpty && mac != nil }),
+            ("storage: Esc closes the page", { page.close() }, { page.isHidden }),
         ])
     }
 
@@ -470,6 +521,13 @@ extension DebugTests {
                 log(String(format: "indexboot: %d items indexed in %.1f s, %.1f GB on disk in %d files", info.entries,
                            CFAbsoluteTimeGetCurrent() - started, Double(info.disk) / 1e9, info.files))
                 check("indexboot: the disk was indexed", info.entries > 100_000, "\(service.bootState)")
+                // What the index adds up to against what the disk says is used. The
+                // index leaves out swap, snapshots and what macOS keeps to itself.
+                if let mac = DriveRegistry.shared.drives.first(where: { $0.kind == .startup }), mac.used > 0 {
+                    let share = Double(info.disk) / Double(mac.used)
+                    check(String(format: "indexboot: the index accounts for %.0f%% of the %.1f GB the disk reports as used", share * 100,
+                                 Double(mac.used) / 1e9), share > 0.8 && share <= 1.0)
+                }
                 after(4) {
                     for text in ["roadmap", "filofinder main", "invoice", "zzqx"] {
                         var best = UInt64.max, total: UInt64 = 0, first = ""

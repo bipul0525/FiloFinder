@@ -181,6 +181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.searchPanel.setText(text) }
             }
         }
+        // Snapshot hook: FILOFINDER_OPEN_STORAGE=1 opens the Storage page;
+        // =<folder> opens the Space view there.
+        if let what = env["FILOFINDER_OPEN_STORAGE"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                if what.hasPrefix("/") {
+                    controller.showSpace(drive: IndexService.shared.boot.id, path: what)
+                } else {
+                    controller.showStorage(nil)
+                }
+            }
+        }
         // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
         // bottom-left) prints which view a click at each point would reach.
         if let spec = env["FILOFINDER_HITTEST"] {
