@@ -44,7 +44,7 @@ impl Control {
     }
 
     /// Waits while paused. Returns false if the transfer was cancelled.
-    fn carry_on(&self) -> bool {
+    pub(crate) fn carry_on(&self) -> bool {
         while self.paused.load(Ordering::Relaxed) && !self.is_cancelled() {
             std::thread::sleep(Duration::from_millis(40));
         }

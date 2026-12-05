@@ -505,6 +505,9 @@ final class FileOps {
         }
     }
 
+    /// Shows what a cloud job could not do.
+    func showCloudErrors(_ errors: [String]) { showErrors(errors) }
+
     private func showErrors(_ errors: [String]) {
         guard let window = fm.window else { return }
         let alert = NSAlert()

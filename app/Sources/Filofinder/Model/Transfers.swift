@@ -65,6 +65,25 @@ final class TransferJob {
     var debugOnAdvance: () -> Void = {}
     #endif
 
+    /// Work that is not a local copy or move (an upload, a download): it
+    /// says what it is in its own words and does its own work.
+    struct Custom {
+        /// "Uploading" / "Uploaded"
+        let doing: String
+        let done: String
+        /// "“a.txt”" or "12 items"
+        let what: String
+        /// "to “Work R2”"
+        let place: String
+        let bytes: UInt64
+        /// Runs on the transfer queue. Reports bytes through the progress
+        /// object, stops when the control says so, and returns what could
+        /// not be done (one line each).
+        let work: (TransferControl, TransferProgress) -> [String]
+    }
+
+    fileprivate(set) var custom: Custom?
+
     fileprivate init(mode: FileOps.Mode, disposal: Disposal, dest: String, items: [Item]) {
         self.mode = mode
         self.disposal = disposal
@@ -84,6 +103,15 @@ final class TransferJob {
 
     /// "Copying 12 items to “Backup SSD”"
     var title: String {
+        if let c = custom {
+            switch state {
+            case .queued: return "Waiting: \(c.what) \(c.place)"
+            case .running, .paused: return "\(c.doing) \(c.what) \(c.place)"
+            case .done: return "\(c.done) \(c.what) \(c.place)"
+            case .cancelled: return "Cancelled: \(c.doing.lowercased()) \(c.what) \(c.place)"
+            case .failed: return "\(c.doing) \(c.what) \(c.place) did not finish"
+            }
+        }
         let count = result.moved.count + result.created.count
         let landed = count == 1 ? "1 item" : "\(count.formatted()) items"
         switch state {
@@ -112,7 +140,7 @@ final class TransferJob {
             }
             return parts.joined(separator: " · ")
         case .done: return total
-        case .cancelled: return "Nothing was lost: what was not finished is where it was"
+        case .cancelled: return custom == nil ? "Nothing was lost: what was not finished is where it was" : ""
         case .failed: return result.errors.first ?? ""
         }
     }
@@ -154,6 +182,23 @@ final class Transfers {
     func add(mode: FileOps.Mode, disposal: TransferJob.Disposal = .delete, dest: String, items: [TransferJob.Item],
              onFinish: @escaping (TransferJob) -> Void) -> TransferJob {
         let job = TransferJob(mode: mode, disposal: disposal, dest: dest, items: items)
+        job.onFinish = onFinish
+        #if DEBUG
+        if debugStartPaused { job.control.setPaused(paused: true) }
+        #endif
+        jobs.append(job)
+        if jobs.count > 20, let old = jobs.firstIndex(where: { !$0.isActive }) { jobs.remove(at: old) }
+        queue.async { [weak self] in self?.run(job) }
+        startTimer()
+        notify()
+        return job
+    }
+
+    /// Queues work that is not a local copy or move (see `TransferJob.Custom`).
+    @discardableResult
+    func add(_ custom: TransferJob.Custom, onFinish: @escaping (TransferJob) -> Void) -> TransferJob {
+        let job = TransferJob(mode: .copy, disposal: .delete, dest: "", items: [])
+        job.custom = custom
         job.onFinish = onFinish
         #if DEBUG
         if debugStartPaused { job.control.setPaused(paused: true) }
@@ -245,6 +290,16 @@ final class Transfers {
         }
         let ffiMode: TransferMode = job.mode == .copy ? .copy : job.disposal == .trash ? .copyVerified : .move
         DispatchQueue.main.sync { job.state = job.control.isPaused() ? .paused : .running }
+        if let custom = job.custom {
+            job.lock.lock()
+            job.unitsTotal = max(custom.bytes, 1)
+            job.lock.unlock()
+            DispatchQueue.main.async { job.bytes = custom.bytes }
+            var result = TransferJob.Result()
+            result.errors = custom.work(job.control, Advance(job))
+            finish(job, result)
+            return
+        }
         let size = transferSize(paths: job.items.map(\.source), destDir: job.dest, mode: ffiMode)
         job.lock.lock()
         job.unitsTotal = size.units

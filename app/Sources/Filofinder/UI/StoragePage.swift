@@ -209,6 +209,84 @@ final class PlaceCard: NSView {
     #endif
 }
 
+/// A cloud account on the Storage page: what it holds, against what the
+/// service gives for free where it has such a tier.
+final class CloudCard: NSView {
+    var onOpen: () -> Void = {}
+
+    init(account: CloudAccount, usage: CloudAccounts.Usage?, counting: Bool) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        translatesAutoresizingMaskIntoConstraints = false
+        let provider = CloudProvider.named(account.provider)
+        let icon = NSImageView(image: NSImage(systemSymbolName: account.symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 20, weight: .regular)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let name = UI.label(account.name, size: 14, weight: .semibold, color: .labelColor)
+        var detail = provider.title
+        if let u = usage {
+            detail = "\(u.partial ? "over " : "")\(Storage.text(u.used)) stored"
+            if u.objects > 0 { detail += " · \(u.objects.formatted()) files" }
+        } else if counting {
+            detail = "Counting what is stored…"
+        }
+        let sub = UI.label(detail, size: 11.5)
+        sub.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        let titles = NSStackView(views: [name, sub])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+        var right = usage == nil ? "" : provider.title
+        if let u = usage, provider.freeBytes > 0 {
+            right = u.used <= provider.freeBytes ? "\(Storage.text(provider.freeBytes - u.used)) of the free \(Storage.text(provider.freeBytes)) left"
+                : "\(Storage.text(u.used - provider.freeBytes)) over the free \(Storage.text(provider.freeBytes))"
+        } else if let left = usage?.available {
+            right = "\(Storage.text(left)) free"
+        }
+        let free = UI.label(right, size: 12, color: .secondaryLabelColor)
+        free.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let browse = UI.iconButton("chevron.right", "Open \(account.name)", target: self, action: #selector(open), size: 26)
+        let top = UI.hstack([icon, titles, spacer, free, browse], spacing: 10)
+        let stack = NSStackView(views: [top])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        // A bar only where there is something to measure against.
+        let total: Int64? = provider.freeBytes > 0 ? provider.freeBytes : usage.flatMap { u in u.available.map { $0 + u.used } }
+        if let u = usage, let total, total > 0 {
+            let bar = UsageBar()
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            bar.parts = [(CGFloat(u.used) / CGFloat(total), u.used > total ? .systemOrange : .controlAccentColor)]
+            stack.addArrangedSubview(bar)
+            bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            bar.heightAnchor.constraint(equalToConstant: 10).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 13),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -13),
+            top.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.045).cgColor
+    }
+
+    @objc private func open() { onOpen() }
+}
+
 /// One row of the Space view.
 struct SpaceRow {
     let name: String
@@ -222,7 +300,7 @@ struct SpaceRow {
     let place: String
 }
 
-final class SpaceTable: NSTableView {
+class SpaceTable: NSTableView {
     var onOpen: () -> Void = {}
     var onUp: () -> Void = {}
     var onClose: () -> Void = {}
@@ -360,6 +438,10 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         observers.append(center.addObserver(forName: DriveRegistry.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self, !self.isHidden, self.place == nil else { return }
             self.reloadOverview()
+        })
+        observers.append(center.addObserver(forName: CloudAccounts.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.isHidden, self.place == nil else { return }
+            self.rebuildCards()
         })
     }
 
@@ -509,6 +591,11 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func open() {
         isHidden = false
         showOverview()
+        // What each cloud account holds, if that was not counted lately.
+        let cloud = CloudAccounts.shared
+        for account in cloud.accounts where cloud.usage[account.id].map({ Date().timeIntervalSince($0.asOf) > 600 }) ?? true {
+            cloud.refreshUsage(account.id)
+        }
     }
 
     /// Straight into a folder (or a place's top, when `path` is nil).
@@ -586,6 +673,16 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             card.onAnalyze = { [weak self] in
                 if p.isMac { IndexService.shared.ensureBootIndex() } else { IndexService.shared.setIndexed(p.id, true) }
                 self?.reloadOverview()
+            }
+            cards.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: cards.widthAnchor, constant: -32).isActive = true
+        }
+        let cloud = CloudAccounts.shared
+        for account in cloud.accounts {
+            let card = CloudCard(account: account, usage: cloud.usage[account.id], counting: cloud.isCounting(account.id))
+            card.onOpen = { [weak self] in
+                self?.close()
+                self?.fm.showCloud(account: account.id)
             }
             cards.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: cards.widthAnchor, constant: -32).isActive = true
@@ -732,6 +829,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     #if DEBUG
     var debugPlaces: [StoragePlace] { places }
     var debugCards: [PlaceCard] { cards.arrangedSubviews.compactMap { $0 as? PlaceCard } }
+    var debugCloudCards: Int { cards.arrangedSubviews.filter { $0 is CloudCard }.count }
     var debugRows: [SpaceRow] { rows }
     var debugTitle: String { titleLabel.stringValue }
     var debugTotal: String { totalLabel.stringValue }

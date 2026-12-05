@@ -74,6 +74,20 @@ final class ContextMenuBuilder: NSObject {
             menu.addItem(.separator())
         }
 
+        // Send to a cloud account (into the folder last open in it).
+        let accounts = CloudAccounts.shared.accounts
+        if !accounts.isEmpty, !fm.activeTab.isVirtual {
+            let upload = NSMenuItem(title: "Upload to", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for account in accounts {
+                let item = add(sub, account.name, #selector(uploadTo(_:)))
+                item.representedObject = account.id
+            }
+            upload.submenu = sub
+            menu.addItem(upload)
+            menu.addItem(.separator())
+        }
+
         let tags = NSMenuItem()
         tags.view = TagStrip(paths: paths)
         menu.addItem(tags)
@@ -228,6 +242,10 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func openTerminal() {
         if let p = paths.first { Self.terminal(at: p) }
+    }
+
+    @objc private func uploadTo(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { fm.uploadToCloud(paths, account: id) }
     }
 
     @objc private func archiveTo(_ sender: NSMenuItem) {

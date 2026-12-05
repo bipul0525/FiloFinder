@@ -108,6 +108,7 @@ enum MainMenu {
         let archived = NSMenuItem(title: "Archived Items", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
         archived.tag = 1
         go.addItem(archived)
+        go.addItem(withTitle: "Add Cloud Storage…", action: #selector(FM.addCloudAccount(_:)), keyEquivalent: "")
         add(go, titled: "Go", to: main)
 
         let window = NSMenu(title: "Window")

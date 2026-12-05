@@ -192,6 +192,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // Snapshot hook: FILOFINDER_OPEN_CLOUD=form opens the form for a new
+        // cloud account; =demo connects the mock server (scripts/mock_cloud.py)
+        // and opens its "photos" bucket. Use with FILOFINDER_TEST=none so the
+        // Keychain is left alone.
+        if let what = env["FILOFINDER_OPEN_CLOUD"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                if what == "demo" {
+                    let account = CloudAccount(id: "demo", name: "Work R2", provider: "r2", endpoint: "http://127.0.0.1:18790", region: "auto",
+                                               key: "TESTKEY", bucket: nil)
+                    CloudAccounts.shared.add(account, secret: "TESTSECRET")
+                    controller.showCloud(account: "demo", folder: "photos")
+                } else {
+                    controller.showCloud(account: nil)
+                }
+            }
+        }
         // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
         if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }

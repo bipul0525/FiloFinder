@@ -26,6 +26,8 @@ extension DebugTests {
         case "transfer": after(1.0) { transfer(fm) }
         case "paste": after(1.0) { paste(fm) }
         case "archive": after(1.0) { archive(fm) }
+        case "cloud": after(1.0) { cloud(fm) }
+        case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
         default: break
         }
     }
@@ -353,6 +355,103 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: cloud
+
+    /// Against scripts/mock_cloud.py on ports 18790 and 18791. Run after
+    /// mkcloud.sh, in its `cloudt` folder, with FILOFINDER_INDEX_DIR.
+    private static func cloud(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let dir = fm.activeTab.path
+        guard fmgr.fileExists(atPath: dir + "/report.pdf") else { log("cloud: run mkcloud.sh and open its cloudt folder → WRONG"); exit(1) }
+        let page = fm.cloudPage
+        let accounts = CloudAccounts.shared
+        let s3 = "http://127.0.0.1:18790", dav = "http://127.0.0.1:18791"
+        var work: CloudAccount? { accounts.accounts.first { $0.name == "Work R2" } }
+        var opened = ""
+        var link = ""
+        page.opener = { opened = $0 }
+        func fetched(_ path: String, from account: CloudAccount?) -> String {
+            guard let account, let client = accounts.client(for: account.id) else { return "no client" }
+            let tmp = NSTemporaryDirectory() + "ff-cloud-check-\(UUID().uuidString)"
+            defer { try? fmgr.removeItem(atPath: tmp) }
+            final class Quiet: TransferProgress { func advanced(bytes: UInt64) {} }
+            do { try client.download(path: path, dest: tmp, control: TransferControl(), progress: Quiet()) } catch { return "error \(error)" }
+            return sha(tmp)
+        }
+        var job: TransferJob? { Transfers.shared.jobs.last }
+        debugOnTimeout = {
+            log("cloud: names \(page.debugNames) title \(page.debugTitle) status \(page.debugStatus) message \(page.debugMessage) form \(page.debugFormError) "
+                + "accounts \(accounts.accounts.map(\.name)) job \(job?.state as Any) \(job?.result.errors ?? []) opened \(opened)")
+        }
+        run([
+            ("cloud: wrong keys are refused, and nothing is saved", {
+                fm.showCloud(account: nil)
+                page.debugFill(provider: "r2", name: "Work R2", endpoint: s3, key: "TESTKEY", secret: "not the secret")
+                page.connect()
+            }, { page.debugFormShown && !page.debugFormError.isEmpty && accounts.accounts.isEmpty }),
+            ("cloud: with the right keys the account is connected and its buckets are listed", {
+                page.debugFill(provider: "r2", name: "Work R2", endpoint: s3, key: "TESTKEY", secret: "TESTSECRET")
+                page.connect()
+            }, { work != nil && !page.debugFormShown && page.debugNames == ["docs/", "photos/"] && page.debugTitle == "Work R2" }),
+            ("cloud: the sidebar lists it", {}, { fm.debugTreeRows().contains("cloud:" + (work?.id ?? "?")) }),
+            ("cloud: a second account of the same service can be added, tied to one bucket", {
+                fm.showCloud(account: nil)
+                page.debugFill(provider: "r2", name: "Personal R2", endpoint: s3, key: "TESTKEY", secret: "TESTSECRET", bucket: "docs")
+                page.connect()
+            }, { accounts.accounts.map(\.name) == ["Work R2", "Personal R2"] && page.debugTitle == "Personal R2" && page.debugMessage == "Nothing here yet" }),
+            ("cloud: a bucket opens", { fm.showCloud(account: work!.id); after(0.6) { page.debugSelect(["photos"]); page.openSelected() } },
+             { page.debugTitle == "photos" && page.debugMessage == "Nothing here yet" && !page.debugLoading }),
+            ("cloud: files and a folder dropped in are uploaded", { page.upload([dir + "/notes.txt", dir + "/report.pdf", dir + "/Photos"]) },
+             { job?.state == .done && page.debugNames == ["Photos/", "notes.txt", "report.pdf"] }),
+            ("cloud: the upload went through the transfer list, byte for byte", {},
+             { job?.title == "Uploaded 3 items to “Work R2”" && job?.fraction == 1 && fetched("photos/report.pdf", from: work) == sha(dir + "/report.pdf") }),
+            ("cloud: the folder holds what was in it", { page.debugSelect(["Photos"]); page.openSelected() }, { page.debugNames == ["a.jpg", "b.jpg"] && page.debugTitle == "Photos" }),
+            ("cloud: (back up)", { page.debugUp() }, { page.debugNames == ["Photos/", "notes.txt", "report.pdf"] }),
+            ("cloud: a file and a folder download whole", {
+                page.download([page.debugEntry("report.pdf")!, page.debugEntry("Photos")!], from: work!, into: dir + "/back")
+            }, { job?.state == .done && sha(dir + "/back/report.pdf") == sha(dir + "/report.pdf") && sha(dir + "/back/Photos/b.jpg") == sha(dir + "/Photos/b.jpg") }),
+            ("cloud: a file opens from a copy on this Mac", { page.debugSelect(["notes.txt"]); page.openSelected() },
+             { !opened.isEmpty && (try? String(contentsOfFile: opened, encoding: .utf8)) == "hello" }),
+            ("cloud: saving that copy sends the new version back", {
+                try? "hello, edited".write(toFile: opened, atomically: true, encoding: .utf8)
+                try? fmgr.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: opened)
+                CloudOps.checkOpened(window: fm.window)
+            }, { job?.title == "Saved “notes.txt” to “Work R2”" && job?.state == .done && fetched("photos/notes.txt", from: work) == sha(opened) }),
+            ("cloud: a share link opens the file without any keys", { page.debugSelect(["report.pdf"]); page.copyShareLink(seconds: 3600) { link = $0 ?? "" } }, {
+                guard page.debugShareEnabled, !link.isEmpty, NSPasteboard.general.string(forType: .string) == link,
+                      let data = try? Data(contentsOf: URL(string: link)!) else { return false }
+                return data == (try? Data(contentsOf: URL(fileURLWithPath: dir + "/report.pdf")))
+            }),
+            ("cloud: rename", { page.rename(page.debugEntry("notes.txt")!, to: "notes renamed.txt") },
+             { page.debugNames == ["Photos/", "notes renamed.txt", "report.pdf"] }),
+            ("cloud: new folder", { page.makeFolder("Empty") }, { page.debugNames == ["Empty/", "Photos/", "notes renamed.txt", "report.pdf"] }),
+            ("cloud: delete", { page.delete([page.debugEntry("Empty")!, page.debugEntry("notes renamed.txt")!]) },
+             { page.debugNames == ["Photos/", "report.pdf"] }),
+            ("cloud: the account says how much it holds, against what is free", { page.debugUp() }, {
+                accounts.usage[work?.id ?? ""]?.used == 310_000 && page.debugStatus == "310 KB stored · 10 GB are free" && page.debugNames == ["docs/", "photos/"]
+            }),
+            ("cloud: files sent to the account from elsewhere land in the folder last open", { fm.uploadToCloud([dir + "/notes.txt"], account: work!.id) },
+             { job?.state == .done && fetched("photos/notes.txt", from: work) == sha(dir + "/notes.txt") }),
+            ("cloud: a WebDAV server connects the same way", {
+                fm.showCloud(account: nil)
+                page.debugFill(provider: "webdav", name: "My NAS", endpoint: dav, key: "dav", secret: "davpass")
+                page.connect()
+            }, { accounts.accounts.count == 3 && page.debugTitle == "My NAS" && !page.debugFormShown && !page.debugLoading }),
+            ("cloud: and takes uploads", { page.upload([dir + "/notes.txt", dir + "/Photos"]) },
+             { job?.state == .done && page.debugNames == ["Photos/", "notes.txt"] }),
+            ("cloud: it has no share links, and says so", { page.debugSelect(["notes.txt"]) }, { !page.debugShareEnabled }),
+            ("cloud: (clean the server)", { page.delete([page.debugEntry("Photos")!, page.debugEntry("notes.txt")!]) }, { page.debugNames.isEmpty && !page.debugLoading }),
+            ("cloud: the Storage page shows every account", { fm.showStorage(nil) }, { fm.storagePage.debugCloudCards == 3 }),
+            ("cloud: secrets are not written to the accounts file", { fm.storagePage.close() }, {
+                let file = (ProcessInfo.processInfo.environment["FILOFINDER_INDEX_DIR"] ?? "") + "/cloud-accounts.json"
+                guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { return false }
+                return text.contains("Work R2") && text.contains("TESTKEY") && !text.contains("TESTSECRET") && !text.contains("davpass")
+            }),
+            ("cloud: disconnecting removes the account from the app, not its files", { fm.showCloud(account: work!.id); let id = work!.id; after(0.3) { accounts.remove(id) } },
+             { work == nil && page.isHidden && accounts.accounts.count == 2 && !fm.debugTreeRows().contains("Work R2") }),
         ])
     }
 

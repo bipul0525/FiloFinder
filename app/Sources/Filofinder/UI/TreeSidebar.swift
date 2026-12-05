@@ -13,7 +13,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         /// A background listing of this folder's subfolders is under way.
         var loading = false
         /// Not a folder on disk: a tag's results or a saved search.
-        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") || path == "storage:" }
+        var isVirtual: Bool {
+            path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") || path == "storage:" || path.hasPrefix("cloud:")
+        }
+        /// The cloud account this row stands for, if any.
+        var cloudID: String? { path.hasPrefix("cloud:") && path != "cloud:add" ? String(path.dropFirst(6)) : nil }
         /// The drive this row stands for (Locations), if any.
         var driveID: String?
         /// First few images inside (folder previews); nil until looked up.
@@ -90,6 +94,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         buildGroups()
         // Drives coming and going, and drives added to or taken out of the index.
         NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: DriveRegistry.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cloudChanged), name: CloudAccounts.changed, object: nil)
         outline.menuProvider = { [weak self] row in self?.menu(forRow: row) }
     }
 
@@ -128,9 +133,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let tags = Tags.colors.map { Node(path: Tags.path(for: $0.name), name: $0.name, symbol: "circle.fill", children: []) }
         // Saved searches over the disk index.
         let smart = SmartFolder.allCases.map { Node(path: "smart:" + $0.rawValue, name: $0.title, symbol: $0.symbol, children: []) }
+        // Cloud accounts, and the way to connect one.
+        var cloud = CloudAccounts.shared.accounts.map { Node(path: "cloud:" + $0.id, name: $0.name, symbol: "cloud", children: []) }
+        cloud.append(Node(path: "cloud:add", name: "Add Cloud Storage…", symbol: "plus.circle", children: []))
         groups = [
             Node(path: "", name: "Favorites", isGroup: true, children: favorites),
             Node(path: "", name: "Locations", isGroup: true, children: locations),
+            Node(path: "", name: "Cloud", isGroup: true, children: cloud),
             Node(path: "", name: "Smart Folders", isGroup: true, children: smart),
             Node(path: "", name: "Tags", isGroup: true, children: tags),
         ]
@@ -139,6 +148,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     @objc private func volumesChanged() {
+        buildGroups()
+        update()
+    }
+
+    /// Accounts were added, renamed or removed (not: their usage was counted).
+    @objc private func cloudChanged() {
+        let shown = groups.first { $0.name == "Cloud" }?.children?.compactMap { n in n.cloudID.map { $0 + n.name } } ?? []
+        guard shown != CloudAccounts.shared.accounts.map({ $0.id + $0.name }) else { return }
         buildGroups()
         update()
     }
@@ -580,6 +597,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         cell.canAddFolder = !node.isVirtual
         let offline = node.path.hasPrefix("drive:")
         cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : node.path
+        if let account = node.cloudID.flatMap({ CloudAccounts.shared.account($0) }) {
+            cell.toolTip = CloudProvider.named(account.provider).title + " · drop files here to upload"
+        } else if node.path == "cloud:add" {
+            cell.toolTip = "Connect Cloudflare R2, Backblaze B2, another S3 service, or a WebDAV server"
+        }
         // Drives show how full they are.
         let registry = DriveRegistry.shared
         let drive = node.path == "/" ? registry.drives.first { $0.kind == .startup } : node.driveID.flatMap { registry.drive($0) }
@@ -618,12 +640,25 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
         guard let node = item as? Node, !node.isGroup else { return [] }
+        // Onto a cloud account: upload. Other rows that are not folders take nothing.
+        if node.cloudID != nil {
+            outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return DragDrop.paths(from: info).isEmpty ? [] : .copy
+        }
+        guard !node.isVirtual else { return [] }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return DragDrop.operation(for: info, into: node.path)
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let node = item as? Node, !node.isGroup else { return false }
+        if let id = node.cloudID {
+            let paths = DragDrop.paths(from: info)
+            guard !paths.isEmpty else { return false }
+            fm.uploadToCloud(paths, account: id)
+            return true
+        }
+        guard !node.isVirtual else { return false }
         return DragDrop.perform(info, into: node.path, fm: fm)
     }
 
@@ -651,6 +686,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         if node.symbol == "trash" { fm.openTrash(nil); return }
         if node.path == "storage:" {
             fm.showStorage(nil)
+            update()
+            return
+        }
+        if node.path.hasPrefix("cloud:") {
+            fm.showCloud(account: node.cloudID)
             update()
             return
         }

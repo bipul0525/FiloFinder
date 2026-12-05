@@ -1066,6 +1066,46 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         archivePage.open(Archive.shared.current.isEmpty || (sender as? NSMenuItem)?.tag != 1 ? .suggestions : .archived)
     }
 
+    private(set) lazy var cloudPage: CloudPage = {
+        let page = CloudPage(fm: self)
+        if let content = window?.contentView {
+            content.addSubview(page)
+            pin(page, to: content)
+        }
+        return page
+    }()
+
+    /// Opens a cloud account (nil: the form for connecting a new one).
+    func showCloud(account id: String?, folder: String? = nil) {
+        searchPanel.close()
+        storagePage.close()
+        archivePage.close()
+        if let id { cloudPage.open(account: id, folder: folder) } else { cloudPage.openForm() }
+    }
+
+    @objc func addCloudAccount(_ sender: Any?) { showCloud(account: nil) }
+
+    /// Uploads files to an account: into the folder last open in it.
+    func uploadToCloud(_ paths: [String], account id: String) {
+        guard let account = CloudAccounts.shared.account(id) else { return }
+        // An account that lists buckets needs one chosen first.
+        if account.kind == .s3, (account.bucket ?? "").isEmpty, account.inbox.isEmpty {
+            showCloud(account: id)
+            UI.hud("Open a bucket in “\(account.name)” first: uploads then go to the folder last open", in: window)
+            return
+        }
+        let where_ = account.inbox.isEmpty ? account.name : (account.inbox as NSString).lastPathComponent
+        CloudOps.upload(paths, to: account, folder: account.inbox) { [weak self] job in
+            guard let self else { return }
+            switch job.state {
+            case .done: UI.hud("Uploaded to “\(where_)” in “\(account.name)”", in: self.window)
+            case .failed: self.ops.showCloudErrors(job.result.errors)
+            default: break
+            }
+            if !self.cloudPage.isHidden, self.cloudPage.account?.id == id { self.cloudPage.reload() }
+        }
+    }
+
     /// ⇧⌘S: every place files live, and how full each is.
     @objc func showStorage(_ sender: Any?) {
         searchPanel.close()

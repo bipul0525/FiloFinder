@@ -7,7 +7,9 @@ use filofinder_core as core;
 
 uniffi::setup_scaffolding!();
 
+mod cloud;
 mod index;
+pub use cloud::*;
 pub use index::*;
 
 #[derive(uniffi::Enum, Clone, Copy)]
@@ -300,6 +302,12 @@ pub fn move_item(src: String, dest_dir: String, name: String) -> Result<String, 
 #[derive(uniffi::Object)]
 pub struct TransferControl {
     inner: core::transfer::Control,
+}
+
+impl TransferControl {
+    pub(crate) fn core(&self) -> &core::transfer::Control {
+        &self.inner
+    }
 }
 
 #[uniffi::export]
