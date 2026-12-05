@@ -92,6 +92,53 @@ fn visit(vol: &Volume, dir: DirRef, path: &str, top: bool, min_disk: u64, before
     seen
 }
 
+fn collect_files(vol: &Volume, dir: DirRef, path: &str, min_size: u64, out: &mut Vec<(u64, String)>) {
+    let kids = vol.children_with_sizes(dir);
+    if kids.iter().any(|(name, ..)| is_project_marker(name)) {
+        return;
+    }
+    for (name, flags, totals, _) in &kids {
+        if flags & (F_HIDDEN | F_DATALESS | F_SYMLINK | F_PACKAGE) != 0 {
+            continue;
+        }
+        let here = join(path, name);
+        if flags & F_DIR != 0 {
+            if let Some(child) = vol.child_dir(dir, name) {
+                collect_files(vol, child, &here, min_size, out);
+            }
+        } else if totals.size >= min_size {
+            out.push((totals.size, here));
+        }
+    }
+}
+
+/// Files under `roots` of at least `min_size` bytes that have the same
+/// length as another: the ones worth reading to see if they are copies.
+/// The same things are left out as everywhere else (projects, packages,
+/// hidden and cloud-only files).
+pub fn same_size(vol: &Volume, roots: &[String], min_size: u64) -> Vec<Vec<String>> {
+    let mut files = Vec::new();
+    for root in roots {
+        if let Some(dir) = vol.resolve_dir(root) {
+            collect_files(vol, dir, root, min_size, &mut files);
+        }
+    }
+    files.sort_unstable();
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut i = 0;
+    while i < files.len() {
+        let mut j = i + 1;
+        while j < files.len() && files[j].0 == files[i].0 {
+            j += 1;
+        }
+        if j - i > 1 {
+            groups.push(files[i..j].iter().map(|f| f.1.clone()).collect());
+        }
+        i = j;
+    }
+    groups
+}
+
 /// Files and folders under `roots` that take at least `min_disk` bytes
 /// and in which nothing has changed since `before`. A folder that is old
 /// as a whole is offered as one item. Biggest first, at most `limit`.

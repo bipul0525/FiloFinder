@@ -2,6 +2,7 @@
 
 mod bulk;
 pub mod cloud;
+pub mod dups;
 pub mod index;
 pub mod listing;
 pub mod natural;

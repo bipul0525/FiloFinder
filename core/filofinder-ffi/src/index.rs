@@ -143,6 +143,15 @@ pub struct OldItem {
     pub newest: u32,
 }
 
+/// The same file kept in more than one place.
+#[derive(uniffi::Record)]
+pub struct DuplicateGroup {
+    pub size: u64,
+    pub paths: Vec<String>,
+    /// Space given back if the copies share their storage.
+    pub reclaim: u64,
+}
+
 /// What is inside a folder, biggest first (see `IndexStore::space_in`).
 #[derive(uniffi::Record)]
 pub struct SpaceListing {
@@ -487,6 +496,25 @@ impl IndexStore {
         out.sort_unstable_by(|a, b| b.disk.cmp(&a.disk));
         out.truncate(limit as usize);
         out
+    }
+
+    /// Files under `roots` (at least `min_bytes` each) that are the same
+    /// byte for byte. Reads every candidate: slow, off the main thread;
+    /// `progress` gets the bytes read, `control` stops it early.
+    pub fn duplicates(&self, roots: Vec<String>, min_bytes: u64, control: Arc<crate::TransferControl>, progress: Box<dyn crate::TransferProgress>) -> Vec<DuplicateGroup> {
+        let candidates: Vec<Vec<String>> = {
+            let store = self.read();
+            let mut all = Vec::new();
+            for vol in store.volumes.iter().filter(|v| v.online) {
+                let mine: Vec<String> = roots.iter().filter(|r| store.volume_for_path(r).is_some_and(|v| v.id == vol.id)).cloned().collect();
+                all.extend(ix::suggest::same_size(vol, &mine, min_bytes));
+            }
+            all
+        };
+        filofinder_core::dups::confirm(&candidates, control.core(), &|n| progress.advanced(n))
+            .into_iter()
+            .map(|g| DuplicateGroup { size: g.size, paths: g.paths, reclaim: g.reclaim })
+            .collect()
     }
 
     /// The biggest things directly inside a folder: at most `limit`, by

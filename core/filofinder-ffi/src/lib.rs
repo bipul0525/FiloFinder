@@ -391,6 +391,14 @@ pub fn transfer_item(src: String, dest_dir: String, name: String, mode: Transfer
     Ok(to.to_string_lossy().into_owned())
 }
 
+/// Makes identical files share their storage (the first one's): every
+/// file stays where it is, with its name and dates. Returns the bytes
+/// given back. Each is compared with the first again before it is touched.
+#[uniffi::export]
+pub fn share_storage(paths: Vec<String>) -> Result<u64, FfiError> {
+    core::dups::share_storage(&paths).map_err(|e| FfiError::Io { message: e.to_string() })
+}
+
 #[uniffi::export]
 pub fn rename_item(path: String, new_name: String) -> Result<String, FfiError> {
     Ok(core::ops::rename_item(Path::new(&path), &new_name)?.to_string_lossy().into_owned())

@@ -399,7 +399,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let subtitle = UI.label("", size: 11, color: .secondaryLabelColor)
     private let totalLabel = UI.label("", size: 13, weight: .medium, color: .labelColor)
     private lazy var backButton = UI.iconButton("chevron.left", "Back", target: self, action: #selector(goUp), size: 26)
-    private let archiveButton = NSButton(title: "Archive Old Files…", target: nil, action: nil)
+    private let archiveButton = NSButton(title: "Free Up Space…", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Folders", "Largest Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let overviewScroll = NSScrollView()
     private let cards = NSStackView()

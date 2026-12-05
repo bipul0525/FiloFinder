@@ -203,13 +203,16 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     @objc private func eject(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, let drive = DriveRegistry.shared.drive(id) else { return }
         let window = self.window
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                try NSWorkspace.shared.unmountAndEjectDevice(at: URL(fileURLWithPath: drive.root))
-                DispatchQueue.main.async { UI.hud("“\(drive.name)” can be unplugged", in: window) }
-            } catch {
-                DispatchQueue.main.async { UI.hud("“\(drive.name)” could not be ejected: \(error.localizedDescription)", in: window) }
+        Eject.eject(drive) { problem in
+            guard let problem, let window else {
+                UI.hud("“\(drive.name)” can be unplugged", in: window)
+                return
             }
+            // Naming what is in the way is the whole help: say it where it cannot be missed.
+            let alert = NSAlert()
+            alert.messageText = "“\(drive.name)” was not ejected"
+            alert.informativeText = problem
+            alert.beginSheetModal(for: window)
         }
     }
 

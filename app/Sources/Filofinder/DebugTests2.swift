@@ -27,6 +27,8 @@ extension DebugTests {
         case "paste": after(1.0) { paste(fm) }
         case "archive": after(1.0) { archive(fm) }
         case "cloud": after(1.0) { cloud(fm) }
+        case "eject": after(1.5) { eject(fm) }
+        case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
         default: break
         }
@@ -355,6 +357,88 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: eject
+
+    /// Needs the test image attached at /Volumes/FiloTestDrive (mkdrive.sh).
+    private static func eject(_ fm: FileManagerWindowController) {
+        let registry = DriveRegistry.shared
+        guard let drive = registry.drives.first(where: { $0.root == "/Volumes/FiloTestDrive" }) else { log("eject: attach the test image → WRONG"); exit(1) }
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+        holder.arguments = ["-f", drive.root + "/budget.xlsx"]
+        holder.standardOutput = FileHandle.nullDevice
+        try? holder.run()
+        var first: String?? = nil
+        var second: String?? = nil
+        run([
+            ("eject: a drive in use is not ejected, and what is using it is named", { after(0.5) { Eject.eject(drive) { first = .some($0) } } },
+             { if case .some(.some(let why)) = first { return why.contains("is in use by tail") && registry.isConnected(drive.id) } else { return false } }),
+            ("eject: once that is closed, it goes", { holder.terminate(); after(0.5) { Eject.eject(drive) { second = .some($0) } } },
+             { if case .some(.none) = second { return !registry.isConnected(drive.id) } else { return false } }),
+        ])
+    }
+
+    // MARK: free up space
+
+    /// Run after mkfree.sh with FILOFINDER_INDEX_ROOT=<its freeroot> and FILOFINDER_INDEX_DIR.
+    private static func freeUp(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let service = IndexService.shared
+        let root = service.boot.root
+        guard root != "/", fmgr.fileExists(atPath: root + "/Library/Caches") else { log("freeup: run mkfree.sh; set FILOFINDER_INDEX_ROOT → WRONG"); exit(1) }
+        let page = fm.archivePage
+        func du(_ path: String) -> Int64 {
+            let p = Process(), pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
+            p.arguments = ["-sk", path]
+            p.standardOutput = pipe
+            try? p.run()
+            p.waitUntilExit()
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (Int64(out.split(separator: "\t").first ?? "") ?? 0) * 1024
+        }
+        let copies = ["Documents/film.mov", "Documents/Backup/film copy.mov", "Pictures/film again.mov"]
+        let sum = sha(root + "/" + copies[0])
+        var preview: Int64 = 0, moved: Int64 = 0, trashed: [String] = [], freed: UInt64 = 0
+        var before: Int64 = 0
+        debugOnTimeout = {
+            log("freeup: cleanup \(page.debugCleanup.map { "\($0.title)=\($0.bytes)" }) dups \(page.debugDuplicates.map { "\($0.paths) \($0.reclaim)" }) status \(page.debugStatus) message \(page.debugMessage)")
+            trashed.forEach { try? fmgr.removeItem(atPath: $0) }
+        }
+        run([
+            ("freeup: Clean Up lists caches and leftovers with their sizes, and not the user's own files", { fm.showArchive(nil); page.debugShow(.cleanup) }, {
+                page.debugCleanup.map(\.title) == ["App caches", "Logs"] && page.debugCleanup[0].bytes == du(root + "/Library/Caches")
+            }),
+            ("freeup: installers count once they have sat in Downloads for a month", {}, {
+                // The files were made a moment ago, so look from six weeks ahead.
+                let later = Cleanup.items(home: root, minBytes: 1, now: Date().addingTimeInterval(42 * 86_400))
+                return later.first { $0.id == "installers" }?.paths.sorted() == [root + "/Downloads/new-setup.dmg", root + "/Downloads/old-setup.dmg"]
+            }),
+            ("freeup: nothing is ticked for you", {}, { !page.debugActionEnabled && page.debugActionTitle == "Move to Trash" }),
+            ("freeup: what is ticked goes to the Trash, and the space matches what was shown", {
+                page.debugTick("App caches"); page.debugTick("Logs")
+                preview = page.debugCleanup.reduce(0) { $0 + $1.bytes }
+                page.clearTicked { bytes, paths in moved = bytes; trashed = paths }
+            }, {
+                moved > 0 && moved == preview && trashed.reduce(Int64(0)) { $0 + du($1) } == preview
+                    && (try? fmgr.contentsOfDirectory(atPath: root + "/Library/Caches"))?.isEmpty == true && fmgr.fileExists(atPath: root + "/Downloads/old-setup.dmg")
+            }),
+            ("freeup: (out of the Trash again)", { trashed.forEach { try? fmgr.removeItem(atPath: $0) } }, { trashed.allSatisfy { !fmgr.fileExists(atPath: $0) } }),
+            ("freeup: Duplicates finds the same file kept three times, and not a near-copy or a code project's", { page.debugShow(.duplicates) }, {
+                !page.debugScanning && page.debugDuplicates.count == 1 && page.debugDuplicates[0].paths.map { String($0.dropFirst(root.count + 1)) }.sorted() == copies.sorted()
+                    && page.debugDuplicates[0].reclaim == 2 * 6_000_000
+            }),
+            ("freeup: Share Storage gives the space back and keeps every copy", {
+                // du counts shared bytes once per file; the index counts them once.
+                before = Int64(service.folderSize(root)?.disk ?? 0)
+                page.debugTick((page.debugDuplicates[0].paths[0] as NSString).lastPathComponent)
+                page.shareTicked { freed = $0 }
+            }, {
+                freed == 12_000_000 && copies.allSatisfy { sha(root + "/" + $0) == sum } && before - Int64(service.folderSize(root)?.disk ?? 0) >= 11_000_000 && page.debugDuplicates.isEmpty
+            }),
         ])
     }
 
