@@ -29,6 +29,7 @@ extension DebugTests {
         case "cloud": after(1.0) { cloud(fm) }
         case "eject": after(1.5) { eject(fm) }
         case "basics": after(1.0) { basics(fm) }
+        case "photos": after(1.0) { photos(fm) }
         case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
         default: break
@@ -452,6 +453,38 @@ extension DebugTests {
                 if let w = Workspaces.all.first(where: { $0.name == "ff-test-workspace" }) { fm.openWorkspace(w) }
             }, { fm.tabs.filter { !$0.isPinned }.map(\.path).suffix(2) == [dir + "/Sub", dir] && fm.activeTab.path == dir && fm.tabs.count >= before }),
             ("basics: (workspace removed)", { Workspaces.remove("ff-test-workspace") }, { !Workspaces.all.contains { $0.name == "ff-test-workspace" } }),
+        ])
+    }
+
+    // MARK: photos
+
+    /// Run with FILOFINDER_INDEX_ROOT=<a folder with Pictures/ holding a few photographs> and FILOFINDER_INDEX_DIR.
+    private static func photos(_ fm: FileManagerWindowController) {
+        let service = IndexService.shared
+        let root = service.boot.root
+        let pictures = ((try? FileManager.default.contentsOfDirectory(atPath: root + "/Pictures")) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        guard root != "/", pictures.count >= 2 else { log("photos: set FILOFINDER_INDEX_ROOT to a folder with Pictures → WRONG"); exit(1) }
+        let index = PhotoIndex.shared
+        let panel = fm.searchPanel
+        let wasOn = index.isEnabled
+        if wasOn { log("photos: searching inside pictures is on for this user; the test will not touch it → WRONG"); exit(1) }
+        var word = ""
+        let first = root + "/Pictures/" + pictures[0]
+        debugOnTimeout = {
+            log("photos: count \(index.count) scanning \(index.scanning) labels \(pictures.map { index.debugLabels(root + "/Pictures/" + $0) }) word \(word) rows \(panel.debugRows.map(\.name))")
+            index.setEnabled(false)
+        }
+        run([
+            ("photos: (the folder is indexed)", { service.ensureBootIndex() }, { service.bootState == .ready }),
+            ("photos: off until asked for: nothing is read", {}, { !index.isEnabled && index.count == 0 && index.search(["sky"]).isEmpty }),
+            ("photos: turned on, every picture is looked at on this Mac", { index.setEnabled(true) },
+             { !index.scanning && index.count == pictures.count && pictures.allSatisfy { !index.debugLabels(root + "/Pictures/" + $0).isEmpty } }),
+            ("photos: a picture is found by a word for what is in it", { word = index.debugLabels(first)[0].split(separator: " ").map(String.init)[0] },
+             { index.search([word]).contains { $0.path == first } && index.search([String(word.prefix(4))]).contains { $0.path == first } }),
+            ("photos: and shows up in Find, after files with that name", { fm.showSearch(nil); panel.setText(word) },
+             { panel.debugRows.contains { SearchPanel.path(of: $0) == first } }),
+            ("photos: turned off, what was read is forgotten", { panel.close(); index.setEnabled(false) },
+             { !index.isEnabled && index.count == 0 && index.search([word]).isEmpty }),
         ])
     }
 

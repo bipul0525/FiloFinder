@@ -46,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.build()
         Updater.shared.start()
         IndexService.shared.start()
+        // Pictures added since last time, if searching inside pictures is on.
+        if UserDefaults.standard.bool(forKey: "photoSearch") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { PhotoIndex.shared.scan() }
+        }
         Perf.mark("menu built")
         // A folder passed on the command line opens in the first tab;
         // otherwise start at the empty state, like captools.

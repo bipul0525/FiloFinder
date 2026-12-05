@@ -236,6 +236,8 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     }
 
     private var scopeSignature = ""
+    /// Rows found by what is in the picture: path → the word that matched.
+    private var photoHits: [String: String] = [:]
 
     private func rebuildScopes() {
         scopeSignature = IndexService.shared.otherVolumes().map { "\($0.id)\($0.online)" }.joined()
@@ -257,6 +259,13 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             scopeButton.menu?.addItem(item)
             if scope == self.scope { scopeButton.select(item) }
         }
+        // Finding pictures by what is in them: off until asked for.
+        scopeButton.menu?.addItem(.separator())
+        let photos = NSMenuItem(title: "Search Inside Pictures", action: nil, keyEquivalent: "")
+        photos.representedObject = "photos:toggle"
+        photos.state = PhotoIndex.shared.isEnabled ? .on : .off
+        photos.toolTip = "Pictures are looked at on this Mac, once each. Nothing is downloaded or sent anywhere."
+        scopeButton.menu?.addItem(photos)
         // Drives that are plugged in but not searched yet.
         let registry = DriveRegistry.shared
         let addable = registry.drives.filter { registry.isConnected($0.id) && $0.kind != .startup && !$0.indexed }
@@ -269,6 +278,14 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     }
 
     @objc private func scopeChosen() {
+        if scopeButton.selectedItem?.representedObject as? String == "photos:toggle" {
+            let on = !PhotoIndex.shared.isEnabled
+            PhotoIndex.shared.setEnabled(on)
+            UI.hud(on ? "Looking at your pictures on this Mac. They become findable as it goes." : "Searching inside pictures is off; what was read is forgotten", in: window)
+            rebuildScopes()
+            search()
+            return
+        }
         if let id = scopeButton.selectedItem?.representedObject as? String {
             // "Include … in Search": start indexing the drive; the scope stays as it was.
             IndexService.shared.setIndexed(id, true)
@@ -349,6 +366,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         }
         let from = parsed.from
         let store = service.store
+        let scopeNow = scope
         queue.async { [weak self] in
             var results = store.search(query: query)
             if !from.isEmpty, results.rows.isEmpty, query.text.isEmpty {
@@ -369,8 +387,23 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
                 results.rows = results.rows.filter { sources.contains(Self.path(of: $0)) }
                 results.total = UInt64(results.rows.count)
             }
+            // Pictures found by what is in them (when that is turned on) come after the names.
+            var photos: [String: String] = [:]
+            if PhotoIndex.shared.isEnabled, parsed.chips.isEmpty, from.isEmpty, case .everywhere = scopeNow {
+                let named = Set(results.rows.map { Self.path(of: $0) })
+                for hit in PhotoIndex.shared.search(typed.split(separator: " ").map(String.init)) where !named.contains(hit.path) {
+                    var info = stat()
+                    guard lstat(hit.path, &info) == 0 else { continue }
+                    photos[hit.path] = hit.label
+                    results.rows.append(SearchRow(name: (hit.path as NSString).lastPathComponent, parent: (hit.path as NSString).deletingLastPathComponent,
+                                                  size: UInt64(max(0, info.st_size)), modified: UInt32(max(0, info.st_mtimespec.tv_sec)), isFolder: false,
+                                                  isPackage: false, hidden: false, dataless: false, class: 1, volumeId: "", online: true))
+                }
+                results.total += UInt64(photos.count)
+            }
             DispatchQueue.main.async {
                 guard let self, gen == self.generation, !self.isHidden else { return }
+                self.photoHits = photos
                 self.rows = results.rows
                 self.table.reloadData()
                 self.setChips(parsed.chips)
@@ -420,6 +453,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: SearchCell.id, owner: self) as? SearchCell ?? SearchCell()
         cell.configure(rows[index], terms: field.stringValue)
+        if let label = photoHits[Self.path(of: rows[index])] { cell.markPhoto(label) }
         return cell
     }
 
@@ -627,6 +661,14 @@ final class SearchCell: NSTableCellView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Found by what is in the picture, not by its name.
+    func markPhoto(_ label: String) {
+        badge.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Found in the picture")
+        badge.toolTip = "Found by what is in the picture: \(label)"
+        place.stringValue = "shows “\(label)” · " + place.stringValue
+        needsLayout = true
+    }
 
     func setIcon(_ image: NSImage?) {
         if let image { icon.image = image }
