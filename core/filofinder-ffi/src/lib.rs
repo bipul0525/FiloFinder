@@ -48,6 +48,15 @@ pub struct EntryRow {
     /// When the item was put in its folder ("Date Added"); 0 if unknown.
     pub added_ms: i64,
     pub hidden: bool,
+    /// False for a folder whose size is not known (shown as "--").
+    pub size_known: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct SelectionSize {
+    pub bytes: u64,
+    /// Folders among them whose size is not known (not counted in `bytes`).
+    pub unknown: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -143,6 +152,10 @@ impl ListingHandle {
     fn lock(&self) -> MutexGuard<'_, core::Listing> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
+
+    pub(crate) fn set_folder_sizes(&self, sizes: &std::collections::HashMap<String, u64>) -> bool {
+        self.lock().set_folder_sizes(sizes)
+    }
 }
 
 #[uniffi::export]
@@ -187,6 +200,7 @@ impl ListingHandle {
             created_ms: r.created_ms,
             added_ms: r.added_ms,
             hidden: r.hidden,
+            size_known: r.size_known,
         })
     }
 
@@ -204,6 +218,20 @@ impl ListingHandle {
             core::Change::Rows(rows) => ListingChange::Rows { rows },
             core::Change::Structure => ListingChange::Structure,
         }
+    }
+
+    /// Total size of the visible rows with these names (of every visible
+    /// row when `names` is empty).
+    pub fn selection_size(&self, names: Vec<String>) -> SelectionSize {
+        let l = self.lock();
+        let set: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+        let (bytes, unknown) = l.size_of(if names.is_empty() { None } else { Some(&set) });
+        SelectionSize { bytes, unknown }
+    }
+
+    /// Whether folders here carry sizes (filled in from the disk index).
+    pub fn has_folder_sizes(&self) -> bool {
+        self.lock().has_folder_sizes()
     }
 
     pub fn stats(&self) -> ListingStats {

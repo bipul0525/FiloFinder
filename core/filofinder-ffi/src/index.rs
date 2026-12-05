@@ -251,17 +251,21 @@ impl IndexStore {
     /// `paths[i]` too. Returns the number of entries that changed.
     pub fn apply_changes(&self, id: String, paths: Vec<String>, recursive: Vec<bool>) -> u32 {
         let Some(config) = self.configs.lock().unwrap().get(&id).cloned() else { return 0 };
-        let mut store = self.write();
-        let Some(vol) = store.volume_mut(&id) else { return 0 };
-        // An unplugged drive has no folders to list: what the index holds
-        // is what is remembered about it, and it must stay.
-        if !vol.online || std::fs::metadata(vol.root()).is_err() {
-            return 0;
-        }
-        let ctx = ScanCtx::new(vol.root(), config.exclude, &config.also_devices_of);
+        let mut ctx: Option<ScanCtx> = None;
         let mut changes = 0;
+        // The lock is taken for one folder at a time: catching up after a
+        // long absence is thousands of folders, and searches and folder
+        // sizes must get their turn in between.
         for (i, path) in paths.iter().enumerate() {
-            changes += vol.reconcile(path, recursive.get(i).copied().unwrap_or(false), &ctx);
+            let mut store = self.write();
+            let Some(vol) = store.volume_mut(&id) else { return changes };
+            // An unplugged drive has no folders to list: what the index holds
+            // is what is remembered about it, and it must stay.
+            if !vol.online || (i == 0 && std::fs::metadata(vol.root()).is_err()) {
+                return changes;
+            }
+            let ctx = ctx.get_or_insert_with(|| ScanCtx::new(vol.root(), config.exclude.clone(), &config.also_devices_of));
+            changes += vol.reconcile(path, recursive.get(i).copied().unwrap_or(false), ctx);
         }
         changes
     }
@@ -277,10 +281,54 @@ impl IndexStore {
         if vol.over.weight == 0 {
             return vol.stamp_event(event_id).is_ok();
         }
-        if vol.over.weight as u32 >= compact_over {
-            return vol.compact(event_id).is_ok();
+        if (vol.over.weight as u32) < compact_over {
+            return false;
         }
-        false
+        drop(store);
+        // Merging a big volume takes seconds. It is written while holding
+        // the lock only for reading, so searches and folder sizes are not
+        // held up; the switch to the new file is quick. (Changes and saves
+        // come from one queue, so nothing changes the volume in between.)
+        {
+            let store = self.read();
+            let Some(vol) = store.volume(&id) else { return false };
+            if vol.compact_write(event_id).is_err() {
+                return false;
+            }
+        }
+        let mut store = self.write();
+        store.volume_mut(&id).is_some_and(|vol| vol.compact_finish().is_ok())
+    }
+
+    /// Fills in the sizes of the folders in a listing, from the index:
+    /// the space each takes on disk (what `du` reports, and what deleting
+    /// it would give back), not the sum of the lengths of its files.
+    /// Those differ a lot for folders full of hard links or sparse files.
+    /// Returns 0 if the folder is not in an index (or the index is busy
+    /// for a moment), 1 if the sizes are filled in and nothing changed,
+    /// 2 if they are filled in and something a view shows changed.
+    ///
+    /// `wait`: give a busy index a moment (a change being recorded takes
+    /// a millisecond or so) instead of giving up at once. Never longer:
+    /// a big update can take seconds.
+    pub fn fill_folder_sizes(&self, listing: Arc<crate::ListingHandle>, wait: bool) -> u8 {
+        let mut tries = if wait { 0 } else { 25 };
+        let store = loop {
+            match self.inner.try_read() {
+                Ok(store) => break store,
+                Err(_) if tries < 25 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_micros(800));
+                }
+                Err(_) => return 0,
+            }
+        };
+        let path = listing.path();
+        let Some(vol) = store.volume_for_path(&path) else { return 0 };
+        let Some(dir) = vol.resolve_dir(&path) else { return 0 };
+        let sizes: HashMap<String, u64> = vol.children_sized(dir, true).into_iter().map(|(name, _, t, _)| (name, t.disk)).collect();
+        drop(store);
+        if listing.set_folder_sizes(&sizes) { 2 } else { 1 }
     }
 
     /// A drive was plugged in or removed. Its index stays searchable either way.

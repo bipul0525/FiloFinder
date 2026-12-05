@@ -76,16 +76,23 @@ impl ScanCtx {
         ScanCtx { allowed_devs, exclude, clones: Mutex::new(HashSet::new()) }
     }
 
-    /// Space on disk to count for one file. Data shared between clones (or
-    /// hard links, or with a snapshot) is counted once, for the first file
-    /// seen; the others count only what is theirs alone.
+    /// Space on disk to count for one file.
+    ///
+    /// Hard links are several names for one file: each name counts an
+    /// equal share, so the names add up to the file exactly once and a
+    /// folder's size does not depend on the order things were read in.
+    /// Data shared between clones (or with a snapshot) is counted once,
+    /// for the first file seen; the others count only what is theirs alone.
     fn disk(&self, e: &RawEntry) -> u64 {
         let alloc = e.alloc.unwrap_or_else(|| e.size.div_ceil(4096) * 4096);
-        let private = e.private.unwrap_or(alloc);
-        if private >= alloc || e.clone_id == 0 {
-            return alloc;
+        let private = e.private.unwrap_or(alloc).min(alloc);
+        // What this file shares with its clones, and what is its alone.
+        let shared = if e.clone_id != 0 { alloc - private } else { 0 };
+        let mut disk = (alloc - shared) / e.links.max(1) as u64;
+        if shared > 0 && self.clones.lock().unwrap().insert(e.clone_id) {
+            disk += shared;
         }
-        if self.clones.lock().unwrap().insert(e.clone_id) { alloc } else { private }
+        disk
     }
 }
 

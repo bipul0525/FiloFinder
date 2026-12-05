@@ -41,6 +41,11 @@ final class StatusBarView: NSView {
     var debugSelectedText: String? { selected.isHidden ? nil : selectedText }
     #endif
     private var selectedText = ""
+    private var selectedSize = ""
+    #if DEBUG
+    /// Test hook: the size part of the chip (" · 12 KB"), "" when not shown.
+    var debugSelectedSize: String { selectedSize }
+    #endif
 
     func update(tab: Tab, timing: String, tone: Tone = .left) {
         guard let listing = tab.listing else {
@@ -57,7 +62,15 @@ final class StatusBarView: NSView {
         count.stringValue = visible == total ? "\(total.formatted()) \(plural)" : "\(visible.formatted()) of \(total.formatted()) \(plural)"
         selected.isHidden = tab.selection.isEmpty
         selectedText = "\(tab.selection.count.formatted()) selected"
-        selected.set(selectedText, tone: tone)
+        // How much the selection holds, when that is known and quick to add up.
+        var size = ""
+        let n = tab.selection.count
+        if n > 0, n <= 2000 || n == visible {
+            let s = listing.selectionSize(names: n == visible ? [] : Array(tab.selection))
+            if s.unknown == 0 { size = " · " + ByteCountFormatter.string(fromByteCount: Int64(s.bytes), countStyle: .file) }
+        }
+        selectedSize = size
+        selected.set(selectedText + size, tone: tone)
         info.stringValue = "\(c.images.formatted()) images · \(c.files.formatted()) files · \(c.folders.formatted()) folders   \(timing)"
     }
 }

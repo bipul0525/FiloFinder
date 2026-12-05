@@ -327,6 +327,11 @@ impl Volume {
     /// Everything directly inside a folder: (name, flags, size or folder
     /// totals, mtime). For "what is using space" views.
     pub fn children_with_sizes(&self, dir: DirRef) -> Vec<(String, u8, Totals, u32)> {
+        self.children_sized(dir, false)
+    }
+
+    /// Like `children_with_sizes`; `dirs_only` leaves the files out.
+    pub fn children_sized(&self, dir: DirRef, dirs_only: bool) -> Vec<(String, u8, Totals, u32)> {
         let mut out = Vec::new();
         let push_dir = |name: &str, flags: u8, r: DirRef, mtime: u32, out: &mut Vec<_>| out.push((name.to_string(), flags, self.totals(r), mtime));
         match dir {
@@ -339,13 +344,13 @@ impl Volume {
                     let e = &entries[i as usize];
                     if e.flags & F_DIR != 0 {
                         push_dir(self.base.name(e), e.flags, DirRef::Base(e.size as u32), e.mtime, &mut out);
-                    } else {
+                    } else if !dirs_only {
                         out.push((self.base.name(e).to_string(), e.flags, Totals { size: e.size, disk: e.size, files: 1 }, e.mtime));
                     }
                 }
                 for &x in self.over.base_files.get(&d).map(Vec::as_slice).unwrap_or(&[]) {
                     let e = &self.over.extra[x as usize];
-                    if !e.dead {
+                    if !e.dead && !dirs_only {
                         out.push((self.xname(e).to_string(), e.flags, Totals { size: e.size, disk: e.size, files: 1 }, e.mtime));
                     }
                 }
@@ -358,7 +363,7 @@ impl Volume {
                 let xd = &self.over.xdirs[x as usize];
                 for &f in &xd.files {
                     let e = &self.over.extra[f as usize];
-                    if !e.dead {
+                    if !e.dead && !dirs_only {
                         out.push((self.xname(e).to_string(), e.flags, Totals { size: e.size, disk: e.size, files: 1 }, e.mtime));
                     }
                 }
@@ -687,6 +692,14 @@ impl Volume {
     /// Writes a fresh file with the overlay merged in and starts over with
     /// an empty overlay. `event_id` is the event the result is current to.
     pub fn compact(&mut self, event_id: u64) -> io::Result<()> {
+        self.compact_write(event_id)?;
+        self.compact_finish()
+    }
+
+    /// The slow half of `compact`: writes the merged file. Only reads the
+    /// volume, so searches carry on meanwhile; nothing may change the
+    /// volume until `compact_finish` has run.
+    pub fn compact_write(&self, event_id: u64) -> io::Result<()> {
         let a = {
             let mut source = MergeSource { vol: self, tokens: vec![DirRef::Base(0)] };
             // Upper bounds: everything in the file plus everything in the overlay.
@@ -704,7 +717,11 @@ impl Volume {
         header.event_id = event_id;
         header.built_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let root = self.base.root.clone();
-        write_file(&self.file, &header, &root, &a.entries, &a.dirs, &a.names)?;
+        write_file(&self.file, &header, &root, &a.entries, &a.dirs, &a.names)
+    }
+
+    /// The quick half of `compact`: switches to the file just written.
+    pub fn compact_finish(&mut self) -> io::Result<()> {
         self.base = Base::open(&self.file)?;
         self.over = Overlay::default();
         Ok(())

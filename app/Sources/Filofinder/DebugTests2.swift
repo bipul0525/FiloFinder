@@ -20,6 +20,7 @@ extension DebugTests {
         case "indexboot": after(1.0) { indexBoot(fm) }
         case "search": after(1.0) { searchTest(fm) }
         case "drives": after(1.5) { drives(fm) }
+        case "sizes": after(1.0) { sizes(fm) }
         default: break
         }
     }
@@ -294,6 +295,57 @@ extension DebugTests {
             wait(label, condition, then: next)
         }
         next()
+    }
+
+    // MARK: sizes
+
+    /// Run on the index scratch tree (mkidxroot.sh) with FILOFINDER_INDEX_ROOT
+    /// and FILOFINDER_INDEX_DIR, opened in list view.
+    private static func sizes(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let service = IndexService.shared
+        let root = service.boot.root
+        guard root != "/", fm.activeTab.path == root else { log("sizes: open the scratch tree named by FILOFINDER_INDEX_ROOT → WRONG"); exit(1) }
+        func row(_ name: String) -> EntryRow? {
+            guard let listing = fm.activeTab.listing, let i = listing.indexOf(name: name) else { return nil }
+            return listing.row(index: i)
+        }
+        func names() -> [String] {
+            guard let listing = fm.activeTab.listing else { return [] }
+            return (0..<listing.count()).compactMap { listing.row(index: $0)?.name }
+        }
+        /// What `du` says a folder takes on disk, in bytes.
+        func du(_ path: String) -> UInt64 {
+            let p = Process(), pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
+            p.arguments = ["-sk", path]
+            p.standardOutput = pipe
+            try? p.run()
+            p.waitUntilExit()
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (UInt64(out.split(separator: "\t").first ?? "") ?? 0) * 1024
+        }
+        var before: UInt64 = 0
+        check("sizes: before the index exists a folder's size is not known", row("Documents")?.sizeKnown == false)
+        run([
+            ("sizes: once the index is ready, folders show how much they hold", { service.ensureBootIndex() },
+             { row("Documents").map { $0.sizeKnown && $0.size == du(root + "/Documents") } == true && row("Projects")?.size == du(root + "/Projects") }),
+            ("sizes: a file added deep inside changes the folder's size on screen",
+             { before = row("Projects")?.size ?? 0; fmgr.createFile(atPath: root + "/Projects/app/src/big.bin", contents: Data(count: 5000)) }, { row("Projects")?.size == before + 8192 && before + 8192 == du(root + "/Projects") }),
+            ("sizes: sorting by size puts the biggest folder first", { fm.setSort(.size, descending: true) },
+             { names().prefix(3) == ["Projects", "Documents", "Old"] }),
+            ("sizes: the order follows when a folder grows",
+             { fmgr.createFile(atPath: root + "/Old/Deep/grown.bin", contents: Data(count: 9000)) }, { names().first == "Old" }),
+            ("sizes: the selection's total is shown", { fm.activeTab.selection = ["Documents", "Projects"]; fm.debugRefreshStatus() },
+             { fm.debugSelectedText == "2 selected" && fm.debugSelectedSize == " · " + ByteCountFormatter.string(fromByteCount: Int64(du(root + "/Documents") + du(root + "/Projects")), countStyle: .file) }),
+            ("sizes: space on disk matches du", {}, {
+                let ours = service.folderSize(root)?.disk ?? 0
+                let theirs = du(root)
+                if ours != theirs { log("sizes: index \(ours) vs du \(theirs)") }
+                return ours == theirs
+            }),
+            ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
     }
 
     // MARK: drives

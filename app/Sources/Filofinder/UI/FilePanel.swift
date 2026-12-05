@@ -490,7 +490,7 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
         case "created":
             cell.setText(FileDates.string(ms: entry.createdMs))
         default:
-            cell.setText(entry.kind == .folder ? "--" : ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
+            cell.setText(entry.sizeKnown ? ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file) : "--")
         }
         return cell
     }

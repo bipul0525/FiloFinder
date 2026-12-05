@@ -87,6 +87,9 @@ pub struct Row<'a> {
     pub added_ms: i64,
     pub hidden: bool,
     pub file_id: u64,
+    /// False for a folder whose size has not been filled in (see
+    /// `Listing::set_folder_sizes`).
+    pub size_known: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +105,9 @@ pub struct Listing {
     added: Vec<i64>,
     hidden: Vec<bool>,
     file_ids: Vec<u64>,
+    /// Folders whose size is in `sizes` (by column); empty until
+    /// `set_folder_sizes`.
+    sized: Vec<bool>,
     /// Display order: indexes into the columns above.
     order: Vec<u32>,
     /// Entries the OS refused to describe (permissions, races).
@@ -143,7 +149,59 @@ impl Listing {
             added_ms: self.added[col],
             hidden: self.hidden[col],
             file_id: self.file_ids[col],
+            size_known: self.kinds[col] == Kind::File || self.sized.get(col).copied().unwrap_or(false),
         })
+    }
+
+    /// Fills in how much each folder holds (a listing itself only knows
+    /// the sizes of files). `sizes` maps a folder's name to its bytes;
+    /// folders it does not name stay unknown. Returns whether anything a
+    /// view shows changed. Call `set_view` again if the sort is by size.
+    pub fn set_folder_sizes(&mut self, sizes: &std::collections::HashMap<String, u64>) -> bool {
+        let mut changed = false;
+        let mut sized = vec![false; self.kinds.len()];
+        for col in 0..self.kinds.len() {
+            if self.kinds[col] == Kind::File {
+                continue;
+            }
+            let (known, size) = match sizes.get(self.name_at(col)) {
+                Some(&s) => (true, s),
+                None => (false, 0),
+            };
+            changed |= self.sizes[col] != size || self.sized.get(col).copied().unwrap_or(false) != known;
+            self.sizes[col] = size;
+            sized[col] = known;
+        }
+        self.sized = sized;
+        changed
+    }
+
+    /// Bytes in the visible rows named in `names` (all visible rows when
+    /// `names` is None), and how many of them are folders of unknown size.
+    pub fn size_of(&self, names: Option<&std::collections::HashSet<&str>>) -> (u64, u32) {
+        let (mut bytes, mut unknown) = (0u64, 0u32);
+        for &c in &self.order {
+            let c = c as usize;
+            if names.is_some_and(|n| !n.contains(self.name_at(c))) {
+                continue;
+            }
+            if self.kinds[c] != Kind::File && !self.sized.get(c).copied().unwrap_or(false) {
+                unknown += 1;
+            } else {
+                bytes += self.sizes[c];
+            }
+        }
+        (bytes, unknown)
+    }
+
+    /// Whether any folder here has a size filled in.
+    pub fn has_folder_sizes(&self) -> bool {
+        self.sized.iter().any(|&s| s)
+    }
+
+    /// True if this listing has folders at all.
+    pub fn has_folders(&self) -> bool {
+        self.kinds.iter().any(|&k| k != Kind::File)
     }
 
     fn push(&mut self, e: RawEntry, show_hidden: bool) {
@@ -240,6 +298,7 @@ impl Listing {
             }
             if self.kinds[n] != old.kinds[o]
                 || self.sizes[n] != old.sizes[o]
+                || self.sized.get(n) != old.sized.get(o)
                 || self.modified[n] != old.modified[o]
                 || self.hidden[n] != old.hidden[o]
                 || self.file_ids[n] != old.file_ids[o]

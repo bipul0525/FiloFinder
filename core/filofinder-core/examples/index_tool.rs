@@ -2,6 +2,7 @@
 //!
 //!   cargo run --release --example index_tool -- build <root> <out.ffidx>
 //!   cargo run --release --example index_tool -- search <file.ffidx> <words…>
+//!   cargo run --release --example index_tool -- size <file.ffidx> <folder…>
 //!   cargo run --release --example index_tool -- compact <file.ffidx>
 
 use std::path::Path;
@@ -25,6 +26,19 @@ fn main() {
             let vol = Volume::open("v", Path::new(&args[3])).unwrap();
             let t = vol.totals(DirRef::Base(0));
             println!("files {} · size {:.1} GB · on disk {:.1} GB", t.files, t.size as f64 / 1e9, t.disk as f64 / 1e9);
+        }
+        Some("size") => {
+            // size <file.ffidx> <folder…>: what the index says each folder holds.
+            let vol = Volume::open("v", Path::new(&args[2])).unwrap();
+            for path in &args[3..] {
+                match vol.resolve_dir(path) {
+                    Some(d) => {
+                        let t = vol.totals(d);
+                        println!("{path}\tfiles {}\tsize {}\tdisk {}", t.files, t.size, t.disk);
+                    }
+                    None => println!("{path}\tnot in the index"),
+                }
+            }
         }
         Some("search") => {
             let t = Instant::now();

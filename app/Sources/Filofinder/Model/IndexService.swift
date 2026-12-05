@@ -137,10 +137,15 @@ final class IndexService {
     private var configs: [String: IndexVolumeConfig] = [:]
     private var saveTimer: DispatchSourceTimer?
     private var notifyPending = false
+    private var changedPaths = Set<String>()
+    private var changedOverflow = false
     /// Indexed drives that are plugged in and being followed (or walked).
     private var liveDrives: [String: String] = [:] // id → mount point
     private var driveObserver: NSObjectProtocol?
     private var stopped = false
+    /// True for the first moments of the app's life.
+    private var launching: Bool { ProcessInfo.processInfo.systemUptime - Self.born < 2 }
+    private static let born = ProcessInfo.processInfo.systemUptime
     // Main thread only.
     private(set) var states: [String: State] = [:]
 
@@ -210,7 +215,12 @@ final class IndexService {
             return false
         }
         setState(.catchingUp, for: config.id)
-        follow(config, since: info.eventId)
+        // Catching up reads folders on other cores, and that still slows
+        // the first window by a few percent: it starts once the window is up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (launching ? 1.0 : 0)) { [weak self] in
+            guard let self, !self.stopped, self.states[config.id] == .catchingUp else { return }
+            self.follow(config, since: info.eventId)
+        }
         return true
     }
 
@@ -399,23 +409,40 @@ final class IndexService {
                 _ = self.store.save(id: id, eventId: self.lastEvent[id] ?? since, compactOver: 5000)
                 DispatchQueue.main.async { self.setState(.ready, for: id) }
             } else if changed > 0 {
-                self.notifySoon()
+                self.notifySoon(paths)
             }
         }
         if streams[id] == nil { setState(.failed("Could not follow changes on \(config.root)"), for: id) }
     }
 
-    /// Posts `changed`, at most once a second.
-    private func notifySoon() {
+    /// Posts `changed`, at most once a second, with the folders in which
+    /// something changed (`userInfo["paths"]`; left out when there were
+    /// too many to name).
+    private func notifySoon(_ paths: [String]) {
         DispatchQueue.main.async {
+            if self.changedPaths.count + paths.count <= 500 { self.changedPaths.formUnion(paths) } else { self.changedOverflow = true }
             guard !self.notifyPending else { return }
             self.notifyPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 self.notifyPending = false
-                NotificationCenter.default.post(name: Self.changed, object: nil)
+                let info: [String: Any]? = self.changedOverflow ? ["paths": ["/"]] : ["paths": Array(self.changedPaths)]
+                self.changedPaths.removeAll()
+                self.changedOverflow = false
+                NotificationCenter.default.post(name: Self.changed, object: nil, userInfo: info)
             }
         }
     }
+
+    /// Fills in the sizes of the folders in a listing (any thread).
+    /// 0: not indexed, or the index is busy · 1: filled in, nothing new ·
+    /// 2: filled in, changed. With `wait` a busy index is given a moment;
+    /// without, the answer is immediate (opening a folder never waits).
+    func fillSizes(_ listing: ListingHandle, wait: Bool) -> UInt8 {
+        store.fillFolderSizes(listing: listing, wait: wait)
+    }
+
+    /// Whether any index is open (main thread).
+    var hasIndex: Bool { states.values.contains { $0.isUsable } }
 
     private func setState(_ state: State, for id: String) {
         guard states[id] != state else { return }

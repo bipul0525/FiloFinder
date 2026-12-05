@@ -212,6 +212,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             self?.toolbar.update()
         }
 
+        // Something changed deeper down: the sizes of the folders on screen follow.
+        NotificationCenter.default.addObserver(forName: IndexService.changed, object: nil, queue: .main) { [weak self] note in
+            self?.indexChanged(paths: note.userInfo?["paths"] as? [String])
+        }
+
         // Tags changed (context menu): refresh dots everywhere.
         NotificationCenter.default.addObserver(forName: Tags.changed, object: nil, queue: .main) { [weak self] _ in
             Tags.clearCache()
@@ -372,6 +377,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func debugTreeRows() -> String { tree.debugRows() }
     var debugPanel: FilePanel { panel }
     var debugSelectedText: String? { leftPane.footer.debugSelectedText }
+    var debugSelectedSize: String { leftPane.footer.debugSelectedSize }
+    func debugRefreshStatus() { updateStatus() }
     var debugToolbar: ToolbarView { toolbar }
 
     func debugDumpLayout() -> String {
@@ -438,6 +445,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let ready = DispatchSemaphore(value: 0)
         /// Main thread only: the result has been applied (or dropped).
         var delivered = false
+        /// Folder sizes were filled in from the disk index.
+        var sized = false
     }
 
     /// Lists `path` (default: the tab's folder) off the main thread. A newer
@@ -477,6 +486,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             guard !loaded.delivered, let result = loaded.result else { return }
             loaded.delivered = true
             guard let self, gen == tab.generation else { return }
+            if !loaded.sized, path.hasPrefix("/"), IndexService.shared.hasIndex, let listing = try? result.get() {
+                // The index was busy while the folder was read: ask again, off the main thread.
+                DispatchQueue.main.async { [weak self] in
+                    if tab.listing === listing { self?.refreshSizes(tab, listing) }
+                }
+            }
             self.finishLoad(tab, path: path, isNavigation: target != nil, result: result, change: loaded.change, shown: shown,
                             isNetwork: loaded.isNetwork, view: (field, desc, query), keepSelection: keepSelection,
                             started: started, onSuccess: onSuccess)
@@ -486,6 +501,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                 // Tag tabs list Spotlight results instead of a folder.
                 let l = try Tags.tag(fromPath: path).map { listPaths(paths: Tags.search($0), title: path, showHidden: hidden) }
                     ?? listDir(path: path, showHidden: hidden, backend: .bulk)
+                // How much each folder holds, when the disk index knows.
+                // Opening a folder never waits for the index: if it is busy
+                // this instant, the sizes follow a moment later.
+                if path.hasPrefix("/") { loaded.sized = IndexService.shared.fillSizes(l, wait: false) != 0 }
                 if field != .name || desc || !query.isEmpty { l.setView(field: field, descending: desc, query: query) }
                 return l
             }
@@ -1063,6 +1082,46 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tab.resetRows()
         pane(showing: tab)?.update()
         updateStatus()
+    }
+
+    // MARK: Folder sizes
+
+    /// The disk index changed. `paths`: the folders in which files changed;
+    /// nil when the index itself became available.
+    private func indexChanged(paths: [String]?) {
+        for tab in [leftTab, splitMode ? rightTab : nil].compactMap({ $0 }) {
+            guard let listing = tab.listing, tab.path.hasPrefix("/"), !tab.isVirtual else { continue }
+            if let paths {
+                // Only sizes that are on screen (the list's Size column) or decide the order matter.
+                guard viewMode == .list || sort(for: tab).field == .size else { continue }
+                let inside = tab.path == "/" ? "/" : tab.path + "/"
+                guard paths.contains(where: { $0.hasPrefix(inside) || $0 == "/" }) else { continue }
+            } else if listing.hasFolderSizes() {
+                continue
+            }
+            refreshSizes(tab, listing)
+        }
+    }
+
+    private func refreshSizes(_ tab: Tab, _ listing: ListingHandle) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard IndexService.shared.fillSizes(listing, wait: true) == 2 else { return }
+            DispatchQueue.main.async {
+                guard let self, tab.listing === listing else { return }
+                let order = self.sort(for: tab)
+                if order.field == .size {
+                    // The order depends on the sizes.
+                    listing.setView(field: order.field, descending: order.descending, query: tab.query)
+                    tab.resetRows()
+                    self.pane(showing: tab)?.panel.reload()
+                } else {
+                    tab.resetRows()
+                    // Only the list shows sizes; the grid has nothing to redraw.
+                    if self.viewMode == .list { self.pane(showing: tab)?.panel.reloadVisible() }
+                }
+                if !tab.selection.isEmpty { self.updateStatus() }
+            }
+        }
     }
 
     func setSort(_ field: SortField, descending: Bool) {

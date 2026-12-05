@@ -624,7 +624,7 @@ final class SearchCell: NSTableCellView {
         let path = SearchPanel.path(of: row)
         let kind: EntryKind = row.isPackage ? .package : row.isFolder ? .folder : .file
         let entry = EntryRow(name: row.name, kind: kind, size: row.size, modifiedMs: Int64(row.modified) * 1000, createdMs: 0, addedMs: 0,
-                             hidden: row.hidden)
+                             hidden: row.hidden, sizeKnown: true)
         icon.image = row.online ? Icons.icon(for: entry, path: path, pixels: 56) : Icons.icon(for: entry)
         name.attributedStringValue = Self.highlighted(row.name, terms: terms)
         let service = IndexService.shared
