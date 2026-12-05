@@ -60,6 +60,20 @@ final class ContextMenuBuilder: NSObject {
         copyPathItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(.separator())
 
+        // Move to another drive, keeping the originals in the Trash until it is emptied.
+        let drives = Archive.destinations().filter { drive in !paths.contains { $0.hasPrefix(drive.root + "/") } }
+        if !drives.isEmpty, !fm.activeTab.isVirtual {
+            let archive = NSMenuItem(title: "Archive to", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for drive in drives {
+                let item = add(sub, drive.name, #selector(archiveTo(_:)))
+                item.representedObject = drive.id
+            }
+            archive.submenu = sub
+            menu.addItem(archive)
+            menu.addItem(.separator())
+        }
+
         let tags = NSMenuItem()
         tags.view = TagStrip(paths: paths)
         menu.addItem(tags)
@@ -214,6 +228,15 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func openTerminal() {
         if let p = paths.first { Self.terminal(at: p) }
+    }
+
+    @objc private func archiveTo(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let drive = DriveRegistry.shared.drive(id) else { return }
+        let window = fm.window
+        Archive.shared.archive(paths, to: drive, ops: fm.ops) { added in
+            guard !added.isEmpty else { return }
+            UI.hud("Archived to “\(drive.name)”. The originals are in the Trash: empty it to free the space.", in: window)
+        }
     }
 
     @objc private func showSpace() {

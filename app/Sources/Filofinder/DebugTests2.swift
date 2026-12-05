@@ -25,6 +25,7 @@ extension DebugTests {
         case "storage": after(1.0) { storage(fm) }
         case "transfer": after(1.0) { transfer(fm) }
         case "paste": after(1.0) { paste(fm) }
+        case "archive": after(1.0) { archive(fm) }
         default: break
         }
     }
@@ -352,6 +353,85 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: archive
+
+    static func sha(_ path: String) -> String {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return "missing" }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Run after mkarch.sh with FILOFINDER_INDEX_ROOT=<its archroot>,
+    /// FILOFINDER_INDEX_DIR and FILOFINDER_TEST_DMG.
+    private static func archive(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        var service: IndexService { IndexService.shared }
+        let root = service.boot.root
+        let drive = "/Volumes/FiloTestDrive"
+        guard root != "/", let image = ProcessInfo.processInfo.environment["FILOFINDER_TEST_DMG"], fmgr.fileExists(atPath: drive) else {
+            log("archive: run mkarch.sh; set FILOFINDER_INDEX_ROOT and FILOFINDER_TEST_DMG → WRONG"); exit(1)
+        }
+        let page = fm.archivePage
+        let shoot = ["shoot-a.raw", "shoot-b.raw", "raw/shoot-c.raw"]
+        var sums: [String: String] = [:]
+        for f in shoot { sums[f] = sha(root + "/Documents/Old Shoot/" + f) }
+        let onDrive = drive + "/FiloFinder Archive/Documents/Old Shoot"
+        func exists(_ p: String) -> Bool { fmgr.fileExists(atPath: p) }
+        func hdiutil(_ args: [String]) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        }
+        let registry = DriveRegistry.shared
+        var driveID: String { registry.drives.first { $0.root == drive || $0.name == "FiloTestDrive" }?.id ?? "" }
+        func found(_ text: String) -> [SearchRow] {
+            service.store.search(query: SearchQuery(text: text, foldersOnly: false, filesOnly: false, classes: [], exts: [], minSize: 0,
+                                                    maxSize: 0, after: 0, before: 0, under: "", volumes: [driveID], skipBuried: false, sort: nil,
+                                                    limit: 50, boost: [], home: "", now: 0)).rows
+        }
+        var trashed: [String] = []
+        debugOnTimeout = {
+            log("archive: suggestions \(page.debugSuggestions.map { "\($0.name)=\($0.bytes)" }) status \(page.debugStatus) message \(page.debugMessage) "
+                + "archived \(page.debugArchived.map(\.name)) job \(fm.ops.lastJob?.state as Any) \(fm.ops.lastJob?.result.errors ?? [])")
+            trashed.forEach { try? fmgr.removeItem(atPath: $0) }
+        }
+        run([
+            ("archive: big things unused for six months are suggested; a code project and recent files are not", { fm.showArchive(nil) },
+             { page.debugSuggestions.map(\.name) == ["Old Shoot", "old-export.mov"] && page.debugSuggestions[0].isFolder && page.debugSuggestions[0].files == 3 }),
+            ("archive: nothing is chosen for you", {}, { page.debugStatus.hasPrefix("2 suggestions") && !page.debugActionEnabled && page.debugActionTitle == "Archive" }),
+            ("archive: ticking one says how much will move", { page.debugTick("Old Shoot") },
+             { page.debugStatus.hasPrefix("1 chosen · ") && page.debugActionEnabled }),
+            ("archive: it moves to the drive, in the same place under the archive folder", { page.archiveTicked() }, {
+                trashed = fm.ops.lastJob?.result.trashed.map(\.trashed) ?? []
+                return fm.ops.lastJob?.state == .done && !exists(root + "/Documents/Old Shoot") && shoot.allSatisfy { sha(onDrive + "/" + $0) == sums[$0] }
+            }),
+            ("archive: the original waits in the Trash", {}, { trashed.count == 1 && sha(trashed[0] + "/shoot-a.raw") == sums["shoot-a.raw"] }),
+            ("archive: it is no longer suggested, and is listed as archived", { page.debugShow(.archived) }, {
+                page.debugArchived.map(\.name) == ["Old Shoot"] && page.debugArchived[0].original == root + "/Documents/Old Shoot"
+                    && page.debugArchived[0].relative == "FiloFinder Archive/Documents/Old Shoot" && page.debugStatus.hasPrefix("1 archived")
+            }),
+            ("archive: (suggestions again)", { page.debugShow(.suggestions) }, { page.debugSuggestions.map(\.name) == ["old-export.mov"] }),
+            ("archive: the drive was added to search, so archived files can be found", {}, { found("shoot-c").first?.online == true }),
+            ("archive: with the drive unplugged it is still listed and found, and cannot be brought back yet",
+             { page.debugShow(.archived); hdiutil(["detach", drive, "-force"]) }, {
+                page.debugSelect("Old Shoot")
+                return !registry.isConnected(driveID) && found("shoot-c").first?.online == false && page.debugArchived.count == 1 && !page.debugActionEnabled
+            }),
+            ("archive: plugged in again, Bring Back is offered", { hdiutil(["attach", image]) }, {
+                page.debugSelect("Old Shoot")
+                return registry.isConnected(driveID) && page.debugActionEnabled && page.debugActionTitle == "Bring Back"
+            }),
+            ("archive: Bring Back returns it to where it was, whole", { page.bringBackSelected() }, {
+                fm.ops.lastJob?.state == .done && !exists(onDrive) && shoot.allSatisfy { sha(root + "/Documents/Old Shoot/" + $0) == sums[$0] }
+            }),
+            ("archive: and it stays in the history", {},
+             { page.debugArchived.count == 1 && page.debugArchived[0].restored != nil && Archive.shared.current.isEmpty && !page.debugActionEnabled }),
+            ("archive: (clean up the Trash)", { trashed.forEach { try? fmgr.removeItem(atPath: $0) } }, { trashed.allSatisfy { !exists($0) } }),
         ])
     }
 

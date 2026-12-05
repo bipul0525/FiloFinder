@@ -92,6 +92,50 @@ fn clones_and_hard_links_count_once() {
 }
 
 #[test]
+fn old_and_big_offers_whole_old_folders_and_skips_projects() {
+    use super::suggest::old_and_big;
+    let (d, root) = tree("suggest");
+    let old = filetime(2020);
+    // An old folder of two files, an old big file beside a new one, and an old code project.
+    fs::create_dir_all(root.join("Archive me/inner")).unwrap();
+    fs::write(root.join("Archive me/a.bin"), vec![0u8; 40_000]).unwrap();
+    fs::write(root.join("Archive me/inner/b.bin"), vec![0u8; 40_000]).unwrap();
+    fs::write(root.join("Archive me/.DS_Store"), b"new").unwrap();
+    fs::create_dir_all(root.join("Mixed")).unwrap();
+    fs::write(root.join("Mixed/old-big.mov"), vec![0u8; 90_000]).unwrap();
+    fs::write(root.join("Mixed/old-small.txt"), b"x").unwrap();
+    fs::write(root.join("Mixed/new.txt"), b"today").unwrap();
+    fs::create_dir_all(root.join("Code/src")).unwrap();
+    fs::write(root.join("Code/Cargo.toml"), b"[package]").unwrap();
+    fs::write(root.join("Code/src/big.bin"), vec![0u8; 90_000]).unwrap();
+    for p in ["Archive me/a.bin", "Archive me/inner/b.bin", "Mixed/old-big.mov", "Mixed/old-small.txt", "Code/Cargo.toml", "Code/src/big.bin"] {
+        set_mtime(&root.join(p), old);
+    }
+    let file = d.join("v.ffidx");
+    build(&root, &file);
+    let vol = Volume::open("v", &file).unwrap();
+    let before = filetime(2024);
+    let found = old_and_big(&vol, &[root.display().to_string()], 50_000, before, 50);
+    let names: Vec<(&str, bool)> = found.iter().map(|c| (c.path.rsplit('/').next().unwrap(), c.is_dir)).collect();
+    assert_eq!(names, [("old-big.mov", false), ("Archive me", true)], "{found:?}");
+    assert_eq!(found[1].files, 3);
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// Unix seconds of 1 January of `year`.
+fn filetime(year: i64) -> u32 {
+    ((year - 1970) * 31_557_600) as u32
+}
+
+fn set_mtime(path: &std::path::Path, secs: u32) {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let t = libc::timeval { tv_sec: secs as libc::time_t, tv_usec: 0 };
+    // SAFETY: a valid path and two timevals (access, modification).
+    assert_eq!(unsafe { libc::utimes(c.as_ptr(), [t, t].as_ptr()) }, 0);
+}
+
+#[test]
 fn search_ranks_and_filters() {
     let (d, root) = tree("search");
     let file = d.join("v.ffidx");

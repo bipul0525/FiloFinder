@@ -321,6 +321,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let subtitle = UI.label("", size: 11, color: .secondaryLabelColor)
     private let totalLabel = UI.label("", size: 13, weight: .medium, color: .labelColor)
     private lazy var backButton = UI.iconButton("chevron.left", "Back", target: self, action: #selector(goUp), size: 26)
+    private let archiveButton = NSButton(title: "Archive Old Files…", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Folders", "Largest Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let overviewScroll = NSScrollView()
     private let cards = NSStackView()
@@ -404,7 +405,11 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let close = UI.iconButton("xmark", "Close", target: self, action: #selector(closeClicked), size: 26)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let header = UI.hstack([backButton, titles, spacer, modeControl, totalLabel, close], spacing: 10)
+        archiveButton.bezelStyle = .rounded
+        archiveButton.controlSize = .small
+        archiveButton.target = fm
+        archiveButton.action = #selector(FileManagerWindowController.showArchive(_:))
+        let header = UI.hstack([backButton, titles, spacer, archiveButton, modeControl, totalLabel, close], spacing: 10)
 
         cards.orientation = .vertical
         cards.alignment = .leading
@@ -531,6 +536,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         subtitle.stringValue = ""
         totalLabel.stringValue = ""
         backButton.isHidden = true
+        archiveButton.isHidden = false
         modeControl.isHidden = true
         tableScroll.isHidden = true
         footer.isHidden = true
@@ -595,6 +601,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tableScroll.isHidden = false
         footer.isHidden = false
         backButton.isHidden = false
+        archiveButton.isHidden = true
         modeControl.isHidden = false
         let atTop = folder == p.root
         titleLabel.stringValue = atTop ? p.name : (folder as NSString).lastPathComponent

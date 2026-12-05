@@ -93,7 +93,9 @@ final class FileOps {
 
     /// Shared by paste and drag-and-drop: move or copy `sources` into `dest`,
     /// asking about name conflicts first.
-    func transfer(_ sources: [String], mode: Mode, into dest: String, disposal: TransferJob.Disposal = .delete, done: (() -> Void)? = nil) {
+    /// `finished` gets the job when it ends (what moved, what failed).
+    func transfer(_ sources: [String], mode: Mode, into dest: String, disposal: TransferJob.Disposal = .delete,
+                  finished: ((TransferJob) -> Void)? = nil, done: (() -> Void)? = nil) {
         // Moving items into the folder they already live in does nothing.
         let pending = mode == .cut ? sources.filter { ($0 as NSString).deletingLastPathComponent != dest } : sources
         guard !pending.isEmpty else { done?(); return }
@@ -107,7 +109,8 @@ final class FileOps {
         }
         resolveConflicts(conflicts, dest: dest) { [weak self] resolution in
             guard let self, let resolution else { return }
-            self.runPaste(pending, mode: mode, dest: dest, resolution: resolution, conflicts: Set(conflicts), disposal: disposal, done: done)
+            self.runPaste(pending, mode: mode, dest: dest, resolution: resolution, conflicts: Set(conflicts), disposal: disposal,
+                          finished: finished, done: done)
         }
     }
 
@@ -140,7 +143,7 @@ final class FileOps {
     /// Hands the work to the transfer queue, which shows progress and can
     /// be paused or cancelled. Other operations stay available meanwhile.
     private func runPaste(_ sources: [String], mode: Mode, dest: String, resolution: Resolution, conflicts: Set<String>,
-                          disposal: TransferJob.Disposal = .delete, done: (() -> Void)?) {
+                          disposal: TransferJob.Disposal = .delete, finished: ((TransferJob) -> Void)? = nil, done: (() -> Void)?) {
         var items: [TransferJob.Item] = []
         // Names given out in this batch, so two "keep both" items never get the same one.
         var taken = Set<String>()
@@ -171,6 +174,7 @@ final class FileOps {
                 self.undoStack.append(("Copy", .created(r.created)))
             }
             done?()
+            finished?(job)
             let landed = (r.moved.map(\.to) + r.created).map { ($0 as NSString).lastPathComponent }
             self.fm.operationFinished(select: self.fm.activeTab.path == dest ? landed : [])
             switch job.state {

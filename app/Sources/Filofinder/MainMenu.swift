@@ -104,6 +104,10 @@ enum MainMenu {
         let storage = NSMenuItem(title: "Storage", action: #selector(FM.showStorage(_:)), keyEquivalent: "s")
         storage.keyEquivalentModifierMask = [.command, .shift]
         go.addItem(storage)
+        go.addItem(withTitle: "Archive Old Files…", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
+        let archived = NSMenuItem(title: "Archived Items", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
+        archived.tag = 1
+        go.addItem(archived)
         add(go, titled: "Go", to: main)
 
         let window = NSMenu(title: "Window")

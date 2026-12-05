@@ -1050,6 +1050,22 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return page
     }()
 
+    private(set) lazy var archivePage: ArchivePage = {
+        let page = ArchivePage(fm: self)
+        if let content = window?.contentView {
+            content.addSubview(page)
+            pin(page, to: content)
+        }
+        return page
+    }()
+
+    /// Big things not used for months, and what was moved to other drives.
+    @objc func showArchive(_ sender: Any?) {
+        searchPanel.close()
+        storagePage.close()
+        archivePage.open(Archive.shared.current.isEmpty || (sender as? NSMenuItem)?.tag != 1 ? .suggestions : .archived)
+    }
+
     /// ⇧⌘S: every place files live, and how full each is.
     @objc func showStorage(_ sender: Any?) {
         searchPanel.close()

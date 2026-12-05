@@ -131,6 +131,18 @@ pub struct SizedChild {
     pub modified: u32,
 }
 
+/// Something big that has not changed for a long time (see `IndexStore::old_and_big`).
+#[derive(uniffi::Record)]
+pub struct OldItem {
+    pub path: String,
+    pub is_folder: bool,
+    /// Space on disk (folders: everything inside).
+    pub disk: u64,
+    pub files: u64,
+    /// When anything in it last changed (Unix seconds).
+    pub newest: u32,
+}
+
 /// What is inside a folder, biggest first (see `IndexStore::space_in`).
 #[derive(uniffi::Record)]
 pub struct SpaceListing {
@@ -449,6 +461,32 @@ impl IndexStore {
     /// Size of everything inside a folder, if its volume is indexed.
     pub fn folder_size(&self, path: String) -> Option<FolderSize> {
         self.read().folder_totals(&path).map(|t| FolderSize { size: t.size, disk: t.disk, files: t.files as u64 })
+    }
+
+    /// Files and folders under `roots` that take at least `min_bytes` on
+    /// disk and in which nothing changed since `before`: what could be
+    /// moved to another drive. Code projects, apps and cloud-only files
+    /// are never offered. Biggest first. Walks the index of everything
+    /// under the roots: call it off the main thread.
+    pub fn old_and_big(&self, roots: Vec<String>, min_bytes: u64, before: u32, limit: u32) -> Vec<OldItem> {
+        let store = self.read();
+        let mut out: Vec<OldItem> = Vec::new();
+        for vol in store.volumes.iter().filter(|v| v.online) {
+            let mine: Vec<String> = roots.iter().filter(|r| store.volume_for_path(r).is_some_and(|v| v.id == vol.id)).cloned().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            out.extend(ix::suggest::old_and_big(vol, &mine, min_bytes, before, limit as usize).into_iter().map(|c| OldItem {
+                path: c.path,
+                is_folder: c.is_dir,
+                disk: c.disk,
+                files: c.files,
+                newest: c.newest,
+            }));
+        }
+        out.sort_unstable_by(|a, b| b.disk.cmp(&a.disk));
+        out.truncate(limit as usize);
+        out
     }
 
     /// The biggest things directly inside a folder: at most `limit`, by

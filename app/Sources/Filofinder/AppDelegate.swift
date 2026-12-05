@@ -192,6 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
+        if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }
+        }
         // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
         // bottom-left) prints which view a click at each point would reach.
         if let spec = env["FILOFINDER_HITTEST"] {

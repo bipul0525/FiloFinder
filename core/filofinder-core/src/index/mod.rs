@@ -7,6 +7,7 @@
 pub mod build;
 pub mod format;
 pub mod search;
+pub mod suggest;
 pub mod volume;
 
 #[cfg(test)]
