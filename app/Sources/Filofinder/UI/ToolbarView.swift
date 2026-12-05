@@ -42,6 +42,10 @@ final class ToolbarView: DraggableBackgroundView {
     private var zipGroup: NSStackView!
     private var createZipButton: NSButton!
     private var updateButton: NSButton!
+    private var transfersButton: TransfersButton!
+    private var transfersObserver: NSObjectProtocol?
+    /// When a transfer became active; the button waits a moment so quick ones never flash it.
+    private var transfersSince: CFTimeInterval = 0
 
     init(fm: FileManagerWindowController) {
         self.fm = fm
@@ -115,7 +119,12 @@ final class ToolbarView: DraggableBackgroundView {
         updateButton.contentTintColor = .controlAccentColor
         updateButton.isHidden = true
         trashButton = b("trash.circle", "Open Trash", #selector(FileManagerWindowController.openTrash(_:)))
-        let trailing = UI.hstack([updateButton, viewControls, UI.separator(), optionsButton, trashButton, UI.separator(), previewGroup], spacing: 10)
+        transfersButton = TransfersButton(target: self, action: #selector(showTransfers(_:)))
+        transfersButton.isHidden = true
+        transfersObserver = NotificationCenter.default.addObserver(forName: Transfers.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.updateTransfers()
+        }
+        let trailing = UI.hstack([transfersButton, updateButton, viewControls, UI.separator(), optionsButton, trashButton, UI.separator(), previewGroup], spacing: 10)
         trailingZone = trailing
         addSubview(left)
         addSubview(trailing)
@@ -224,6 +233,42 @@ final class ToolbarView: DraggableBackgroundView {
         updateButton.isHidden = Updater.shared.pendingVersion == nil
         updateButton.toolTip = Updater.shared.pendingVersion.map { "FiloFinder \($0) is available. Click to see what changed." }
     }
+
+    /// The ring shows while something is being copied or moved (after
+    /// half a second, so quick ones never flash it) and stays until a
+    /// failure has been looked at.
+    private func updateTransfers() {
+        let transfers = Transfers.shared
+        let active = !transfers.active.isEmpty
+        let failed = transfers.jobs.contains { $0.state == .failed }
+        if active, transfersSince == 0 { transfersSince = CACurrentMediaTime() }
+        if !active { transfersSince = 0 }
+        let show = (active && CACurrentMediaTime() - transfersSince > 0.5) || failed || transfersPopover?.isShown == true
+        if transfersButton.isHidden == show { transfersButton.isHidden = !show }
+        transfersButton.fraction = active ? transfers.fraction : 1
+    }
+
+    private var transfersPopover: NSPopover?
+
+    @objc func showTransfers(_ sender: Any?) {
+        if let shown = transfersPopover, shown.isShown { shown.close(); return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = TransfersPopover()
+        transfersPopover = popover
+        transfersButton.isHidden = false
+        popover.show(relativeTo: transfersButton.bounds, of: transfersButton, preferredEdge: .maxY)
+    }
+
+    #if DEBUG
+    var debugTransfersShown: Bool { !transfersButton.isHidden }
+    /// Titles of the rows in the open transfers list, top first.
+    var debugTransferTitles: [String] {
+        guard let view = transfersPopover?.contentViewController?.view else { return [] }
+        func walk(_ v: NSView) -> [TransferRow] { ((v as? TransferRow).map { [$0] } ?? []) + v.subviews.flatMap(walk) }
+        return walk(view).map(\.job.title)
+    }
+    #endif
 
     /// Finder-style View Options menu: every display setting in one place.
     @objc private func showViewOptions(_ sender: NSButton) {

@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import CryptoKit
 
 /// More in-app checks (see DebugTests). These work with the screen locked:
 /// they drive the same code paths as clicks and menu items without needing
@@ -22,6 +23,8 @@ extension DebugTests {
         case "drives": after(1.5) { drives(fm) }
         case "sizes": after(1.0) { sizes(fm) }
         case "storage": after(1.0) { storage(fm) }
+        case "transfer": after(1.0) { transfer(fm) }
+        case "paste": after(1.0) { paste(fm) }
         default: break
         }
     }
@@ -349,6 +352,109 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: paste
+
+    /// Copy, cut, paste and undo through the transfer queue, in the open
+    /// folder (needs a.txt and b.txt; works with the screen locked).
+    private static func paste(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let dir = fm.activeTab.path
+        func ls(_ sub: String = "") -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir + sub)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+        guard ls() == ["a.txt", "b.txt"] else { log("paste: needs a folder holding only a.txt and b.txt → WRONG"); exit(1) }
+        try? fmgr.createDirectory(atPath: dir + "/sub", withIntermediateDirectories: true)
+        var idle: Bool { Transfers.shared.active.isEmpty && !fm.ops.busy }
+        debugOnTimeout = { log("paste: \(ls()) sub \(ls("/sub")) jobs \(Transfers.shared.jobs.map { "\($0.state) \($0.result.errors)" })") }
+        run([
+            ("paste: a copy pasted beside the original gets a free name", { fm.ops.copy([dir + "/a.txt"]); fm.ops.paste(into: dir) },
+             { idle && ls() == ["a 2.txt", "a.txt", "b.txt", "sub"] && fm.activeTab.selection == ["a 2.txt"] }),
+            ("paste: Undo removes the copy", { fm.ops.undo() }, { idle && ls() == ["a.txt", "b.txt", "sub"] }),
+            ("paste: cut and paste moves", { fm.ops.cut([dir + "/a.txt", dir + "/b.txt"]); fm.ops.paste(into: dir + "/sub") },
+             { idle && ls() == ["sub"] && ls("/sub") == ["a.txt", "b.txt"] }),
+            ("paste: Undo moves them back", { fm.ops.undo() }, { idle && ls() == ["a.txt", "b.txt", "sub"] && ls("/sub").isEmpty }),
+            ("paste: pasting twice gives two different names", { fm.ops.copy([dir + "/b.txt"]); fm.ops.paste(into: dir); fm.ops.paste(into: dir) },
+             { idle && ls() == ["a.txt", "b 2.txt", "b 3.txt", "b.txt", "sub"] }),
+            ("paste: other work is not blocked while a transfer is listed", {}, { fm.ops.canUndo }),
+        ])
+    }
+
+    // MARK: transfer
+
+    /// Copies and moves onto another volume. Run after mkxfer.sh, in its
+    /// `xfer` folder, with FILOFINDER_TEST_DMG set (the image is attached
+    /// at /Volumes/FiloTestDrive).
+    private static func transfer(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let src = fm.activeTab.path
+        let drive = "/Volumes/FiloTestDrive"
+        guard fmgr.fileExists(atPath: src + "/album/photo1.raw"), fmgr.fileExists(atPath: drive) else {
+            log("transfer: run mkxfer.sh and open its xfer folder → WRONG"); exit(1)
+        }
+        func hash(_ path: String) -> String {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return "missing" }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let photos = (1...5).map { "photo\($0).raw" }
+        let names = ["movie.bin", "clip.bin", "notes.txt", "todo.txt", "keep.txt"]
+        var sums: [String: String] = [:]
+        for n in names { sums[n] = hash(src + "/" + n) }
+        for p in photos { sums[p] = hash(src + "/album/" + p) }
+        func exists(_ path: String) -> Bool { fmgr.fileExists(atPath: path) }
+        func leftovers() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: drive)) ?? []).filter { $0.contains("ffpartial") } }
+        let transfers = Transfers.shared
+        var job: TransferJob? { fm.ops.lastJob }
+        var trashedAt = ""
+        debugOnTimeout = { log("transfer: job \(job?.state as Any) \(job?.fraction ?? -1) \(job?.result.errors ?? []) drive \((try? fmgr.contentsOfDirectory(atPath: drive)) ?? [])") }
+        run([
+            ("transfer: a copy to another drive arrives whole", { fm.ops.transfer([src + "/notes.txt", src + "/movie.bin"], mode: .copy, into: drive) },
+             { job?.state == .done && hash(drive + "/movie.bin") == sums["movie.bin"] && hash(drive + "/notes.txt") == sums["notes.txt"] && exists(src + "/movie.bin") }),
+            ("transfer: it counted every byte", {}, { job?.fraction == 1 && job?.bytes == 40_000_006 }),
+            ("transfer: a move to another drive is compared, then the original goes", { fm.ops.transfer([src + "/album"], mode: .cut, into: drive) },
+             { job?.state == .done && !exists(src + "/album") && photos.allSatisfy { hash(drive + "/album/" + $0) == sums[$0] } }),
+            ("transfer: Undo brings it back", { fm.ops.undo() },
+             { !fm.ops.busy && !exists(drive + "/album") && photos.allSatisfy { hash(src + "/album/" + $0) == sums[$0] } }),
+            ("transfer: (a move of five files, stopped before the third)", {
+                transfers.debugStartPaused = true
+                fm.ops.transfer(photos.map { src + "/album/" + $0 }, mode: .cut, into: drive)
+                let j = fm.ops.lastJob
+                j?.debugBeforeItem = { i in if i == 2 { j?.control.cancel() } }
+            }, { job?.state == .paused && job?.fraction == 0 && !exists(drive + "/photo1.raw") }),
+            ("transfer: paused, nothing moves", {}, { job?.state == .paused && photos.allSatisfy { exists(src + "/album/" + $0) } }),
+            ("transfer: cancelled part-way, every file is whole in exactly one place", { transfers.setPaused(job!, false) }, {
+                job?.state == .cancelled && leftovers().isEmpty && photos.enumerated().allSatisfy { i, p in
+                    let (here, there) = (exists(src + "/album/" + p), exists(drive + "/" + p))
+                    return i < 2 ? (!here && there && hash(drive + "/" + p) == sums[p]) : (here && !there && hash(src + "/album/" + p) == sums[p])
+                }
+            }),
+            ("transfer: (a move stopped in the middle of a file)", {
+                fm.ops.transfer([src + "/clip.bin"], mode: .cut, into: drive)
+                let j = fm.ops.lastJob
+                j?.debugOnAdvance = { j?.control.cancel() }
+                transfers.setPaused(j!, false)
+            }, { job?.state == .cancelled }),
+            ("transfer: the original is untouched and nothing half-copied is left", {},
+             { hash(src + "/clip.bin") == sums["clip.bin"] && !exists(drive + "/clip.bin") && leftovers().isEmpty }),
+            ("transfer: a second job waits for the first", {
+                fm.ops.transfer([src + "/clip.bin"], mode: .copy, into: drive)
+                fm.ops.transfer([src + "/todo.txt"], mode: .copy, into: drive)
+            }, { transfers.jobs.suffix(2).map(\.state) == [.paused, .queued] }),
+            ("transfer: and runs when it is done", { transfers.jobs.suffix(2).forEach { transfers.setPaused($0, false) } },
+             { transfers.jobs.suffix(2).allSatisfy { $0.state == .done } && hash(drive + "/clip.bin") == sums["clip.bin"] && hash(drive + "/todo.txt") == sums["todo.txt"] }),
+            ("transfer: archiving keeps the original in the Trash", {
+                transfers.debugStartPaused = false
+                fm.ops.transfer([src + "/keep.txt"], mode: .cut, into: drive, disposal: .trash)
+            }, {
+                trashedAt = job?.result.trashed.first?.trashed ?? ""
+                return job?.state == .done && !exists(src + "/keep.txt") && hash(drive + "/keep.txt") == sums["keep.txt"] && hash(trashedAt) == sums["keep.txt"]
+            }),
+            ("transfer: Undo puts the original back and removes the copy", { fm.ops.undo() },
+             { !fm.ops.busy && hash(src + "/keep.txt") == sums["keep.txt"] && !exists(drive + "/keep.txt") && !exists(trashedAt) }),
+            ("transfer: nothing is left running", {}, { transfers.active.isEmpty && !transfers.jobs.contains { $0.state == .failed } }),
+            ("transfer: the toolbar's list opens and shows every job", { fm.debugToolbar.showTransfers(nil) },
+             { fm.debugToolbar.debugTransfersShown && fm.debugToolbar.debugTransferTitles.count == transfers.jobs.count
+                && fm.debugToolbar.debugTransferTitles.first?.hasPrefix("Moved “keep.txt” to “FiloTestDrive”") == true }),
         ])
     }
 

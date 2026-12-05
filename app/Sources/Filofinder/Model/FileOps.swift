@@ -20,6 +20,8 @@ final class FileOps {
         case created([String])
         case renamed(from: String, to: String)
         case trashed([(original: String, trashed: String)])
+        /// Moved to another drive with the originals kept in the Trash.
+        case archived(moved: [(from: String, to: String)], trashed: [(original: String, trashed: String)])
     }
 
     private(set) var clipboard: Clipboard?
@@ -74,7 +76,6 @@ final class FileOps {
     // MARK: Paste
 
     func paste(into dest: String) {
-        guard !busy else { return }
         let sources: [String]
         let mode: Mode
         if let c = clipboard, c.changeCount == NSPasteboard.general.changeCount {
@@ -92,8 +93,7 @@ final class FileOps {
 
     /// Shared by paste and drag-and-drop: move or copy `sources` into `dest`,
     /// asking about name conflicts first.
-    func transfer(_ sources: [String], mode: Mode, into dest: String, done: (() -> Void)? = nil) {
-        guard !busy else { NSSound.beep(); return }
+    func transfer(_ sources: [String], mode: Mode, into dest: String, disposal: TransferJob.Disposal = .delete, done: (() -> Void)? = nil) {
         // Moving items into the folder they already live in does nothing.
         let pending = mode == .cut ? sources.filter { ($0 as NSString).deletingLastPathComponent != dest } : sources
         guard !pending.isEmpty else { done?(); return }
@@ -107,7 +107,7 @@ final class FileOps {
         }
         resolveConflicts(conflicts, dest: dest) { [weak self] resolution in
             guard let self, let resolution else { return }
-            self.runPaste(pending, mode: mode, dest: dest, resolution: resolution, conflicts: Set(conflicts), done: done)
+            self.runPaste(pending, mode: mode, dest: dest, resolution: resolution, conflicts: Set(conflicts), disposal: disposal, done: done)
         }
     }
 
@@ -137,61 +137,72 @@ final class FileOps {
         }
     }
 
+    /// Hands the work to the transfer queue, which shows progress and can
+    /// be paused or cancelled. Other operations stay available meanwhile.
     private func runPaste(_ sources: [String], mode: Mode, dest: String, resolution: Resolution, conflicts: Set<String>,
-                          done: (() -> Void)?) {
-        let verb = mode == .cut ? "Moving" : "Copying"
-        run(verb, total: sources.count) { progress in
-            var moved: [(String, String)] = []
-            var created: [String] = []
-            var replacedTrash: [(String, String)] = []
-            var errors: [String] = []
-            for (i, src) in sources.enumerated() {
-                progress(i)
-                var name = (src as NSString).lastPathComponent
-                if conflicts.contains(src) {
-                    switch resolution {
-                    case .skip: continue
-                    case .keepBoth: name = uniqueName(dir: dest, name: name)
-                    case .replace:
-                        let existing = (dest as NSString).appendingPathComponent(name)
-                        do {
-                            var out: NSURL?
-                            try FileManager.default.trashItem(at: URL(fileURLWithPath: existing), resultingItemURL: &out)
-                            if let out {
-                                replacedTrash.append((existing, out.path ?? ""))
-                                TrashBook.record(trashed: out.path ?? "", original: existing)
-                            }
-                        } catch {
-                            errors.append("\(name): couldn’t move the existing item to the Trash — \(error.localizedDescription)")
-                            continue
-                        }
-                    }
-                } else if (src as NSString).deletingLastPathComponent == dest {
-                    name = uniqueName(dir: dest, name: name) // duplicate in place
+                          disposal: TransferJob.Disposal = .delete, done: (() -> Void)?) {
+        var items: [TransferJob.Item] = []
+        // Names given out in this batch, so two "keep both" items never get the same one.
+        var taken = Set<String>()
+        for src in sources {
+            var name = (src as NSString).lastPathComponent
+            var replaces = false
+            let sameFolder = (src as NSString).deletingLastPathComponent == dest
+            if conflicts.contains(src) {
+                switch resolution {
+                case .skip: continue
+                case .keepBoth: name = freeName(name, in: dest, taken: taken)
+                case .replace: replaces = true
                 }
-                do {
-                    if mode == .cut {
-                        let to = try moveItem(src: src, destDir: dest, name: name)
-                        moved.append((src, to))
-                    } else {
-                        created.append(try copyItem(src: src, destDir: dest, name: name))
-                    }
-                } catch {
-                    errors.append("\(error)")
-                }
+            } else if sameFolder || taken.contains(name) {
+                name = freeName(name, in: dest, taken: taken) // duplicate in place
             }
-            let landed = (moved.map { $0.1 } + created).map { ($0 as NSString).lastPathComponent }
-            return Outcome(
-                undo: mode == .cut ? (moved.isEmpty ? nil : ("Move", .moved(moved)))
-                                   : (created.isEmpty ? nil : ("Copy", .created(created))),
-                select: landed,
-                errors: errors,
-                summary: "\(mode == .cut ? "Moved" : "Copied") \(count(landed.count))"
-                    + (replacedTrash.isEmpty ? "" : " · replaced \(replacedTrash.count) (in Trash)"))
-        } done: {
+            taken.insert(name)
+            items.append(.init(source: src, name: name, replaces: replaces))
+        }
+        guard !items.isEmpty else { done?(); return }
+        lastJob = Transfers.shared.add(mode: mode, disposal: disposal, dest: dest, items: items) { [weak self] job in
+            guard let self else { return }
+            let r = job.result
+            if mode == .cut, !r.moved.isEmpty {
+                // An archived original sits in the Trash: undo puts it back and removes the copy.
+                self.undoStack.append(r.trashed.isEmpty ? ("Move", .moved(r.moved)) : ("Move", .archived(moved: r.moved, trashed: r.trashed)))
+            } else if !r.created.isEmpty {
+                self.undoStack.append(("Copy", .created(r.created)))
+            }
             done?()
+            let landed = (r.moved.map(\.to) + r.created).map { ($0 as NSString).lastPathComponent }
+            self.fm.operationFinished(select: self.fm.activeTab.path == dest ? landed : [])
+            switch job.state {
+            case .done:
+                UI.hud("\(mode == .cut ? "Moved" : "Copied") \(count(landed.count))" + (r.replaced == 0 ? "" : " · replaced \(r.replaced) (in Trash)"),
+                       in: self.fm.window)
+            case .cancelled:
+                UI.hud("Cancelled · \(count(landed.count)) \(mode == .cut ? "moved" : "copied")", in: self.fm.window)
+            default:
+                self.showErrors(r.errors)
+            }
         }
     }
+
+    /// A name not used in `dir` and not handed out already in this batch.
+    private func freeName(_ name: String, in dir: String, taken: Set<String>) -> String {
+        let first = uniqueName(dir: dir, name: name)
+        guard taken.contains(first) else { return first }
+        let ns = name as NSString
+        let (base, ext) = (ns.deletingPathExtension, ns.pathExtension)
+        var n = 2
+        while true {
+            let candidate = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            if !taken.contains(candidate), !FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent(candidate)) {
+                return candidate
+            }
+            n += 1
+        }
+    }
+
+    /// The transfer started last (tests, and the status line).
+    private(set) var lastJob: TransferJob?
 
     // MARK: Single operations
 
@@ -436,6 +447,21 @@ final class FileOps {
                 for (original, trashed) in pairs where !trashed.isEmpty {
                     restore(trashed, to: original)
                     TrashBook.forget(trashed)
+                }
+            case .archived(let moved, let trashed):
+                // The originals come back out of the Trash; then the copies go.
+                var back = Set<String>()
+                for (original, inTrash) in trashed {
+                    let before = errors.count
+                    restore(inTrash, to: original)
+                    if errors.count == before {
+                        TrashBook.forget(inTrash)
+                        back.insert(original)
+                    }
+                }
+                for (from, to) in moved where back.contains(from) {
+                    do { try FileManager.default.trashItem(at: URL(fileURLWithPath: to), resultingItemURL: nil) }
+                    catch { errors.append("\((to as NSString).lastPathComponent): \(error.localizedDescription)") }
                 }
             }
             return Outcome(undo: nil, select: [], errors: errors, summary: "Undid \(last.title)")

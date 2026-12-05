@@ -20,6 +20,8 @@ pub enum OpError {
     /// Destination is the source itself or inside it.
     IntoItself(PathBuf),
     InvalidName(String),
+    /// The user stopped it; whatever was not finished is as it was.
+    Cancelled,
     Io(PathBuf, io::Error),
 }
 
@@ -29,6 +31,7 @@ impl std::fmt::Display for OpError {
             Self::Exists(p) => write!(f, "“{}” already exists", name_of(p)),
             Self::IntoItself(p) => write!(f, "“{}” can’t be moved or copied into itself", name_of(p)),
             Self::InvalidName(n) => write!(f, "“{n}” isn’t a valid name"),
+            Self::Cancelled => write!(f, "cancelled"),
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
         }
     }
@@ -57,7 +60,7 @@ pub fn validate_name(name: &str) -> OpResult<()> {
 }
 
 /// Atomic rename that fails instead of replacing an existing item.
-fn rename_excl(from: &Path, to: &Path) -> OpResult<()> {
+pub(crate) fn rename_excl(from: &Path, to: &Path) -> OpResult<()> {
     let (f, t) = (cstr(from)?, cstr(to)?);
     // SAFETY: valid NUL-terminated paths.
     let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
@@ -68,14 +71,14 @@ fn rename_excl(from: &Path, to: &Path) -> OpResult<()> {
     if e.raw_os_error() == Some(libc::EEXIST) { Err(OpError::Exists(to.to_path_buf())) } else { Err(OpError::Io(to.to_path_buf(), e)) }
 }
 
-fn same_device(a: &Path, b: &Path) -> OpResult<bool> {
+pub(crate) fn same_device(a: &Path, b: &Path) -> OpResult<bool> {
     let da = fs::symlink_metadata(a).map_err(io_err(a))?.dev();
     let db = fs::metadata(b).map_err(io_err(b))?.dev();
     Ok(da == db)
 }
 
 /// Refuses `dest_dir` == `src` or anywhere inside `src`.
-fn check_not_into_itself(src: &Path, dest_dir: &Path) -> OpResult<()> {
+pub(crate) fn check_not_into_itself(src: &Path, dest_dir: &Path) -> OpResult<()> {
     let s = fs::canonicalize(src).map_err(io_err(src))?;
     let d = fs::canonicalize(dest_dir).map_err(io_err(dest_dir))?;
     if d == s || d.starts_with(&s) { Err(OpError::IntoItself(src.to_path_buf())) } else { Ok(()) }
@@ -97,7 +100,7 @@ pub fn unique_name(dir: &Path, name: &str) -> String {
 }
 
 /// Hidden temporary name used while a copy is in flight.
-fn partial_name(name: &str) -> String {
+pub(crate) fn partial_name(name: &str) -> String {
     format!(".{name}.ffpartial-{}", std::process::id())
 }
 
@@ -205,7 +208,7 @@ pub fn delete_permanently(path: &Path) -> OpResult<()> {
     remove_any(path).map_err(io_err(path))
 }
 
-fn remove_any(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
 }

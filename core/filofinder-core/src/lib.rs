@@ -5,6 +5,7 @@ pub mod index;
 pub mod listing;
 pub mod natural;
 pub mod ops;
+pub mod transfer;
 pub mod unzip;
 pub mod zipwrite;
 

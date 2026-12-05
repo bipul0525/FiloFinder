@@ -164,6 +164,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             _ = add("See What’s Using Space", #selector(spaceOnDrive(_:)))
             let include = add("Include in Search", #selector(toggleIndexed(_:)))
             include.state = IndexService.shared.isIndexed(id) ? .on : .off
+            menu.addItem(.separator())
+            _ = add("Eject", #selector(eject(_:)))
         }
         return menu
     }
@@ -179,6 +181,19 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         guard let id = sender.representedObject as? String else { return }
         if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
         fm.showStorage(nil)
+    }
+
+    @objc private func eject(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let drive = DriveRegistry.shared.drive(id) else { return }
+        let window = self.window
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try NSWorkspace.shared.unmountAndEjectDevice(at: URL(fileURLWithPath: drive.root))
+                DispatchQueue.main.async { UI.hud("“\(drive.name)” can be unplugged", in: window) }
+            } catch {
+                DispatchQueue.main.async { UI.hud("“\(drive.name)” could not be ejected: \(error.localizedDescription)", in: window) }
+            }
+        }
     }
 
     @objc private func toggleIndexed(_ sender: NSMenuItem) {
@@ -565,6 +580,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         cell.canAddFolder = !node.isVirtual
         let offline = node.path.hasPrefix("drive:")
         cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : node.path
+        // Drives show how full they are.
+        let registry = DriveRegistry.shared
+        let drive = node.path == "/" ? registry.drives.first { $0.kind == .startup } : node.driveID.flatMap { registry.drive($0) }
+        if let drive, drive.capacity > 0 {
+            cell.usage = CGFloat(drive.used) / CGFloat(drive.capacity)
+            if !offline { cell.toolTip = "\(Storage.text(drive.available)) free of \(Storage.text(drive.capacity))" }
+        } else {
+            cell.usage = nil
+        }
         cell.alphaValue = offline ? 0.55 : 1
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
         let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
@@ -675,6 +699,14 @@ final class TreeCell: NSTableCellView {
     var canAddFolder = true {
         didSet { addButton?.isEnabled = canAddFolder }
     }
+    /// A drive's row: how full it is (0…1), drawn as a thin bar under the name.
+    var usage: CGFloat? {
+        didSet {
+            guard usage != oldValue else { return }
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
     /// Made the first time the pointer enters the row.
@@ -740,7 +772,21 @@ final class TreeCell: NSTableCellView {
             right -= shownSize + 3
         }
         if !thumbs.isEmpty { right -= 3 }
-        label.frame = NSRect(x: 23, y: centred(Self.labelHeight), width: max(0, right - 23), height: Self.labelHeight)
+        // A drive's name sits a little higher, above its bar.
+        label.frame = NSRect(x: 23, y: centred(Self.labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - 23), height: Self.labelHeight)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let usage else { return }
+        let track = NSRect(x: 24, y: 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
+        NSColor.labelColor.withAlphaComponent(0.13).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
+        var fill = track
+        fill.size.width = max(2.5, track.width * min(1, usage))
+        // Nearly full is worth a glance.
+        (usage > 0.9 ? NSColor.systemOrange : NSColor.secondaryLabelColor).setFill()
+        NSBezierPath(roundedRect: fill, xRadius: 1.25, yRadius: 1.25).fill()
     }
 
     @objc private func add() { onNewFolder?() }

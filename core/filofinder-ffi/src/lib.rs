@@ -75,12 +75,14 @@ pub enum FfiError {
     /// Moving/copying a folder into itself.
     IntoItself { message: String },
     InvalidName { message: String },
+    /// The user stopped it; whatever was not finished is as it was.
+    Cancelled { message: String },
 }
 
 impl std::fmt::Display for FfiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } => {
+            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } | Self::Cancelled { message } => {
                 f.write_str(message)
             }
         }
@@ -94,6 +96,7 @@ impl From<core::ops::OpError> for FfiError {
             core::ops::OpError::Exists(_) => Self::Exists { message },
             core::ops::OpError::IntoItself(_) => Self::IntoItself { message },
             core::ops::OpError::InvalidName(_) => Self::InvalidName { message },
+            core::ops::OpError::Cancelled => Self::Cancelled { message },
             core::ops::OpError::Io(..) => Self::Io { message },
         }
     }
@@ -279,7 +282,7 @@ pub fn is_image_name(name: String) -> bool {
 
 // MARK: File operations (blocking — call off the main thread)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Copies `src` into `dest_dir` as `name`; never overwrites. Returns the new path.
 #[uniffi::export]
@@ -291,6 +294,93 @@ pub fn copy_item(src: String, dest_dir: String, name: String) -> Result<String, 
 #[uniffi::export]
 pub fn move_item(src: String, dest_dir: String, name: String) -> Result<String, FfiError> {
     Ok(core::ops::move_item(Path::new(&src), Path::new(&dest_dir), &name)?.to_string_lossy().into_owned())
+}
+
+/// Pauses or cancels a transfer from another thread.
+#[derive(uniffi::Object)]
+pub struct TransferControl {
+    inner: core::transfer::Control,
+}
+
+#[uniffi::export]
+impl TransferControl {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(TransferControl { inner: core::transfer::Control::new() })
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.set_paused(paused);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.inner.is_paused()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait TransferProgress: Send + Sync {
+    /// More bytes are done (not a running total).
+    fn advanced(&self, bytes: u64);
+}
+
+#[derive(uniffi::Enum, Clone, Copy)]
+pub enum TransferMode {
+    Copy,
+    /// A rename on one volume. To another volume: copy, compare with the
+    /// original, then remove the original.
+    Move,
+    /// Copy and compare; the original stays.
+    CopyVerified,
+}
+
+impl From<TransferMode> for core::transfer::Mode {
+    fn from(m: TransferMode) -> Self {
+        match m {
+            TransferMode::Copy => Self::Copy,
+            TransferMode::Move => Self::Move,
+            TransferMode::CopyVerified => Self::CopyVerified,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct TransferSize {
+    pub bytes: u64,
+    pub items: u64,
+    /// What `transfer_item` will report in all for these items (a copy
+    /// that is compared afterwards is read twice).
+    pub units: u64,
+}
+
+/// Adds up what moving or copying `paths` into `dest_dir` involves.
+/// Blocking (it walks the folders): call it off the main thread.
+#[uniffi::export]
+pub fn transfer_size(paths: Vec<String>, dest_dir: String, mode: TransferMode) -> TransferSize {
+    let mut out = TransferSize { bytes: 0, items: 0, units: 0 };
+    for p in &paths {
+        let m = core::transfer::measure(&[PathBuf::from(p)]);
+        out.bytes += m.bytes;
+        out.items += m.items;
+        out.units += core::transfer::progress_units(Path::new(p), Path::new(&dest_dir), mode.into(), m.bytes);
+    }
+    out
+}
+
+/// Copies or moves `src` into `dest_dir` as `name`, reporting bytes as
+/// they are done; never overwrites. Blocking. Returns the new path.
+#[uniffi::export]
+pub fn transfer_item(src: String, dest_dir: String, name: String, mode: TransferMode, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<String, FfiError> {
+    let to = core::transfer::transfer_item(Path::new(&src), Path::new(&dest_dir), &name, mode.into(), &control.inner, &|n| progress.advanced(n))?;
+    Ok(to.to_string_lossy().into_owned())
 }
 
 #[uniffi::export]
