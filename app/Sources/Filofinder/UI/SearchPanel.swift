@@ -351,7 +351,19 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         let store = service.store
         queue.async { [weak self] in
             var results = store.search(query: query)
-            if !from.isEmpty {
+            if !from.isEmpty, results.rows.isEmpty, query.text.isEmpty {
+                // Only "from <site>" was typed: everything downloaded from there.
+                results.rows = DownloadSources.paths(matching: from).prefix(300).compactMap { path in
+                    var info = stat()
+                    guard lstat(path, &info) == 0 else { return nil }
+                    let isDir = (info.st_mode & S_IFMT) == S_IFDIR
+                    return SearchRow(name: (path as NSString).lastPathComponent, parent: (path as NSString).deletingLastPathComponent,
+                                     size: UInt64(max(0, info.st_size)), modified: UInt32(max(0, info.st_mtimespec.tv_sec)), isFolder: isDir,
+                                     isPackage: false, hidden: false, dataless: false, class: 0, volumeId: "", online: true)
+                }
+                results.rows.sort { $0.modified > $1.modified }
+                results.total = UInt64(results.rows.count)
+            } else if !from.isEmpty {
                 // "from whatsapp": keep what Spotlight says was downloaded from there.
                 let sources = Set(DownloadSources.paths(matching: from))
                 results.rows = results.rows.filter { sources.contains(Self.path(of: $0)) }
@@ -773,6 +785,21 @@ final class SearchMessage: NSView {
 /// Where downloads came from (macOS records the address on each download).
 enum DownloadSources {
     /// Paths of files whose recorded source contains `text`. Blocking.
+    /// The sites things in `folder` were downloaded from, most files first.
+    /// Asks Spotlight: blocking.
+    static func sites(in folder: String, limit: Int = 15) -> [(host: String, count: Int)] {
+        guard let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemWhereFroms == \"*\"" as CFString, nil, nil) else { return [] }
+        MDQuerySetSearchScope(query, [folder] as CFArray, 0)
+        guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+        var counts: [String: Int] = [:]
+        for i in 0..<MDQueryGetResultCount(query) {
+            guard let raw = MDQueryGetResultAtIndex(query, i) else { continue }
+            let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
+            if let from = MDItemCopyAttribute(item, kMDItemWhereFroms) as? [String], let host = FileInfo.site(from) { counts[host, default: 0] += 1 }
+        }
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(limit).map { ($0.key, $0.value) }
+    }
+
     static func paths(matching text: String) -> [String] {
         let escaped = text.replacingOccurrences(of: "\"", with: "\\\"")
         guard let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemWhereFroms == \"*\(escaped)*\"cd" as CFString, nil, nil),

@@ -350,15 +350,40 @@ final class FilePanel: NSView {
         if tab.isVirtual && index == nil { return (nil, tab.path, []) } // tag views aren't folders
         if let index, let folder = folderPath(at: index) {
             let op = DragDrop.operation(for: info, into: folder)
-            if !op.isEmpty { return (index, folder, op) }
+            if !op.isEmpty {
+                springLoad(folder)
+                return (index, folder, op)
+            }
         }
+        springFolder = nil
         let here = tab.path
         let op = DragDrop.operation(for: info, into: here)
         DragDrop.log.debug("hover index=\(index ?? -1) folder=\(index.flatMap { self.folderPath(at: $0) } ?? "-", privacy: .public) → here op=\(op.rawValue)")
         return (nil, here, op)
     }
 
+    // Spring-loaded folders: holding a drag over a folder for a moment opens it.
+    private var springFolder: String?
+    private var springSince: CFTimeInterval = 0
+    static let springDelay: CFTimeInterval = 1.0
+
+    /// Called while a drag hovers over `folder`. Returns true when it opened.
+    @discardableResult
+    func springLoad(_ folder: String, now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
+        if springFolder != folder {
+            springFolder = folder
+            springSince = now
+            return false
+        }
+        guard now - springSince >= Self.springDelay else { return false }
+        springFolder = nil
+        fm.focus(side)
+        fm.navigate(to: folder)
+        return true
+    }
+
     fileprivate func acceptDrop(_ info: NSDraggingInfo, folderAt index: Int?) -> Bool {
+        springFolder = nil
         let target = dropTarget(folderAt: index, info: info)
         DragDrop.log.notice("drop into \(target.dest, privacy: .public) op=\(target.operation.rawValue) items=\(DragDrop.paths(from: info).count)")
         return DragDrop.perform(info, into: target.dest, fm: fm)

@@ -273,6 +273,45 @@ final class FileOps {
 
     /// Every delete asks first (the items can still be restored from the
     /// Trash or with ⌘Z, but nothing disappears by accident).
+    /// Renames many items in one step (one Undo). Names are swapped
+    /// through temporary ones, so "a → b" and "b → a" in one go works.
+    func rename(_ changes: [BatchRename.Change]) {
+        guard !changes.isEmpty else { return }
+        run("Renaming", total: changes.count) { progress in
+            var done: [(String, String)] = []
+            var errors: [String] = []
+            var staged: [(temp: String, change: BatchRename.Change)] = []
+            for (i, c) in changes.enumerated() {
+                do {
+                    let temp = try renameItem(path: c.path, newName: ".ffrename-\(i)-\(UUID().uuidString.prefix(8))")
+                    staged.append((temp, c))
+                } catch { errors.append("\(c.old): \(error)") }
+            }
+            for (i, s) in staged.enumerated() {
+                progress(i)
+                do {
+                    done.append((s.change.path, try renameItem(path: s.temp, newName: s.change.new)))
+                } catch {
+                    errors.append("\(s.change.old): \(error)")
+                    _ = try? renameItem(path: s.temp, newName: s.change.old) // back to what it was
+                }
+            }
+            return Outcome(undo: done.isEmpty ? nil : ("Rename \(count(done.count))", .moved(done)),
+                           select: done.map { ($0.1 as NSString).lastPathComponent }, errors: errors, summary: "Renamed \(count(done.count))")
+        }
+    }
+
+    /// Undoes the last `steps` operations, one after another.
+    func undo(steps: Int) {
+        guard steps > 0, canUndo else { return }
+        undo()
+        guard steps > 1 else { return }
+        func wait() {
+            if busy { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: wait) } else { undo(steps: steps - 1) }
+        }
+        wait()
+    }
+
     func moveToTrash(_ paths: [String]) {
         guard let window = fm.window, !paths.isEmpty else { return }
         let alert = NSAlert()
@@ -438,7 +477,20 @@ final class FileOps {
             }
             switch last.op {
             case .moved(let pairs):
-                for (from, to) in pairs.reversed() { restore(to, to: from) }
+                // Renames within one folder can cross (a ↔ b): they go back
+                // through temporary names. Real moves go straight back.
+                var staged: [(temp: String, from: String)] = []
+                for (i, (from, to)) in pairs.enumerated().reversed() {
+                    if (from as NSString).deletingLastPathComponent == (to as NSString).deletingLastPathComponent, pairs.count > 1 {
+                        do { staged.append((try renameItem(path: to, newName: ".ffundo-\(i)-\(UUID().uuidString.prefix(8))"), from)) }
+                        catch { errors.append("\(error)") }
+                    } else {
+                        restore(to, to: from)
+                    }
+                }
+                for s in staged {
+                    do { _ = try renameItem(path: s.temp, newName: (s.from as NSString).lastPathComponent) } catch { errors.append("\(error)") }
+                }
             case .created(let paths):
                 // Like Finder: undoing a copy moves the copy to the Trash.
                 for p in paths {

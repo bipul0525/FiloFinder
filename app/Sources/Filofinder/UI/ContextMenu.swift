@@ -43,7 +43,9 @@ final class ContextMenuBuilder: NSObject {
         }
         menu.addItem(.separator())
 
-        add(menu, "Rename…", #selector(rename)).isEnabled = single
+        add(menu, single ? "Rename…" : "Rename \(paths.count) Items…", #selector(rename))
+        add(menu, "Smart Rename…", #selector(smartRename))
+        add(menu, "Get Info", #selector(getInfo))
         add(menu, "Duplicate", #selector(duplicate))
         add(menu, "Compress \(label)", #selector(compress))
         add(menu, "Quick Look \(label)", #selector(quickLook))
@@ -93,6 +95,13 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(tags)
         menu.addItem(.separator())
 
+        if paths.contains(where: TextReader.canRead) { add(menu, "Copy Text", #selector(copyText)) }
+        add(menu, "Share…", #selector(share))
+        // Files kept in iCloud Drive can be fetched, or their local copy let go.
+        if paths.contains(where: { $0.contains("/Library/Mobile Documents/") }) {
+            add(menu, "Download Now", #selector(cloudDownload))
+            add(menu, "Remove Download", #selector(cloudEvict))
+        }
         add(menu, "Show in Finder", #selector(showInFinder))
         if isFolder {
             add(menu, "Open in Terminal", #selector(openTerminal))
@@ -199,7 +208,7 @@ final class ContextMenuBuilder: NSObject {
     @objc private func putBack() { fm.ops.putBack(paths) }
     @objc private func emptyTrash() { fm.ops.emptyTrash() }
     @objc private func deleteNow() { fm.ops.deletePermanently(paths) }
-    @objc private func rename() { if let p = paths.first { fm.ops.rename(p) } }
+    @objc private func rename() { fm.renameItems(nil) }
     @objc private func duplicate() { fm.ops.duplicate(paths) }
     @objc private func quickLook() { fm.quickLook.toggle() }
     @objc private func copyAction() { fm.copyItems(nil) }
@@ -242,6 +251,22 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func openTerminal() {
         if let p = paths.first { Self.terminal(at: p) }
+    }
+
+    @objc private func smartRename() { fm.smartRename(nil) }
+    @objc private func getInfo() { InfoPanel.shared.show(paths, near: fm.window) }
+    @objc private func copyText() { fm.copyText(from: paths) }
+    @objc private func share() { fm.shareSelection(nil) }
+
+    @objc private func cloudDownload() {
+        for p in paths { try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: p)) }
+        UI.hud("Downloading from iCloud…", in: fm.window)
+    }
+
+    @objc private func cloudEvict() {
+        var failed = 0
+        for p in paths { do { try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: p)) } catch { failed += 1 } }
+        UI.hud(failed == 0 ? "The local copy was removed; the file stays in iCloud" : "\(failed) could not be removed (not uploaded yet?)", in: fm.window)
     }
 
     @objc private func uploadTo(_ sender: NSMenuItem) {

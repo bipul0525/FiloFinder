@@ -28,6 +28,7 @@ extension DebugTests {
         case "archive": after(1.0) { archive(fm) }
         case "cloud": after(1.0) { cloud(fm) }
         case "eject": after(1.5) { eject(fm) }
+        case "basics": after(1.0) { basics(fm) }
         case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
         default: break
@@ -304,7 +305,7 @@ extension DebugTests {
         func next() {
             guard let (label, action, condition) = rest.popFirst() else { done(); return }
             action()
-            wait(label, condition, then: next)
+            wait(label, seconds: 25, condition, then: next)
         }
         next()
     }
@@ -357,6 +358,100 @@ extension DebugTests {
                 return ours == theirs
             }),
             ("sizes: (back to sorting by name)", { fm.setSort(.name, descending: false) }, { names().first == "Documents" }),
+        ])
+    }
+
+    // MARK: basics (Get Info, renaming, text, workspaces)
+
+    /// Run in an empty scratch folder: the test makes its own files.
+    private static func basics(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let dir = fm.activeTab.path
+        guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("basics: needs an empty folder → WRONG"); exit(1) }
+        func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+        // A picture with a headline in it, and a PDF that carries a title.
+        let image = NSImage(size: NSSize(width: 900, height: 500), flipped: false) { rect in
+            NSColor.white.setFill(); rect.fill()
+            ("Quarterly Sales Report" as NSString).draw(at: NSPoint(x: 60, y: 300), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 56), .foregroundColor: NSColor.black])
+            ("prepared for the board, figures in thousands" as NSString).draw(at: NSPoint(x: 60, y: 220), withAttributes: [.font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.black])
+            return true
+        }
+        if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/IMG_0042.png"))
+        }
+        var box = CGRect(x: 0, y: 0, width: 400, height: 300)
+        if let ctx = CGContext(URL(fileURLWithPath: dir + "/document (3).pdf") as CFURL, mediaBox: &box, [kCGPDFContextTitle: "Budget Plan 2026"] as CFDictionary) {
+            ctx.beginPDFPage(nil); ctx.endPDFPage(); ctx.closePDF()
+        }
+        for n in ["x1.txt", "x2.txt", "x3.txt", "holiday notes.txt"] { fmgr.createFile(atPath: dir + "/" + n, contents: Data("hello".utf8)) }
+        try? fmgr.createDirectory(atPath: dir + "/Sub", withIntermediateDirectories: true)
+        // As a browser records where a download came from.
+        if let plist = try? PropertyListSerialization.data(fromPropertyList: ["https://files.example.com/x1.txt", "https://www.example.com/page"], format: .binary, options: 0) {
+            _ = plist.withUnsafeBytes { setxattr(dir + "/x1.txt", "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, plist.count, 0, 0) }
+        }
+        var text = ""
+        var plan: [BatchRename.Change] = []
+        var sheet: RenameSheet? { fm.renameSheet }
+        let before = fm.tabs.count
+        debugOnTimeout = { log("basics: files \(ls()) info \(InfoPanel.shared.shown) sheet \(sheet?.debugSummary ?? "-") plan \(plan.map { "\($0.old)→\($0.new) [\($0.reason)] \($0.problem ?? "")" }) text \(text.prefix(80)) tabs \(fm.tabs.map(\.path))") }
+        check("basics: names that say nothing are told from names that do",
+              ["IMG_0042", "Screenshot 2026-12-01 at 10.00.00", "document (3)", "DSC01234", "Untitled", "PXL_20260101_1234"].allSatisfy(SmartRename.isMeaningless)
+                && !["holiday notes", "Budget Plan 2026", "invoice-acme-march"].contains(where: SmartRename.isMeaningless))
+        check("basics: a rename plan flags names that are taken",
+              BatchRename.plan([dir + "/x1.txt"], rule: .replace(find: "x1", with: "x2"))[0].problem == "Something here already has this name"
+                && BatchRename.plan([dir + "/x1.txt", dir + "/x2.txt"], rule: .replace(find: "x", with: "y")).allSatisfy { $0.problem == nil }
+                && BatchRename.plan([dir + "/x1.txt", dir + "/x2.txt"], rule: .replace(find: "1", with: "2"))[0].problem != nil)
+        run([
+            ("basics: fresh listing", { fm.refresh(nil) }, { fm.activeTab.listing?.count() == 7 }),
+            ("basics: Get Info shows kind, size, place, dates and where a download came from", { InfoPanel.shared.show([dir + "/x1.txt"], near: fm.window) }, {
+                let rows = Dictionary(InfoPanel.shared.shown.map { ($0.0, $0.1) }, uniquingKeysWith: { a, _ in a })
+                return rows["Size"]?.hasPrefix("5 bytes") == true && rows["Where"] != nil && rows["Modified"] != nil && rows["Downloaded from"] == "files.example.com"
+                    && rows["Access"] == "You can read and write"
+            }),
+            ("basics: for several items it adds them up", { InfoPanel.shared.show([dir + "/x1.txt", dir + "/x2.txt", dir + "/Sub"], near: fm.window) },
+             { InfoPanel.shared.shown.first { $0.0 == "Kind" }?.1 == "1 folder, 2 files" }),
+            ("basics: renaming several shows every new name first", {
+                InfoPanel.shared.close()
+                fm.rename(["x1.txt", "x2.txt", "x3.txt"].map { dir + "/" + $0 }, smart: false)
+                sheet?.debugSet(mode: 3, "Trip", "1")
+            }, { sheet?.changes.map(\.new) == ["Trip 1.txt", "Trip 2.txt", "Trip 3.txt"] && sheet?.debugSummary == "3 will be renamed" && ls().contains("x1.txt") }),
+            ("basics: and then renames them", { sheet?.debugApply() }, { !fm.ops.busy && ls().filter { $0.hasPrefix("Trip") } == ["Trip 1.txt", "Trip 2.txt", "Trip 3.txt"] }),
+            ("basics: one Undo takes all of it back", { fm.ops.undo() }, { !fm.ops.busy && ls().filter { $0.hasPrefix("x") } == ["x1.txt", "x2.txt", "x3.txt"] }),
+            ("basics: names can be swapped in one go", {
+                fm.ops.rename([.init(path: dir + "/x1.txt", old: "x1.txt", new: "x2.txt"), .init(path: dir + "/x2.txt", old: "x2.txt", new: "x1.txt")])
+            }, { !fm.ops.busy && FileInfo.whereFroms(dir + "/x2.txt").count == 2 && FileInfo.whereFroms(dir + "/x1.txt").isEmpty }),
+            ("basics: Copy Text reads the words in a picture", { fm.copyText(from: [dir + "/IMG_0042.png"]) { text = $0 } },
+             { text.contains("Quarterly Sales Report") && NSPasteboard.general.string(forType: .string) == text }),
+            ("basics: Smart Rename suggests names from what is in the files, and says why", {
+                DispatchQueue.global().async {
+                    let p = SmartRename.plan([dir + "/IMG_0042.png", dir + "/document (3).pdf", dir + "/holiday notes.txt"])
+                    DispatchQueue.main.async { plan = p }
+                }
+            }, {
+                plan.count == 3 && plan[0].new == "Quarterly Sales Report.png" && plan[0].reason == "From the largest text in the picture"
+                    && plan[1].new == "Budget Plan 2026.pdf" && plan[1].reason == "From the PDF’s own title"
+                    && plan[2].new == "holiday notes.txt" && plan[2].reason == "Its name already says something" && plan.allSatisfy { $0.problem == nil }
+            }),
+            ("basics: the sheet applies only what it is sure of", {
+                fm.rename(["IMG_0042.png", "document (3).pdf", "holiday notes.txt"].map { dir + "/" + $0 }, smart: true)
+            }, { sheet?.debugSummary == "2 will be renamed" }),
+            ("basics: (applied)", { sheet?.debugApply() },
+             { !fm.ops.busy && ls().contains("Quarterly Sales Report.png") && ls().contains("Budget Plan 2026.pdf") && ls().contains("holiday notes.txt") }),
+            ("basics: Undo History can go back several steps at once", { fm.ops.undo(steps: 2) },
+             { !fm.ops.busy && ls().contains("IMG_0042.png") && FileInfo.whereFroms(dir + "/x1.txt").count == 2 }),
+            ("basics: holding a drag over a folder opens it", {
+                let panel = fm.debugPanel
+                _ = panel.springLoad(dir + "/Sub", now: 100)
+                if panel.springLoad(dir + "/Sub", now: 100.4) { log("basics: opened too early → WRONG") }
+                _ = panel.springLoad(dir + "/Sub", now: 101.1)
+            }, { fm.activeTab.path == dir + "/Sub" }),
+            ("basics: (a second tab)", { fm.newTab(nil); fm.navigate(to: dir) }, { fm.activeTab.path == dir && !fm.activeTab.loading }),
+            ("basics: a workspace remembers the tabs", { fm.saveWorkspace(named: "ff-test-workspace") }, { Workspaces.all.first { $0.name == "ff-test-workspace" }?.tabs.suffix(2) == [dir + "/Sub", dir] }),
+            ("basics: and brings them back", {
+                fm.closeOthers(than: fm.activeTab)
+                if let w = Workspaces.all.first(where: { $0.name == "ff-test-workspace" }) { fm.openWorkspace(w) }
+            }, { fm.tabs.filter { !$0.isPinned }.map(\.path).suffix(2) == [dir + "/Sub", dir] && fm.activeTab.path == dir && fm.tabs.count >= before }),
+            ("basics: (workspace removed)", { Workspaces.remove("ff-test-workspace") }, { !Workspaces.all.contains { $0.name == "ff-test-workspace" } }),
         ])
     }
 

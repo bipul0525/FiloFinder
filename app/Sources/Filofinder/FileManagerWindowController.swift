@@ -875,6 +875,140 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         ops.rename(paths[0])
     }
 
+    // MARK: Info, renaming, sharing, text
+
+    /// ⌘I: what there is to know about the selection (or the open folder).
+    @objc func getInfo(_ sender: Any?) {
+        let paths = selectedPaths()
+        InfoPanel.shared.show(paths.isEmpty && !activeTab.isVirtual ? [activeTab.path] : paths, near: window)
+    }
+
+    /// Rename several items by a rule (one item: the ordinary rename).
+    @objc func renameItems(_ sender: Any?) {
+        let paths = selectedPaths()
+        if paths.count == 1 { ops.rename(paths[0]); return }
+        guard paths.count > 1 else { NSSound.beep(); return }
+        rename(paths, smart: false)
+    }
+
+    func rename(_ paths: [String], smart: Bool) {
+        renameSheet = RenameSheet.show(paths, smart: smart, fm: self)
+    }
+
+    /// Names suggested from what is in the files.
+    @objc func smartRename(_ sender: Any?) {
+        let paths = selectedPaths()
+        guard !paths.isEmpty else { NSSound.beep(); return }
+        rename(paths, smart: true)
+    }
+
+    private(set) weak var renameSheet: RenameSheet?
+
+    /// The system's share menu (AirDrop, Mail, Messages…) for the selection.
+    @objc func shareSelection(_ sender: Any?) {
+        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
+        guard !urls.isEmpty, let view = window?.contentView else { NSSound.beep(); return }
+        let anchor = (sender as? NSView) ?? view
+        let rect = sender is NSView ? anchor.bounds : NSRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        NSSharingServicePicker(items: urls).show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
+    /// Copies the text found in the selected pictures and PDFs.
+    @objc func copyText(_ sender: Any?) { copyText(from: selectedPaths()) }
+
+    func copyText(from paths: [String], done: ((String) -> Void)? = nil) {
+        let readable = paths.filter(TextReader.canRead)
+        guard !readable.isEmpty else { UI.hud("Text can be copied from pictures and PDFs", in: window); return }
+        setActivity("Reading text…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let text = readable.map { TextReader.lines(in: $0).joined(separator: "\n") }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.setActivity(nil)
+                if text.isEmpty {
+                    UI.hud("No text was found", in: self.window)
+                } else {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    let lines = text.split(whereSeparator: \.isNewline).count
+                    UI.hud("Copied \(lines) \(lines == 1 ? "line" : "lines") of text", in: self.window)
+                }
+                done?(text)
+            }
+        }
+    }
+
+    /// ⌥⌘Z: what can be undone, newest first; choosing one undoes back to it.
+    @objc func showUndoHistory(_ sender: Any?) {
+        let menu = NSMenu()
+        let stack = ops.undoStack
+        if stack.isEmpty {
+            menu.addItem(withTitle: "Nothing to undo", action: nil, keyEquivalent: "")
+        } else {
+            menu.addItem(withTitle: "Undo back to…", action: nil, keyEquivalent: "").isEnabled = false
+            for (i, entry) in stack.reversed().enumerated() {
+                let item = menu.addItem(withTitle: entry.title, action: #selector(undoBack(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i + 1
+            }
+        }
+        guard let view = window?.contentView else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.midX - 80, y: view.bounds.maxY - 50), in: view)
+    }
+
+    @objc private func undoBack(_ sender: NSMenuItem) { ops.undo(steps: sender.tag) }
+
+    // MARK: Workspaces
+
+    /// The tabs open now, under a name.
+    func saveWorkspace(named name: String) {
+        let paths = tabs.filter { !$0.isVirtual }.map(\.path)
+        let active = tabs.filter { !$0.isVirtual }.firstIndex { $0 === leftTab } ?? 0
+        Workspaces.save(Workspace(name: name, tabs: paths, active: active, split: splitMode ? rightTab?.path : nil))
+    }
+
+    /// Replaces the open tabs (pinned ones stay) with a workspace's.
+    func openWorkspace(_ workspace: Workspace) {
+        let live = workspace.tabs.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !live.isEmpty else { UI.hud("The folders of “\(workspace.name)” are not there any more", in: window); return }
+        if splitMode { toggleSplit(nil) }
+        let pinned = tabs.filter(\.isPinned)
+        let fresh = live.map { Tab(path: $0) }
+        tabs = pinned + fresh
+        let wanted = workspace.tabs.indices.contains(workspace.active) ? workspace.tabs[workspace.active] : live[0]
+        switchTo(fresh.first { $0.path == wanted } ?? fresh[0])
+        UI.hud("Workspace “\(workspace.name)”", in: window)
+    }
+
+    @objc func saveWorkspaceAction(_ sender: Any?) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save these tabs as a workspace"
+        let field = NSTextField(string: (activeTab.path as NSString).lastPathComponent)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 22)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if response == .alertFirstButtonReturn, !name.isEmpty { self?.saveWorkspace(named: name) }
+        }
+    }
+
+    @objc func openWorkspaceAction(_ sender: NSMenuItem) {
+        if let w = Workspaces.all.first(where: { $0.name == sender.title }) { openWorkspace(w) }
+    }
+
+    @objc func removeWorkspaceAction(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String { Workspaces.remove(name) }
+    }
+
+    @objc func downloadedFromAction(_ sender: NSMenuItem) {
+        guard let host = sender.representedObject as? String else { return }
+        searchPanel.open(mode: .search, scope: .thisMac, text: "from:" + host, sort: .date)
+    }
+
     /// Paths currently cut (shown faded, like Windows Explorer).
     func isCut(_ path: String) -> Bool {
         ops.cutPaths.contains(path)
