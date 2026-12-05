@@ -32,6 +32,7 @@ final class DriveRegistry {
     private(set) var drives: [Drive] = []
     private(set) var connected: Set<String> = []
     private let file: URL
+    private var loadedFromDisk = false
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -39,8 +40,12 @@ final class DriveRegistry {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Filofinder")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         file = dir.appendingPathComponent("drives.json")
-        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([Drive].self, from: data) { drives = saved }
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([Drive].self, from: data) {
+            drives = saved
+            loadedFromDisk = true
+        }
         refresh()
+        loadedFromDisk = true
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
@@ -63,28 +68,34 @@ final class DriveRegistry {
                                       .volumeIsInternalKey, .volumeURLForRemountingKey]
         var now = Set<String>()
         var updated = drives
+        let stamp = Date()
+        // A drive that has just gone was last seen now, not at the last look.
+        for i in updated.indices where connected.contains(updated[i].id) { updated[i].lastSeen = stamp }
         for url in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
             guard let v = try? url.resourceValues(forKeys: Set(keys)) else { continue }
             let isLocal = v.volumeIsLocal ?? true
             // Network shares have no UUID: the address they were mounted from identifies them.
-            guard let id = v.volumeUUIDString ?? v.volumeURLForRemounting.map({ "net:" + $0.absoluteString }) else { continue }
+            let id = v.volumeUUIDString ?? v.volumeURLForRemounting.map { "net:" + $0.absoluteString } ?? "path:" + url.path
             let kind: Drive.Kind = url.path == "/" ? .startup : !isLocal ? .network : (v.volumeIsInternal ?? false) ? .internalDisk : .external
             let available = v.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil } ?? Int64(v.volumeAvailableCapacity ?? 0)
-            let seen = Drive(id: id, name: v.volumeLocalizedName ?? url.lastPathComponent, root: url.path, lastSeen: Date(),
+            let seen = Drive(id: id, name: v.volumeLocalizedName ?? url.lastPathComponent, root: url.path, lastSeen: stamp,
                              capacity: Int64(v.volumeTotalCapacity ?? 0), available: available, kind: kind,
                              indexed: updated.first { $0.id == id }?.indexed ?? (kind == .startup))
             now.insert(id)
             if let i = updated.firstIndex(where: { $0.id == id }) { updated[i] = seen } else { updated.append(seen) }
         }
-        // Whole seconds only, so a refresh with nothing new changes nothing.
-        let same = now == connected && zip(updated, drives).allSatisfy { a, b in
+        // Drives that are neither connected nor in the index are not worth remembering.
+        updated.removeAll { !now.contains($0.id) && !$0.indexed }
+        let same = now == connected && updated.count == drives.count && zip(updated, drives).allSatisfy { a, b in
             var a = a
             a.lastSeen = b.lastSeen
             return a == b
-        } && updated.count == drives.count
+        }
+        // "Last seen" on disk only needs to be right to the day while a drive stays plugged in.
+        let stale = zip(updated, drives).contains { $0.lastSeen.timeIntervalSince($1.lastSeen) > 86_400 }
         drives = updated
         connected = now
-        save()
+        if !same || stale || !loadedFromDisk { save() }
         if !same { NotificationCenter.default.post(name: Self.changed, object: nil) }
     }
 
@@ -102,6 +113,16 @@ final class DriveRegistry {
         save()
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
+
+    /// Connected drives were last seen now (app quit).
+    func stampAndSave() {
+        let now = Date()
+        for i in drives.indices where connected.contains(drives[i].id) { drives[i].lastSeen = now }
+        save()
+    }
+
+    /// Indexed drives that are not plugged in.
+    var remembered: [Drive] { drives.filter { $0.indexed && !connected.contains($0.id) && $0.kind != .startup } }
 
     private func save() {
         if let data = try? JSONEncoder().encode(drives) { try? data.write(to: file, options: .atomic) }

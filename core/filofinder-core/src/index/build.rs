@@ -371,10 +371,17 @@ fn scan(opts: &BuildOptions, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync
 pub fn build_volume(opts: &BuildOptions, out: &Path, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> io::Result<BuildStats> {
     use std::os::unix::fs::MetadataExt;
     let started = Instant::now();
-    let root_inode = std::fs::metadata(&opts.root)?.ino();
+    let root_meta = std::fs::metadata(&opts.root)?;
+    let root_inode = root_meta.ino();
     let (mut blocks, seen, unreadable) = scan(opts, cancel, progress);
     if cancel.load(Ordering::Relaxed) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "indexing was cancelled"));
+    }
+    // A drive pulled out during the walk leaves a half-seen tree: never
+    // let that replace a good index.
+    match std::fs::metadata(&opts.root) {
+        Ok(m) if m.dev() == root_meta.dev() && m.ino() == root_inode => {}
+        _ => return Err(io::Error::new(io::ErrorKind::NotConnected, "the drive went away while it was being indexed")),
     }
     let mut sizes = Sizes { entries: seen as usize, ..Default::default() };
     for block in blocks.blocks() {

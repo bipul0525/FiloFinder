@@ -19,6 +19,7 @@ extension DebugTests {
         case "index": after(1.0) { index(fm) }
         case "indexboot": after(1.0) { indexBoot(fm) }
         case "search": after(1.0) { searchTest(fm) }
+        case "drives": after(1.5) { drives(fm) }
         default: break
         }
     }
@@ -293,6 +294,74 @@ extension DebugTests {
             wait(label, condition, then: next)
         }
         next()
+    }
+
+    // MARK: drives
+
+    /// A disk image stands in for an external drive. Run with
+    /// FILOFINDER_TEST_DMG=<image, attached, volume "FiloTestDrive" holding
+    /// Holiday/beach-photo.jpg and budget.xlsx>, FILOFINDER_INDEX_ROOT and
+    /// FILOFINDER_INDEX_DIR as for the search test.
+    private static func drives(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        var service: IndexService { IndexService.shared }
+        let registry = DriveRegistry.shared
+        guard let image = ProcessInfo.processInfo.environment["FILOFINDER_TEST_DMG"], service.boot.root != "/" else {
+            log("drives: set FILOFINDER_TEST_DMG and FILOFINDER_INDEX_ROOT → WRONG"); exit(1)
+        }
+        let mount = "/Volumes/FiloTestDrive"
+        guard let drive = registry.drives.first(where: { $0.root == mount }) else { log("drives: the test image is not attached → WRONG"); exit(1) }
+        let id = drive.id
+        let panel = fm.searchPanel
+        func hdiutil(_ args: [String]) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        }
+        func rows(_ text: String) -> [SearchRow] {
+            service.store.search(query: SearchQuery(text: text, foldersOnly: false, filesOnly: false, classes: [], exts: [], minSize: 0,
+                                                    maxSize: 0, after: 0, before: 0, under: "", volumes: [id], skipBuried: false, sort: nil,
+                                                    limit: 50, boost: [], home: "", now: 0)).rows
+        }
+        func indexed() -> Bool { service.store.volumes().contains { $0.id == id } }
+        var builds = 0
+        check("drives: an external drive is seen, and not searched until asked", registry.isConnected(id) && drive.kind != .startup && !indexed(),
+              "\(drive)")
+        run([
+            ("drives: Include in Search reads the drive", { service.setIndexed(id, true) }, { service.states[id] == .ready && indexed() }),
+            ("drives: its files are found, with where they are", { builds = IndexService.debugBuildCount },
+             { rows("beach-photo").first.map { $0.online && $0.parent == mount + "/Holiday" } == true }),
+            ("drives: a file added to the drive is found within moments",
+             { fmgr.createFile(atPath: mount + "/added-later.txt", contents: Data("x".utf8)) }, { rows("added-later").count == 1 }),
+            ("drives: unplugged, its files are still found, marked not connected", { hdiutil(["detach", mount, "-force"]) },
+             { !registry.isConnected(id) && rows("beach-photo").first?.online == false && rows("added-later").count == 1 }),
+            ("drives: the sidebar still lists it", {}, { fm.debugTreeRows().contains("drive:" + id) }),
+            ("drives: searching just that drive works while it is away", { fm.showSearch(drive: id); panel.setText("budget") },
+             { panel.debugRows.map(\.name) == ["budget.xlsx"] }),
+            ("drives: opening such a file asks for the drive instead", { panel.openSelected() }, { !panel.isHidden }),
+            ("drives: (quit; the drive is used elsewhere)", { panel.close(); service.shutdown(); hdiutil(["attach", image, "-nobrowse", "-mountpoint", mount + "-away"]) },
+             { fmgr.fileExists(atPath: mount + "-away/budget.xlsx") }),
+            ("drives: (changed while away, unplugged again)", {
+                fmgr.createFile(atPath: mount + "-away/from-another-mac.txt", contents: Data("y".utf8))
+                try? fmgr.removeItem(atPath: mount + "-away/budget.xlsx")
+                after(1.5) { hdiutil(["detach", mount + "-away", "-force"]) }
+            }, { !fmgr.fileExists(atPath: mount + "-away/from-another-mac.txt") }),
+            ("drives: after a restart the remembered drive is searchable, still not connected", { IndexService.relaunchForTests() },
+             { rows("beach-photo").first?.online == false && rows("budget").count == 1 }),
+            ("drives: plugged in again, it is marked connected", { hdiutil(["attach", image]) },
+             { registry.isConnected(id) && service.states[id] == .ready && rows("beach-photo").first?.online == true }),
+            ("drives: what changed while it was away is caught up, without reading the whole drive again", {},
+             { rows("from-another-mac").count == 1 && rows("budget").isEmpty && IndexService.debugBuildCount == builds }),
+            ("drives: the sidebar lists it as a normal drive again", {}, { !fm.debugTreeRows().contains("drive:" + id) && fm.debugTreeRows().contains(mount) }),
+            ("drives: taking it out of search deletes its index", { service.setIndexed(id, false) }, { !indexed() && rows("beach-photo").isEmpty }),
+            ("drives: (included again, then unplugged)", { service.setIndexed(id, true) }, { service.states[id] == .ready }),
+            ("drives: (unplugged)", { hdiutil(["detach", mount, "-force"]) }, { !registry.isConnected(id) && rows("beach-photo").first?.online == false }),
+            ("drives: Forget This Drive removes it everywhere", { service.forgetDrive(id) },
+             { !indexed() && registry.drive(id) == nil && !fm.debugTreeRows().contains(id) }),
+        ])
     }
 
     /// Run with FILOFINDER_INDEX_ROOT=<search scratch tree> and FILOFINDER_INDEX_DIR=<empty folder>.

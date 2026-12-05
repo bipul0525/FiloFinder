@@ -32,7 +32,15 @@ impl Store {
     }
 
     pub fn file_for(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.ffidx"))
+        // A UUID is used as it is. Other ids (a network share's address)
+        // have characters a file name cannot: those become "_", and a
+        // hash of the whole id keeps two such names apart.
+        if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') && !id.starts_with('.') {
+            return self.dir.join(format!("{id}.ffidx"));
+        }
+        let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(60).collect();
+        let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+        self.dir.join(format!("{safe}-{hash:016x}.ffidx"))
     }
 
     /// Opens (or reopens) the index file of a volume.

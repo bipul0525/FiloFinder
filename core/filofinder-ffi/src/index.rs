@@ -156,7 +156,8 @@ pub trait IndexProgress: Send + Sync {
 pub struct IndexStore {
     inner: RwLock<ix::Store>,
     configs: Mutex<HashMap<String, IndexVolumeConfig>>,
-    cancel: AtomicBool,
+    /// One flag per volume being walked.
+    cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 fn uuid_bytes(s: &str) -> [u8; 16] {
@@ -194,7 +195,7 @@ impl IndexStore {
     /// `dir` is where the index files live.
     #[uniffi::constructor]
     pub fn new(dir: String) -> Arc<Self> {
-        Arc::new(IndexStore { inner: RwLock::new(ix::Store::new(dir.into())), configs: Mutex::new(HashMap::new()), cancel: AtomicBool::new(false) })
+        Arc::new(IndexStore { inner: RwLock::new(ix::Store::new(dir.into())), configs: Mutex::new(HashMap::new()), cancels: Mutex::new(HashMap::new()) })
     }
 
     /// Opens a volume's saved index. Returns false if there is none (or it
@@ -218,7 +219,8 @@ impl IndexStore {
     /// Blocking and slow: call it on a background thread.
     pub fn build(&self, config: IndexVolumeConfig, event_id: u64, fs_uuid: String, progress: Box<dyn IndexProgress>) -> Result<IndexBuildStats, FfiError> {
         self.remember(&config);
-        self.cancel.store(false, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancels.lock().unwrap().insert(config.id.clone(), cancel.clone());
         let file = self.read().file_for(&config.id);
         let opts = ix::BuildOptions {
             root: config.root.clone(),
@@ -227,7 +229,9 @@ impl IndexStore {
             event_id,
             fs_uuid: uuid_bytes(&fs_uuid),
         };
-        let stats = ix::build_volume(&opts, &file, &self.cancel, &|n| progress.indexed(n)).map_err(|e| FfiError::Io { message: e.to_string() })?;
+        let result = ix::build_volume(&opts, &file, &cancel, &|n| progress.indexed(n));
+        self.cancels.lock().unwrap().remove(&config.id);
+        let stats = result.map_err(|e| FfiError::Io { message: e.to_string() })?;
         let mut store = self.write();
         let vol = store.attach(&config.id).map_err(|e| FfiError::Io { message: e.to_string() })?;
         vol.online = true;
@@ -235,9 +239,11 @@ impl IndexStore {
         Ok(IndexBuildStats { entries: stats.entries, folders: stats.dirs, unreadable: stats.unreadable, millis: stats.millis, file_bytes: stats.file_bytes })
     }
 
-    /// Stops a `build` that is under way.
-    pub fn cancel_builds(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+    /// Stops the `build` of a volume, if one is under way.
+    pub fn cancel_build(&self, id: String) {
+        if let Some(flag) = self.cancels.lock().unwrap().get(&id) {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Folders the system reported as changed: list them again and record
@@ -247,6 +253,11 @@ impl IndexStore {
         let Some(config) = self.configs.lock().unwrap().get(&id).cloned() else { return 0 };
         let mut store = self.write();
         let Some(vol) = store.volume_mut(&id) else { return 0 };
+        // An unplugged drive has no folders to list: what the index holds
+        // is what is remembered about it, and it must stay.
+        if !vol.online || std::fs::metadata(vol.root()).is_err() {
+            return 0;
+        }
         let ctx = ScanCtx::new(vol.root(), config.exclude, &config.also_devices_of);
         let mut changes = 0;
         for (i, path) in paths.iter().enumerate() {

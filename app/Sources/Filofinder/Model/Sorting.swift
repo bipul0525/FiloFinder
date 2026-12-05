@@ -1,6 +1,6 @@
 import Foundation
 
-extension SortField: @retroactive CaseIterable {
+extension SortField: CaseIterable {
     public static var allCases: [SortField] { [.name, .kind, .size, .modified, .added, .created] }
 
     /// Stable key used in table columns, menus and saved settings.

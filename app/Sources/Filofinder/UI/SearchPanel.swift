@@ -74,6 +74,9 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         build()
         observers.append(NotificationCenter.default.addObserver(forName: IndexService.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self, !self.isHidden else { return }
+            // A drive came, went, or joined the index: the scope menu names them.
+            let drives = IndexService.shared.otherVolumes().map { "\($0.id)\($0.online)" }.joined()
+            if drives != self.scopeSignature { self.rebuildScopes() }
             self.search()
         })
         observers.append(NotificationCenter.default.addObserver(forName: Icons.loaded, object: nil, queue: .main) { [weak self] note in
@@ -218,7 +221,8 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         rebuildScopes()
         isHidden = false
         window?.makeFirstResponder(field)
-        IndexService.shared.ensureBootIndex()
+        // Searching one other drive does not need the Mac's own index.
+        if otherDriveScope == nil { IndexService.shared.ensureBootIndex() }
         search()
     }
 
@@ -231,11 +235,20 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         window?.makeFirstResponder(fm.focusTarget)
     }
 
+    private var scopeSignature = ""
+
     private func rebuildScopes() {
+        scopeSignature = IndexService.shared.otherVolumes().map { "\($0.id)\($0.online)" }.joined()
+        // A drive that was forgotten cannot stay the scope.
+        if case .volume(let id) = scope, id != IndexService.shared.boot.id, DriveRegistry.shared.drive(id)?.indexed != true { scope = .everywhere }
         scopeButton.removeAllItems()
         var items: [(String, Scope)] = [("Everywhere", .everywhere), ("This Mac", .thisMac)]
         for drive in IndexService.shared.otherVolumes() {
             items.append((drive.name + (drive.online ? "" : " (not connected)"), .volume(drive.id)))
+        }
+        // A drive whose first walk is still under way.
+        if let id = otherDriveScope, !items.contains(where: { $0.1 == .volume(id) }) {
+            items.append((IndexService.shared.volumeName(id), .volume(id)))
         }
         if !folderAtOpen.isEmpty { items.append(("In “\((folderAtOpen as NSString).lastPathComponent)”", .folder(folderAtOpen))) }
         for (title, scope) in items {
@@ -244,9 +257,24 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             scopeButton.menu?.addItem(item)
             if scope == self.scope { scopeButton.select(item) }
         }
+        // Drives that are plugged in but not searched yet.
+        let registry = DriveRegistry.shared
+        let addable = registry.drives.filter { registry.isConnected($0.id) && $0.kind != .startup && !$0.indexed }
+        if !addable.isEmpty { scopeButton.menu?.addItem(.separator()) }
+        for drive in addable {
+            let item = NSMenuItem(title: "Include “\(drive.name)” in Search", action: nil, keyEquivalent: "")
+            item.representedObject = drive.id
+            scopeButton.menu?.addItem(item)
+        }
     }
 
     @objc private func scopeChosen() {
+        if let id = scopeButton.selectedItem?.representedObject as? String {
+            // "Include … in Search": start indexing the drive; the scope stays as it was.
+            IndexService.shared.setIndexed(id, true)
+            rebuildScopes()
+            return
+        }
         if let s = scopeButton.selectedItem?.representedObject as? Scope { scope = s }
         search()
     }
@@ -264,11 +292,24 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         search()
     }
 
+    /// The drive being searched, when the scope is one drive other than the Mac's.
+    private var otherDriveScope: String? {
+        if case .volume(let id) = scope, id != IndexService.shared.boot.id { return id }
+        return nil
+    }
+
     private func search() {
         generation += 1
         let gen = generation
         let service = IndexService.shared
-        switch service.bootState {
+        if let id = otherDriveScope {
+            // First walk of a drive: nothing to search yet.
+            if case .building(let items) = service.states[id], !service.store.volumes().contains(where: { $0.id == id }) {
+                show(.reading(service.volumeName(id), items))
+                return
+            }
+        } else {
+            switch service.bootState {
         case .needsAccess:
             show(.needsAccess)
             return
@@ -282,6 +323,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             }
             return
         default: break
+            }
         }
         let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard !typed.isEmpty else {
@@ -591,7 +633,10 @@ final class SearchCell: NSTableCellView {
             badge.image = row.dataless ? NSImage(systemSymbolName: "icloud", accessibilityDescription: "Only in the cloud") : nil
             badge.toolTip = row.dataless ? "Only in the cloud: downloads when opened" : nil
         } else {
-            place.stringValue = "\(service.volumeName(row.volumeId)) · not connected · \(service.lastSeenText(row.volumeId)) · \(Self.tidy(row.parent))"
+            // "Backup SSD › Photos/Goa trip · last seen 3 days ago"
+            let root = DriveRegistry.shared.drive(row.volumeId)?.root ?? ""
+            let inside = !root.isEmpty && row.parent.hasPrefix(root) ? String(row.parent.dropFirst(root.count).drop { $0 == "/" }) : row.parent
+            place.stringValue = service.volumeName(row.volumeId) + (inside.isEmpty ? "" : " › " + inside) + " · " + service.lastSeenText(row.volumeId)
             badge.image = NSImage(systemSymbolName: "externaldrive.badge.xmark", accessibilityDescription: "Not connected")
             badge.toolTip = "On a drive that is not connected"
         }
@@ -643,6 +688,8 @@ final class SearchMessage: NSView {
     enum State {
         case note(String, String?)
         case building(UInt64)
+        /// A drive is being read for the first time: its name, items so far.
+        case reading(String, UInt64)
         case needsAccess
     }
 
@@ -701,6 +748,10 @@ final class SearchMessage: NSView {
             spinner.startAnimation(nil)
             title.stringValue = items == 0 ? "Getting this Mac ready to search…" : "Getting this Mac ready to search… \(items.formatted()) items"
             body.stringValue = "This happens once and takes under a minute. After that, searches are instant."
+        case .reading(let name, let items):
+            spinner.startAnimation(nil)
+            title.stringValue = items == 0 ? "Reading “\(name)”…" : "Reading “\(name)”… \(items.formatted()) items"
+            body.stringValue = "Its files stay searchable after you unplug it."
         case .needsAccess:
             icon.isHidden = false
             icon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)

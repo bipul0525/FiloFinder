@@ -1030,6 +1030,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.path))
     }
 
+    /// Search one drive (also one that is not connected: its index is kept).
+    func showSearch(drive id: String) { searchPanel.open(mode: .search, scope: .volume(id)) }
+
     /// A saved search from the sidebar.
     func showSmartFolder(_ smart: SmartFolder) {
         searchPanel.open(mode: .search, scope: .thisMac, text: smart.query.text, sort: smart.query.sort)

@@ -13,7 +13,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         /// A background listing of this folder's subfolders is under way.
         var loading = false
         /// Not a folder on disk: a tag's results or a saved search.
-        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") }
+        var isVirtual: Bool { path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") }
+        /// The drive this row stands for (Locations), if any.
+        var driveID: String?
         /// First few images inside (folder previews); nil until looked up.
         var previews: [String]?
         init(path: String, name: String, symbol: String = "folder", isGroup: Bool = false, children: [Node]? = nil) {
@@ -86,9 +88,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         updatePreviewButtons()
         buildGroups()
-        let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(self, selector: #selector(volumesChanged), name: NSWorkspace.didMountNotification, object: nil)
-        ws.addObserver(self, selector: #selector(volumesChanged), name: NSWorkspace.didUnmountNotification, object: nil)
+        // Drives coming and going, and drives added to or taken out of the index.
+        NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: DriveRegistry.changed, object: nil)
+        outline.menuProvider = { [weak self] row in self?.menu(forRow: row) }
     }
 
     @available(*, unavailable)
@@ -106,11 +108,19 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         favorites.insert(Node(path: "/Applications", name: "Applications", symbol: "square.grid.3x3"), at: 1)
 
         var locations = [Node(path: "/", name: volumeName("/"), symbol: "internaldrive")]
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsRemovableKey, .volumeIsLocalKey]
-        for url in fmgr.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] where url.path != "/" {
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            let symbol = values?.volumeIsLocal == false ? "network" : values?.volumeIsRemovable == true ? "externaldrive" : "internaldrive"
-            locations.append(Node(path: url.path, name: values?.volumeLocalizedName ?? url.lastPathComponent, symbol: symbol))
+        let registry = DriveRegistry.shared
+        for drive in registry.drives where registry.isConnected(drive.id) && drive.kind != .startup {
+            let symbol = drive.kind == .network ? "network" : drive.kind == .external ? "externaldrive" : "internaldrive"
+            let node = Node(path: drive.root, name: drive.name, symbol: symbol)
+            node.driveID = drive.id
+            locations.append(node)
+        }
+        // Drives in the search index that are not plugged in: still listed,
+        // so what is on them can be looked up.
+        for drive in registry.remembered {
+            let node = Node(path: "drive:" + drive.id, name: drive.name, symbol: "externaldrive.badge.xmark", children: [])
+            node.driveID = drive.id
+            locations.append(node)
         }
         let trash = (Tab.home as NSString).appendingPathComponent(".Trash")
         locations.append(Node(path: trash, name: "Trash", symbol: "trash", children: []))
@@ -130,6 +140,47 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     @objc private func volumesChanged() {
         buildGroups()
         update()
+    }
+
+    // MARK: Drive menu
+
+    /// Right-click on a drive: whether search covers it; forget it when it is gone.
+    func menu(forRow row: Int) -> NSMenu? {
+        guard let node = outline.item(atRow: row) as? Node, let id = node.driveID else { return nil }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            return item
+        }
+        if node.path.hasPrefix("drive:") {
+            _ = add("Search “\(node.name)”", #selector(searchDrive(_:)))
+            menu.addItem(.separator())
+            _ = add("Forget This Drive", #selector(forgetDrive(_:)))
+        } else {
+            _ = add("Search “\(node.name)”", #selector(searchDrive(_:)))
+            let include = add("Include in Search", #selector(toggleIndexed(_:)))
+            include.state = IndexService.shared.isIndexed(id) ? .on : .off
+        }
+        return menu
+    }
+
+    @objc private func searchDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        // Searching a drive is how it gets into the index.
+        if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
+        fm.showSearch(drive: id)
+    }
+
+    @objc private func toggleIndexed(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        IndexService.shared.setIndexed(id, !IndexService.shared.isIndexed(id))
+    }
+
+    @objc private func forgetDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        IndexService.shared.forgetDrive(id)
     }
 
     @objc private func refreshTree() {
@@ -504,7 +555,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             cell.imageView?.contentTintColor = nil
         }
         cell.canAddFolder = !node.isVirtual
-        cell.toolTip = node.path
+        let offline = node.path.hasPrefix("drive:")
+        cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : node.path
+        cell.alphaValue = offline ? 0.55 : 1
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
         let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
         cell.setPreviews(previewable ? (node.previews ?? []) : [], size: previewSize)
@@ -564,6 +617,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
+        if node.path.hasPrefix("drive:") {
+            // A drive that is not plugged in: search what is remembered of it.
+            if let id = node.driveID { fm.showSearch(drive: id) }
+            update()
+            return
+        }
         if node.path.hasPrefix("smart:") {
             // A saved search opens the search panel; the highlight goes
             // back to the folder that is actually open.
@@ -579,7 +638,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 /// folder", including right after a folder was clicked here.
 final class TreeOutlineView: NSOutlineView {
     var onSelectAll: () -> Void = {}
+    /// The context menu for a row, if it has one.
+    var menuProvider: (Int) -> NSMenu? = { _ in nil }
     override func selectAll(_ sender: Any?) { onSelectAll() }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        return row >= 0 ? menuProvider(row) : nil
+    }
 }
 
 /// Tree row: icon, name, folder-preview thumbnails and captools' hover-only
