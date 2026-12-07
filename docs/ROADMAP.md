@@ -69,6 +69,10 @@ the app. What is in it:
 | Free up space | Archive to a drive with a catalog and Bring Back; Clean Up; Duplicates with Share Storage |
 | Cloud | S3-compatible services and WebDAV, several accounts, keys in the Keychain |
 | Everyday | Get Info, batch rename, Smart Rename, Copy Text, Compress, Share, date columns, per-folder sort, Undo History, workspaces, spring-loaded folders |
+| Storage, more | Three groups (your files, apps and their data, macOS) with each part explained; which folders grew since last week |
+| Free up space, more | An overview with one total, split by what clearing costs; apps not opened for six months; iPhone and iPad backups |
+| Inspector | Action tiles and fact tiles in the preview pane; checksum; app version; lines and words; picture copies without the place taken |
+| Yours | A picture of your own behind the files (blur, strength, behind the folder tree too); Settings window; FiloFinder's mark on tabs |
 | Updates | Told, shown what changed, installed on agreement |
 
 ## Next

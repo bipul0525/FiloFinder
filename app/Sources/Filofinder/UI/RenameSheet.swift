@@ -17,6 +17,8 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     private let apply = NSButton(title: "Rename", target: nil, action: nil)
     private(set) var changes: [BatchRename.Change] = []
     private let smart: Bool
+    /// Suggestions the user unticked: left as they are.
+    private var skipped = Set<String>()
     private static var open: RenameSheet?
 
     /// `smart`: suggestions worked out from what is in the files.
@@ -46,23 +48,54 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         }
         let rule = UI.hstack([mode, firstLabel, first, secondLabel, second], spacing: 8)
         rule.isHidden = smart
-        let title = UI.label(smart ? "Names suggested from what is in each file" : "Rename \(paths.count) items", size: 13, weight: .semibold, color: .labelColor)
+        let heading = UI.label(smart ? "Smart Rename" : "Rename \(paths.count) items", size: smart ? 15 : 13, weight: .semibold, color: .labelColor)
+        let about = UI.label("Names worked out from what is in each file. Untick any you would rather keep as it is.", size: 12, color: .secondaryLabelColor)
+        let title = NSStackView(views: smart ? [heading, about] : [heading])
+        title.orientation = .vertical
+        title.alignment = .leading
+        title.spacing = 3
 
-        for (id, name, width) in [("old", "Now", 230.0), ("new", "Becomes", 230.0), ("why", "", 130.0)] {
-            let c = NSTableColumn(identifier: .init(id))
-            c.title = name
-            c.width = width
+        if smart {
+            // One row per file: the new name, with the old one and the reason under it.
+            let c = NSTableColumn(identifier: .init("row"))
+            c.resizingMask = .autoresizingMask
             table.addTableColumn(c)
+            table.headerView = nil
+            table.rowHeight = 48
+            table.intercellSpacing = NSSize(width: 0, height: 0)
+            table.selectionHighlightStyle = .none
+            table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+            table.backgroundColor = .clear
+            table.style = .plain
+        } else {
+            for (id, name, width) in [("old", "Now", 230.0), ("new", "Becomes", 230.0), ("why", "", 130.0)] {
+                let c = NSTableColumn(identifier: .init(id))
+                c.title = name
+                c.width = width
+                table.addTableColumn(c)
+            }
+            table.rowHeight = 22
+            table.usesAlternatingRowBackgroundColors = true
         }
         table.dataSource = self
         table.delegate = self
-        table.rowHeight = 22
-        table.usesAlternatingRowBackgroundColors = true
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        if smart {
+            scroll.borderType = .noBorder
+            scroll.drawsBackground = false
+            let box = RenameListBox()
+            scroll.wantsLayer = true
+            scroll.layer?.cornerRadius = 9
+            scroll.layer?.masksToBounds = true
+            box.frame = scroll.bounds
+            box.autoresizingMask = [.width, .height]
+            scroll.addSubview(box, positioned: .below, relativeTo: nil)
+        } else {
+            scroll.borderType = .bezelBorder
+        }
 
         apply.keyEquivalent = "\r"
         apply.target = self
@@ -76,8 +109,8 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         let stack = NSStackView(views: [title, rule, scroll, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 14, right: 16)
+        stack.spacing = smart ? 12 : 10
+        stack.edgeInsets = NSEdgeInsets(top: smart ? 18 : 16, left: 16, bottom: 14, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
         content.addSubview(stack)
@@ -132,15 +165,29 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     private func show(_ plan: [BatchRename.Change]) {
         changes = plan
         table.reloadData()
-        let ready = plan.filter { $0.problem == nil && $0.new != $0.old }.count
-        let blocked = plan.filter { $0.problem != nil }.count
-        summary.stringValue = ready == 0 ? (smart ? "Nothing to rename: no suggestions the rules are sure of" : "Nothing changes yet")
-            : "\(ready) will be renamed" + (blocked > 0 ? " · \(blocked) skipped" : "")
-        apply.isEnabled = ready > 0
+        updateSummary()
+    }
+
+    private var ready: [BatchRename.Change] { changes.filter { $0.problem == nil && $0.new != $0.old && !skipped.contains($0.path) } }
+
+    private func updateSummary() {
+        let count = ready.count
+        let offered = changes.filter { $0.problem == nil && $0.new != $0.old }.count
+        let blocked = changes.filter { $0.problem != nil }.count
+        if smart {
+            let kept = changes.count - count
+            summary.stringValue = offered == 0 ? "Nothing to rename: nothing in these files suggests a better name"
+                : count == 0 ? "Nothing ticked"
+                : "\(count) of \(changes.count) will be renamed" + (kept > 0 ? " · \(kept) kept as \(kept == 1 ? "it is" : "they are")" : "")
+            apply.title = count > 1 ? "Rename \(count)" : "Rename"
+        } else {
+            summary.stringValue = count == 0 ? "Nothing changes yet" : "\(count) will be renamed" + (blocked > 0 ? " · \(blocked) skipped" : "")
+        }
+        apply.isEnabled = count > 0
     }
 
     @objc private func applyClicked() {
-        let ready = changes.filter { $0.problem == nil && $0.new != $0.old }
+        let ready = self.ready
         fm.window?.endSheet(panel)
         fm.ops.rename(ready)
     }
@@ -152,6 +199,13 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let c = changes[row]
         let id = tableColumn?.identifier.rawValue ?? ""
+        if smart {
+            return RenameSuggestionCell(c, ticked: !skipped.contains(c.path), last: row == changes.count - 1) { [weak self] on in
+                guard let self else { return }
+                if on { self.skipped.remove(c.path) } else { self.skipped.insert(c.path) }
+                self.updateSummary()
+            }
+        }
         let unchanged = c.new == c.old
         let text = id == "old" ? c.old : id == "new" ? (unchanged ? "—" : c.new) : (c.problem ?? c.reason)
         let color: NSColor = id == "why" ? (c.problem != nil ? .systemOrange : .secondaryLabelColor) : unchanged && id == "new" ? .tertiaryLabelColor : .labelColor
@@ -175,7 +229,99 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         changed()
     }
     var debugSummary: String { summary.stringValue }
+    var debugPanel: NSPanel { panel }
+    func debugSkip(_ name: String) {
+        if let c = changes.first(where: { $0.old == name }) { skipped.insert(c.path); table.reloadData(); updateSummary() }
+    }
     func debugApply() { applyClicked() }
     func debugCancel() { cancelClicked() }
     #endif
+}
+
+/// The quiet box the suggestions sit in.
+private final class RenameListBox: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.04).cgColor }
+    override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// One file in Smart Rename: its icon, the name it would get, and under it the name it has now
+/// and where the new one came from. A file nothing was found for says why, dimmed.
+private final class RenameSuggestionCell: NSTableCellView {
+    private let onToggle: (Bool) -> Void
+    private let check = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let labels: [NSView]
+
+    init(_ c: BatchRename.Change, ticked: Bool, last: Bool, onToggle: @escaping (Bool) -> Void) {
+        self.onToggle = onToggle
+        let offered = c.problem == nil && c.new != c.old
+        let icon = NSImageView(image: NSWorkspace.shared.icon(forFile: c.path))
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let top = UI.label(offered ? c.new : c.old, size: 13, weight: offered ? .medium : .regular, color: offered ? .labelColor : .secondaryLabelColor)
+        top.lineBreakMode = .byTruncatingMiddle
+        top.toolTip = offered ? c.new : c.old
+        let under = NSMutableAttributedString()
+        let small = NSFont.systemFont(ofSize: 11)
+        if offered {
+            under.append(NSAttributedString(string: c.old, attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor,
+                                                                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                                                        .strikethroughColor: NSColor.tertiaryLabelColor]))
+            under.append(NSAttributedString(string: "   " + c.reason, attributes: [.font: small, .foregroundColor: NSColor.tertiaryLabelColor]))
+        } else {
+            under.append(NSAttributedString(string: c.problem ?? c.reason, attributes: [.font: small, .foregroundColor: NSColor.tertiaryLabelColor]))
+        }
+        let bottom = NSTextField(labelWithAttributedString: under)
+        bottom.cell?.wraps = false
+        bottom.lineBreakMode = .byTruncatingTail
+        bottom.maximumNumberOfLines = 1
+        top.maximumNumberOfLines = 1
+        bottom.toolTip = under.string
+        labels = [icon, top, bottom]
+        super.init(frame: .zero)
+        check.target = self
+        check.action = #selector(toggled)
+        check.state = ticked ? .on : .off
+        check.alphaValue = offered ? 1 : 0
+        check.isEnabled = offered
+        check.setAccessibilityLabel("Rename \(c.old) to \(c.new)")
+        let text = NSStackView(views: [top, bottom])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 2
+        for v in [top, bottom] {
+            v.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+            v.setContentHuggingPriority(.init(1), for: .horizontal)
+        }
+        text.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = UI.hstack([check, icon, text], spacing: 10)
+        row.distribution = .fill
+        row.setCustomSpacing(8, after: check)
+        addSubview(row)
+        let line = NSBox()
+        line.boxType = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.isHidden = last
+        addSubview(line)
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 28), icon.heightAnchor.constraint(equalToConstant: 28),
+            check.widthAnchor.constraint(equalToConstant: 16),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            line.leadingAnchor.constraint(equalTo: text.leadingAnchor), line.trailingAnchor.constraint(equalTo: trailingAnchor),
+            line.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        dim(!offered || !ticked)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func dim(_ on: Bool) { for v in labels { v.alphaValue = on ? 0.55 : 1 } }
+
+    @objc private func toggled() {
+        dim(check.state != .on)
+        onToggle(check.state == .on)
+    }
 }

@@ -46,6 +46,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.build()
         Updater.shared.start()
         IndexService.shared.start()
+        Backdrop.shared.load()
+        // Once a day, remember how big the main folders are, so Storage can say what grew.
+        if ProcessInfo.processInfo.environment["FILOFINDER_TEST"] == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                let service = IndexService.shared
+                guard case .ready = service.bootState else { return }
+                let root = service.boot.root
+                DispatchQueue.global(qos: .utility).async { Growth.record(root: root, home: root == "/" ? Tab.home : root) }
+            }
+        }
         // Pictures added since last time, if searching inside pictures is on.
         if UserDefaults.standard.bool(forKey: "photoSearch") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { PhotoIndex.shared.scan() }
@@ -212,6 +222,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // Snapshot hook: FILOFINDER_BACKDROP=<picture> puts it behind the files.
+        if let picture = env["FILOFINDER_BACKDROP"] { Backdrop.shared.set(file: picture) }
+        // Snapshot hook: FILOFINDER_INSPECT=<file name in the open folder> selects it with the inspector pane open.
+        if let name = env["FILOFINDER_INSPECT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if !controller.showPreview { controller.togglePreview(nil) }
+                controller.activeTab.selection = [name]
+                controller.debugPanel.applySelection()
+                controller.selectionDidChange()
+            }
+        }
+        // Snapshot hook: FILOFINDER_SMART_RENAME=1 opens Smart Rename on everything in the folder;
+        // the sheet is written beside the window's picture, as <snapshot>.sheet.png.
+        if env["FILOFINDER_SMART_RENAME"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let tab = controller.activeTab
+                controller.rename((0..<tab.rows.count).compactMap { tab.row($0)?.name }.map(tab.fullPath), smart: true)
+            }
+        }
         // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
         if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }
@@ -234,11 +263,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Test hook: FILOFINDER_SNAPSHOT=/path.png renders this window to a
         // PNG (no screen-recording permission needed), then quits.
         if let out = env["FILOFINDER_SNAPSHOT"] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8)) {
                 if let view = controller.window?.contentView?.superview ?? controller.window?.contentView,
                    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                }
+                if let sheet = controller.window?.attachedSheet, let view = sheet.contentView?.superview ?? sheet.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".sheet.png"))
                 }
                 NSApp.terminate(nil)
             }

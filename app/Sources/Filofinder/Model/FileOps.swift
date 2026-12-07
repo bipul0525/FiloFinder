@@ -222,6 +222,19 @@ final class FileOps {
         }
     }
 
+    /// An empty text file, named and ready to be renamed (like New Folder).
+    func newFile(in dir: String) {
+        run("Creating file", total: 1) { _ in
+            let path = (dir as NSString).appendingPathComponent(uniqueName(dir: dir, name: "untitled.txt"))
+            // Never over an existing file: O_EXCL fails if something took the name meanwhile.
+            let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            guard fd >= 0 else { return Outcome(undo: nil, select: [], errors: ["Could not create a file here: \(String(cString: strerror(errno)))"], summary: nil) }
+            Darwin.close(fd)
+            return Outcome(undo: ("New File", .created([path])), select: [(path as NSString).lastPathComponent],
+                           errors: [], summary: nil, renameAfter: path)
+        }
+    }
+
     func duplicate(_ paths: [String]) {
         run("Duplicating", total: paths.count) { progress in
             var created: [String] = []

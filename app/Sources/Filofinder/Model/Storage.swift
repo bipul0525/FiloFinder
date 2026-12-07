@@ -23,18 +23,56 @@ struct StoragePlace: Equatable {
 
 /// What the Storage page shows: every place, how full it is, what fills it.
 enum Storage {
+    /// Whose it is: the three parts the bar is drawn in.
+    enum Group: Int, CaseIterable {
+        case yours, apps, system
+
+        var title: String {
+            switch self {
+            case .yours: return "Your files"
+            case .apps: return "Apps and their data"
+            case .system: return "macOS and other"
+            }
+        }
+
+        var color: NSColor {
+            switch self {
+            case .yours: return .systemBlue
+            case .apps: return .systemPurple
+            case .system: return .systemGray
+            }
+        }
+    }
+
     struct Segment {
         let title: String
         let bytes: Int64
         let color: NSColor
         /// The folder to look into when it is clicked.
         let path: String?
+        var group: Group = .yours
+        /// What it is, in a few plain words.
+        var about = ""
     }
+
+    private static let groups: [String: (Group, String)] = [
+        "Apps": (.apps, "Applications you installed"),
+        "Documents": (.yours, "Your Documents and Desktop folders"),
+        "Downloads": (.yours, "Things you downloaded"),
+        "Photos & Video": (.yours, "Your Pictures and Movies folders"),
+        "Music": (.yours, "Your Music folder"),
+        "App Data": (.apps, "Settings, caches and files that apps keep for themselves"),
+        "Rest of Home": (.yours, "Everything else in your home folder, such as projects and tools"),
+        "Other Users": (.system, "Other accounts on this Mac and the Shared folder"),
+        "System": (.system, "macOS itself. It is needed"),
+        "Other": (.system, "Snapshots, swap and what macOS keeps to itself"),
+    ]
 
     struct Area {
         let title: String
         let path: String
         let bytes: Int64
+        var about = ""
     }
 
     /// Main thread.
@@ -90,6 +128,11 @@ enum Storage {
         out = out.filter { $0.bytes > 50_000 || root != "/" }.filter { $0.bytes > 0 }
         let other = used - out.reduce(0) { $0 + $1.bytes }
         if other > 0 { out.append(Segment(title: "Other", bytes: other, color: .tertiaryLabelColor, path: nil)) }
+        for i in out.indices {
+            guard let (group, about) = groups[out[i].title] else { continue }
+            out[i].group = group
+            out[i].about = about
+        }
         return out
     }
 
@@ -108,8 +151,18 @@ enum Storage {
             ("Logs", [library + "/Logs", "/private/var/log", "/Library/Logs"]),
             ("Trash", [home + "/.Trash"]),
         ]
+        let about = [
+            "Caches": "Made again when needed. Safe to clear",
+            "Developer files": "Xcode builds, simulators and device support",
+            "App containers": "Data that apps keep. Needed by those apps",
+            "iPhone and iPad backups": "Device backups kept on this Mac",
+            "Mail": "Downloaded mail and attachments",
+            "Messages": "Messages and their attachments",
+            "Logs": "Records of what apps did. Safe to clear",
+            "Trash": "Emptying the Trash frees this",
+        ]
         var out = known.map { title, paths in
-            Area(title: title, path: paths[0], bytes: paths.reduce(0) { $0 + Int64(store.folderSize(path: $1)?.disk ?? 0) })
+            Area(title: title, path: paths[0], bytes: paths.reduce(0) { $0 + Int64(store.folderSize(path: $1)?.disk ?? 0) }, about: about[title] ?? "")
         }
         // Swap and the sleep image are not in the index (they change all the time).
         let vm = "/private/var/vm"
@@ -117,7 +170,7 @@ enum Storage {
             var info = stat()
             return lstat(vm + "/" + name, &info) == 0 ? sum + Int64(info.st_blocks) * 512 : sum
         } ?? 0
-        out.append(Area(title: "Memory swap and sleep files", path: vm, bytes: swap))
+        out.append(Area(title: "Swap and sleep files", path: vm, bytes: swap, about: "Used by macOS while it runs. Needed"))
         return out.filter { $0.bytes >= 500_000_000 }.sorted { $0.bytes > $1.bytes }
     }
 

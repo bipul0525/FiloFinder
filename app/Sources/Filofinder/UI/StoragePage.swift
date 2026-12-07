@@ -27,73 +27,201 @@ final class UsageBar: NSView {
     }
 }
 
-/// One place on the Storage page: name, how full, what fills it.
+/// One line of what fills a place: name, what it is, its share, its size.
+/// Click to look inside.
+final class ShareRow: NSView {
+    var onClick: () -> Void = {}
+    private let clickable: Bool
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    /// `fraction`: its size against the biggest row's.
+    /// `compact`: for a narrow place (the inspector): no description, a short bar.
+    init(title: String, about: String, bytes: Int64, fraction: CGFloat, color: NSColor, clickable: Bool, tip: String = "", compact: Bool = false, amount: String? = nil) {
+        self.clickable = clickable
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = tip.isEmpty ? nil : tip
+        let name = UI.label(title, size: 13, color: .labelColor)
+        name.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let what = UI.label(about, size: 11.5, color: .secondaryLabelColor)
+        what.lineBreakMode = .byTruncatingTail
+        what.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        what.setContentHuggingPriority(.init(1), for: .horizontal)
+        let bar = UsageBar()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.parts = [(max(0, min(1, fraction)), color)]
+        let size = UI.label(amount ?? Storage.text(bytes), size: 12, color: .labelColor)
+        size.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        size.alignment = .right
+        let arrow = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) ?? NSImage())
+        arrow.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        arrow.contentTintColor = .tertiaryLabelColor
+        arrow.alphaValue = clickable ? 1 : 0
+        if compact {
+            name.font = .systemFont(ofSize: 11.5)
+            name.lineBreakMode = .byTruncatingMiddle
+            name.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+            name.setContentHuggingPriority(.init(1), for: .horizontal)
+            size.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            size.textColor = .secondaryLabelColor
+        }
+        let row = UI.hstack(compact ? [name, bar, size] : [name, what, bar, size, arrow], spacing: compact ? 8 : 10)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: compact ? 24 : 30),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: compact ? 6 : 10),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: compact ? -6 : -10),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            bar.widthAnchor.constraint(equalToConstant: compact ? 44 : 150), bar.heightAnchor.constraint(equalToConstant: compact ? 4 : 6),
+            size.widthAnchor.constraint(equalToConstant: compact ? 62 : 76),
+        ])
+        if !compact {
+            NSLayoutConstraint.activate([name.widthAnchor.constraint(equalToConstant: 156), arrow.widthAnchor.constraint(equalToConstant: 10)])
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard clickable else { return }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if clickable, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard hovered else { return }
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+}
+
+/// One place on the Storage page: how full it is, then what fills it in
+/// three parts (yours, apps, macOS), each opened up into plain rows.
 final class PlaceCard: NSView {
     let place: StoragePlace
     /// Look inside: a folder's path, or nil for the whole place.
     var onOpen: (String?) -> Void = { _ in }
     /// Read the place so its contents can be shown.
     var onAnalyze: () -> Void = {}
-    private var paths: [String?] = []
+    /// Go to what can be cleared.
+    var onFreeUp: () -> Void = {}
+    private let segments: [Storage.Segment]
 
     /// `progress`: items read so far while the place is being indexed.
-    init(place: StoragePlace, segments: [Storage.Segment], areas: [Storage.Area], progress: UInt64?, needsAccess: Bool) {
+    /// `clearable`: what could be cleared without losing anything.
+    init(place: StoragePlace, segments: [Storage.Segment], areas: [Storage.Area], progress: UInt64?, needsAccess: Bool, clearable: Int64 = 0,
+         growth: (since: Date, items: [Growth.Change])? = nil) {
         self.place = place
+        self.segments = segments
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 10
+        layer?.cornerRadius = 12
         translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: place.symbol, accessibilityDescription: nil) ?? NSImage())
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .regular)
+        icon.symbolConfiguration = .init(pointSize: 22, weight: .regular)
         icon.contentTintColor = .secondaryLabelColor
         icon.setContentHuggingPriority(.required, for: .horizontal)
-        let name = UI.label(place.name, size: 14, weight: .semibold, color: .labelColor)
-        let used = UI.label(place.capacity > 0 ? "\(Storage.text(place.used)) of \(Storage.text(place.capacity)) used" : "", size: 11.5)
+        let name = UI.label(place.name, size: 15, weight: .semibold, color: .labelColor)
+        let used = UI.label(place.capacity > 0 ? "\(Storage.text(place.used)) used of \(Storage.text(place.capacity))" : "", size: 11.5)
         used.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         let titles = NSStackView(views: [name, used])
         titles.orientation = .vertical
         titles.alignment = .leading
         titles.spacing = 1
-        let free = UI.label(place.online ? "\(Storage.text(place.available)) free" : "Not connected · \(place.lastSeen)", size: 12,
-                            weight: place.online ? .medium : .regular, color: place.online ? .labelColor : .secondaryLabelColor)
-        free.font = .monospacedDigitSystemFont(ofSize: 12, weight: place.online ? .medium : .regular)
+        // The one number that matters most, said big.
+        let free = NSStackView()
+        free.orientation = .vertical
+        free.alignment = .trailing
+        free.spacing = 0
+        if place.online {
+            let amount = UI.label(Storage.text(place.available), size: 20, weight: .semibold, color: .labelColor)
+            amount.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
+            free.addArrangedSubview(amount)
+            free.addArrangedSubview(UI.label("free", size: 11, color: .secondaryLabelColor))
+        } else {
+            free.addArrangedSubview(UI.label("Not connected", size: 12, color: .secondaryLabelColor))
+            free.addArrangedSubview(UI.label(place.lastSeen, size: 11, color: .tertiaryLabelColor))
+        }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         var head: [NSView] = [icon, titles, spacer, free]
         if place.indexed {
-            let browse = UI.iconButton("chevron.right", "See what is on \(place.name)", target: self, action: #selector(openRoot), size: 26)
-            head.append(browse)
+            head.append(UI.iconButton("chevron.right", "See what is on \(place.name)", target: self, action: #selector(openRoot), size: 26))
         }
         let top = UI.hstack(head, spacing: 10)
 
         let bar = UsageBar()
         bar.translatesAutoresizingMaskIntoConstraints = false
         let capacity = CGFloat(max(place.capacity, 1))
+        let groups = Storage.Group.allCases.map { g in (g, segments.filter { $0.group == g }) }.filter { !$0.1.isEmpty }
+        func total(_ list: [Storage.Segment]) -> Int64 { list.reduce(0) { $0 + $1.bytes } }
         if segments.isEmpty {
             bar.parts = [(CGFloat(place.used) / capacity, place.online ? .controlAccentColor : .systemGray)]
         } else {
-            bar.parts = segments.map { (CGFloat($0.bytes) / capacity, $0.color) }
+            // A stand-in root has no capacity of its own: the bar is then what is in it.
+            let whole = place.capacity > 0 ? capacity : CGFloat(max(total(segments), 1))
+            bar.parts = groups.map { (CGFloat(total($0.1)) / whole, $0.0.color) }
         }
 
         let stack = NSStackView(views: [top, bar])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        func full(_ v: NSView) {
+            stack.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
 
         if !segments.isEmpty {
-            // What each colour is. Four to a row, so eight fit in two.
-            let grid = columns(segments.map { legend($0) }, per: 4)
-            stack.addArrangedSubview(grid)
-            grid.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            // What the three colours are, with their totals.
+            var keys: [NSView] = groups.map { key($0.0.title, Storage.text(total($0.1)), $0.0.color) }
+            if place.capacity > 0 { keys.append(key("Free", Storage.text(place.available), NSColor.labelColor.withAlphaComponent(0.15))) }
+            let legend = UI.hstack(keys, spacing: 22)
+            stack.addArrangedSubview(legend)
+            stack.setCustomSpacing(8, after: bar)
+
+            if clearable > 0 {
+                stack.setCustomSpacing(14, after: legend)
+                full(callout(clearable))
+            }
+            let largest = CGFloat(max(segments.map(\.bytes).max() ?? 1, 1))
+            for (group, list) in groups {
+                let title = heading(group.title.uppercased(), Storage.text(total(list)))
+                full(title)
+                stack.setCustomSpacing(4, after: title)
+                let rows = NSStackView()
+                rows.orientation = .vertical
+                rows.alignment = .leading
+                rows.spacing = 0
+                for s in list.sorted(by: { $0.bytes > $1.bytes }) {
+                    let row = ShareRow(title: s.title, about: s.about, bytes: s.bytes, fraction: CGFloat(s.bytes) / largest, color: group.color,
+                                       clickable: s.path != nil, tip: s.path == nil ? "" : "See what is in \(s.title)")
+                    let path = s.path
+                    row.onClick = { [weak self] in if let path { self?.onOpen(path) } }
+                    rows.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+                }
+                full(rows)
+            }
         } else if let progress {
             let spinner = NSProgressIndicator()
             spinner.style = .spinning
             spinner.controlSize = .small
             spinner.startAnimation(nil)
-            let text = progress == 0 ? "Reading…" : "Reading… \(progress.formatted()) items"
+            let text = progress == 0 ? "Reading what is on it…" : "Reading what is on it… \(progress.formatted()) items"
             stack.addArrangedSubview(UI.hstack([spinner, UI.label(text, size: 11.5)], spacing: 6))
         } else if needsAccess {
             let button = NSButton(title: "Open Privacy Settings", target: self, action: #selector(openSettings))
@@ -107,28 +235,58 @@ final class PlaceCard: NSView {
             stack.addArrangedSubview(button)
         }
 
-        if !areas.isEmpty {
-            let line = NSBox()
-            line.boxType = .separator
-            stack.addArrangedSubview(line)
-            line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            let title = UI.label("USUALLY HIDDEN", size: 10, weight: .semibold, color: .tertiaryLabelColor)
-            stack.addArrangedSubview(title)
+        if let growth, !growth.items.isEmpty {
+            // Where the space went lately. Also inside the parts above.
+            let title = heading("GREW THE MOST", "since " + Self.day.string(from: growth.since))
+            full(title)
             stack.setCustomSpacing(4, after: title)
-            // Two columns of name + size.
-            let grid = columns(areas.prefix(8).map { link($0.title, detail: Storage.text($0.bytes), path: $0.path) }, per: 4)
-            stack.addArrangedSubview(grid)
-            grid.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            let largest = CGFloat(max(growth.items.map(\.grew).max() ?? 1, 1))
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 0
+            for item in growth.items.prefix(5) {
+                let row = ShareRow(title: item.name, about: "in " + SearchCell.tidy((item.path as NSString).deletingLastPathComponent) + " · now " + Storage.text(item.bytes),
+                                   bytes: item.grew, fraction: CGFloat(item.grew) / largest, color: .systemOrange, clickable: true,
+                                   tip: SearchCell.tidy(item.path), amount: "+" + Storage.text(item.grew))
+                let path = item.path
+                row.onClick = { [weak self] in self?.onOpen(path) }
+                rows.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+            full(rows)
+            debugGrowth = growth.items.prefix(5).map { "\($0.name) +\($0.grew)" }
+        }
+
+        if !areas.isEmpty {
+            // These are inside the parts above (mostly App Data), not on top of them.
+            let title = heading("LARGE PLACES YOU DON’T NORMALLY SEE", "already counted above")
+            full(title)
+            stack.setCustomSpacing(4, after: title)
+            let largest = CGFloat(max(areas.map(\.bytes).max() ?? 1, 1))
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 0
+            for area in areas.prefix(8) {
+                let row = ShareRow(title: area.title, about: area.about, bytes: area.bytes, fraction: CGFloat(area.bytes) / largest,
+                                   color: .tertiaryLabelColor, clickable: true, tip: SearchCell.tidy(area.path))
+                let path = area.path
+                row.onClick = { [weak self] in self?.onOpen(path) }
+                rows.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            }
+            full(rows)
         }
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 13),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -13),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
             top.widthAnchor.constraint(equalTo: stack.widthAnchor),
             bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 10),
+            bar.heightAnchor.constraint(equalToConstant: 8),
         ])
         alphaValue = place.online ? 1 : 0.7
     }
@@ -141,71 +299,78 @@ final class PlaceCard: NSView {
         layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.045).cgColor
     }
 
-    /// Lays views out in rows of `per` equal columns.
-    private func columns(_ views: [NSView], per: Int) -> NSStackView {
-        let rows = stride(from: 0, to: views.count, by: per).map { start -> NSView in
-            var cells = Array(views[start..<min(start + per, views.count)])
-            while cells.count < per { cells.append(NSView()) }
-            let row = NSStackView(views: cells)
-            row.orientation = .horizontal
-            row.distribution = .fillEqually
-            row.spacing = 8
-            return row
-        }
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 3
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        for row in rows { row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        return stack
-    }
-
-    /// "● Apps  23.4 GB": click to look inside.
-    private func legend(_ segment: Storage.Segment) -> NSView {
-        let dot = NSAttributedString(string: "● ", attributes: [.foregroundColor: segment.color, .font: NSFont.systemFont(ofSize: 9)])
-        let title = NSMutableAttributedString(attributedString: dot)
-        title.append(NSAttributedString(string: segment.title + "  ", attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 11.5)]))
-        title.append(NSAttributedString(string: Storage.text(segment.bytes), attributes: [
-            .foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+    /// "● Your files  90 GB"
+    private func key(_ title: String, _ amount: String, _ color: NSColor) -> NSView {
+        let text = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 9)])
+        text.append(NSAttributedString(string: title + "  ", attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 11.5)]))
+        text.append(NSAttributedString(string: amount, attributes: [
+            .foregroundColor: NSColor.labelColor, .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
         ]))
-        return button(title, path: segment.path, tip: segment.path == nil
-            ? "Snapshots, swap, other volumes of this disk, and what macOS keeps to itself" : "See what is in \(segment.title)")
+        let label = NSTextField(labelWithAttributedString: text)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        return label
     }
 
-    private func link(_ title: String, detail: String, path: String) -> NSView {
-        let text = NSMutableAttributedString(string: title + "  ", attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.systemFont(ofSize: 11.5)])
-        text.append(NSAttributedString(string: detail, attributes: [
-            .foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
-        ]))
-        return button(text, path: path, tip: SearchCell.tidy(path))
+    /// A small heading over a group of rows, its total at the right.
+    private(set) var debugGrowth: [String] = []
+    private static let day: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("d MMM")
+        return f
+    }()
+
+    private func heading(_ title: String, _ detail: String) -> NSView {
+        let name = UI.label(title, size: 10, weight: .semibold, color: .tertiaryLabelColor)
+        let amount = UI.label(detail, size: 10.5, color: .tertiaryLabelColor)
+        amount.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = UI.hstack([name, gap, amount], spacing: 6)
+        row.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 0, right: 30)
+        return row
     }
 
-    private func button(_ title: NSAttributedString, path: String?, tip: String) -> NSButton {
-        let b = NSButton(title: "", target: self, action: #selector(openPath(_:)))
-        b.attributedTitle = title
-        b.isBordered = false
-        b.alignment = .left
-        b.tag = paths.count
-        b.toolTip = tip
-        b.isEnabled = path != nil
-        paths.append(path)
-        return b
-    }
-
-    @objc private func openPath(_ sender: NSButton) {
-        if let path = paths[sender.tag] { onOpen(path) }
+    /// The answer to "what can go": one line, one button.
+    private func callout(_ bytes: Int64) -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 8
+        box.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.12).cgColor
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let icon = NSImageView(image: NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
+        icon.contentTintColor = .systemGreen
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        let title = UI.label("\(Storage.text(bytes)) can be cleared safely", size: 13, weight: .medium, color: .labelColor)
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let detail = UI.label("Caches, logs and leftovers that apps make again. Nothing of yours is lost.", size: 11.5, color: .secondaryLabelColor)
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let button = NSButton(title: "Review…", target: self, action: #selector(freeUp))
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        let row = UI.hstack([icon, title, detail, gap, button], spacing: 8)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
+        ])
+        return box
     }
 
     @objc private func openRoot() { onOpen(nil) }
     @objc private func analyze() { onAnalyze() }
+    @objc private func freeUp() { onFreeUp() }
     @objc private func openSettings() { NSWorkspace.shared.open(DiskAccess.settingsURL) }
 
     #if DEBUG
-    var debugLegend: [String] {
-        func walk(_ v: NSView) -> [String] { ((v as? NSButton).map { [$0.attributedTitle.string] } ?? []) + v.subviews.flatMap(walk) }
-        return walk(self).filter { $0.hasPrefix("● ") }
-    }
+    /// Each part as it reads: "● Documents  1.2 MB".
+    var debugLegend: [String] { segments.map { "● \($0.title)  \(Storage.text($0.bytes))" } }
     #endif
 }
 
@@ -393,6 +558,9 @@ final class SpaceCell: NSTableCellView {
 /// from there, the Space view walks down through what fills a place,
 /// biggest first. Looking only: nothing here deletes or moves anything.
 final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    override func viewDidHide() { super.viewDidHide(); fm.pageChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); fm.pageChanged() }
+
     private unowned let fm: FileManagerWindowController
     private let card = NSVisualEffectView()
     private let titleLabel = UI.label("Storage", size: 15, weight: .semibold, color: .labelColor)
@@ -416,12 +584,20 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// The place being looked into; nil on the overview.
     private var place: StoragePlace?
     private var path = ""
+    /// Where the page is, as a place a tab can go back to.
+    var location: String {
+        guard let place else { return Tab.storagePage }
+        return [Tab.storagePage, place.id, path].joined(separator: Tab.pageSeparator)
+    }
     private var rows: [SpaceRow] = []
     private var largest: UInt64 = 0
     private var showsFiles: Bool { modeControl.selectedSegment == 1 }
     /// Segments and hidden areas of the Mac card, worked out off the main thread.
     private var macSegments: [Storage.Segment] = []
     private var macAreas: [Storage.Area] = []
+    /// What could be cleared on the Mac without losing anything.
+    private var macClearable: Int64 = 0
+    private var macGrowth: (since: Date, items: [Growth.Change])?
 
     init(fm: FileManagerWindowController) {
         self.fm = fm
@@ -453,19 +629,16 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     // MARK: Layout
 
     private func build() {
-        card.material = .popover
+        card.material = .windowBackground
         card.blendingMode = .withinWindow
         card.state = .active
         card.wantsLayer = true
-        card.layer?.cornerRadius = 12
         card.layer?.masksToBounds = true
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
         let shadow = NSView()
         shadow.wantsLayer = true
         shadow.shadow = NSShadow()
-        shadow.layer?.shadowOpacity = 0.35
+        shadow.layer?.shadowOpacity = 0
         shadow.layer?.shadowRadius = 24
         shadow.layer?.shadowOffset = CGSize(width: 0, height: -8)
         shadow.translatesAutoresizingMaskIntoConstraints = false
@@ -534,11 +707,9 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             card.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            shadow.topAnchor.constraint(equalTo: topAnchor, constant: 60),
-            shadow.centerXAnchor.constraint(equalTo: centerXAnchor),
-            shadow.widthAnchor.constraint(equalToConstant: 820).withPriority(.defaultHigh),
-            shadow.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -60),
-            shadow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -36),
+            // A full page over the file area, not a floating card.
+            shadow.topAnchor.constraint(equalTo: topAnchor), shadow.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shadow.leadingAnchor.constraint(equalTo: leadingAnchor), shadow.trailingAnchor.constraint(equalTo: trailingAnchor),
             card.leadingAnchor.constraint(equalTo: shadow.leadingAnchor), card.trailingAnchor.constraint(equalTo: shadow.trailingAnchor),
             card.topAnchor.constraint(equalTo: shadow.topAnchor), card.bottomAnchor.constraint(equalTo: shadow.bottomAnchor),
 
@@ -580,16 +751,16 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         if event.keyCode == 53 { close() } else { super.keyDown(with: event) }
     }
 
-    // A click outside the card closes the page.
-    override func mouseDown(with event: NSEvent) {
-        if !card.frame.contains(card.superview?.convert(event.locationInWindow, from: nil) ?? .zero) { close() }
-    }
+    // Clicks on the page stay on the page (the files are underneath).
+    override func mouseDown(with event: NSEvent) {}
 
     // MARK: Opening and closing
 
     /// The overview: every place.
     func open() {
         isHidden = false
+        // Opening Storage is asking what fills the disk: start reading it (once), if that is allowed.
+        if DiskAccess.isGranted || IndexService.shared.boot.root != "/" { IndexService.shared.ensureBootIndex() }
         showOverview()
         // What each cloud account holds, if that was not counted lately.
         let cloud = CloudAccounts.shared
@@ -631,6 +802,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         overviewScroll.isHidden = false
         window?.makeFirstResponder(self)
         reloadOverview()
+        fm.pageChanged()
     }
 
     private func reloadOverview() {
@@ -640,6 +812,8 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         guard let mac = places.first(where: { $0.isMac }), mac.indexed else {
             macSegments = []
             macAreas = []
+            macClearable = 0
+            macGrowth = nil
             return
         }
         generation += 1
@@ -658,6 +832,22 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 self.macAreas = areas
                 self.rebuildCards()
             }
+            // Which folders grew since last week; and today's sizes are remembered for next time.
+            let growth = Growth.changes(root: root, home: home, minBytes: root == "/" ? 100_000_000 : 1)
+            Growth.record(root: root, home: home)
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation, self.place == nil else { return }
+                let had = self.macGrowth?.items ?? []
+                self.macGrowth = growth
+                if had != (growth?.items ?? []) { self.rebuildCards() }
+            }
+            // What can go takes longer to add up: it follows.
+            let clearable = Cleanup.items(home: home).reduce(Int64(0)) { $0 + $1.bytes }
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation, self.place == nil, clearable != self.macClearable else { return }
+                self.macClearable = clearable
+                self.rebuildCards()
+            }
         }
     }
 
@@ -668,7 +858,9 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             var progress: UInt64?
             if case .building(let items) = service.states[p.id], !p.indexed { progress = items }
             let card = PlaceCard(place: p, segments: p.isMac && p.indexed ? macSegments : [], areas: p.isMac && p.indexed ? macAreas : [],
-                                 progress: progress, needsAccess: p.isMac && service.bootState == .needsAccess)
+                                 progress: progress, needsAccess: p.isMac && service.bootState == .needsAccess,
+                                 clearable: p.isMac && p.indexed ? macClearable : 0, growth: p.isMac && p.indexed ? macGrowth : nil)
+            card.onFreeUp = { [weak self] in self?.fm.showArchive(nil) }
             card.onOpen = { [weak self] path in self?.show(p, path ?? p.root) }
             card.onAnalyze = { [weak self] in
                 if p.isMac { IndexService.shared.ensureBootIndex() } else { IndexService.shared.setIndexed(p.id, true) }
@@ -705,6 +897,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         subtitle.stringValue = atTop ? (p.online ? "" : "Not connected · \(p.lastSeen)") : p.name + " › " + inside(p, (folder as NSString).deletingLastPathComponent)
         window?.makeFirstResponder(table)
         loadRows()
+        fm.pageChanged()
     }
 
     /// A path as it reads inside a place: "Users › me › Library".

@@ -34,7 +34,9 @@ final class FilePanel: NSView {
         spinner.controlSize = .regular
         spinner.isDisplayedWhenStopped = false
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        for v in [gridScroll, listScroll] as [NSView] {
+        // The user's picture, if they set one, sits behind both views.
+        backdrop.onChange = { [weak self] on in self?.backdropChanged(on) }
+        for v in [backdrop, gridScroll, listScroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
             NSLayoutConstraint.activate([
@@ -52,6 +54,12 @@ final class FilePanel: NSView {
             accessView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -20),
             accessView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
         ])
+        backdrop.refresh()
+        // The columns follow the width of the visible area. A change that comes while the
+        // grid's own size stays put (the preview pane settling at launch) would otherwise
+        // leave too few columns and empty space beside them.
+        gridScroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(gridAreaResized), name: NSView.frameDidChangeNotification, object: gridScroll.contentView)
         grid.onBoxSelect = { [weak self] info in self?.boxSelect(info, from: self?.grid) }
         list.onBoxSelect = { [weak self] info in self?.boxSelect(info, from: self?.list) }
         NSLayoutConstraint.activate([
@@ -70,6 +78,32 @@ final class FilePanel: NSView {
         listScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(tagColorsLoaded(_:)), name: Tags.colorsLoaded, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(iconsLoaded(_:)), name: Icons.loaded, object: nil)
+    }
+
+    @objc private func gridAreaResized() {
+        if abs(gridScroll.contentView.bounds.width - layout.preparedWidth) > 0.5 { layout.invalidateLayout() }
+    }
+    var debugGridFillsWidth: Bool {
+        grid.layoutSubtreeIfNeeded()
+        return abs(gridScroll.contentView.bounds.width - layout.preparedWidth) <= 0.5
+    }
+
+    private let backdrop = BackdropView()
+    #if DEBUG
+    var debugBackdropOn: Bool { !backdrop.isHidden && !gridScroll.drawsBackground && !listScroll.drawsBackground }
+    var debugBackdropOpacity: Double { backdrop.debugOpacity }
+    var debugBackdropSpansWindow: Bool { backdrop.layoutSubtreeIfNeeded(); return backdrop.debugSpansWindow }
+    #endif
+
+    /// With a picture behind, the views stop painting their own background.
+    private func backdropChanged(_ on: Bool) {
+        let fill: NSColor = on ? .clear : .controlBackgroundColor
+        grid.backgroundColors = [fill]
+        gridScroll.drawsBackground = !on
+        listScroll.drawsBackground = !on
+        list.backgroundColor = fill
+        gridScroll.needsDisplay = true
+        listScroll.needsDisplay = true
     }
 
     /// Icons of folders and apps are read in the background; swap them in
@@ -771,11 +805,15 @@ final class CaptoolsGridLayout: NSCollectionViewLayout {
     private let gap: CGFloat = 6
     private let pad: CGFloat = 8
 
+    /// The width the columns were last worked out for.
+    private(set) var preparedWidth: CGFloat = 0
+
     override func prepare() {
         super.prepare()
         guard let cv = collectionView else { return }
         count = cv.numberOfSections > 0 ? cv.numberOfItems(inSection: 0) : 0
         let width = cv.enclosingScrollView?.contentView.bounds.width ?? cv.bounds.width
+        preparedWidth = width
         let base = (100 * zoom).rounded()
         let usable = max(width - pad * 2, base)
         columns = max(1, Int((width - 16 + gap) / (base + gap)))

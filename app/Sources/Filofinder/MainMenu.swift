@@ -14,6 +14,9 @@ enum MainMenu {
         updates.target = Updater.shared
         appMenu.addItem(updates)
         appMenu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(SettingsWindow.show(_:)), keyEquivalent: ",")
+        settings.target = SettingsWindow.shared
+        appMenu.addItem(settings)
         appMenu.addItem(withTitle: "Default File Browser…", action: #selector(AppDelegate.toggleDefaultFileBrowser(_:)),
                         keyEquivalent: "")
         appMenu.addItem(.separator())
@@ -27,6 +30,9 @@ enum MainMenu {
         file.addItem(withTitle: "Open Directory…", action: #selector(FM.openDirectory(_:)), keyEquivalent: "o")
         file.addItem(.separator())
         file.addItem(withTitle: "New Folder", action: #selector(FM.newFolder(_:)), keyEquivalent: "")
+        let newFile = NSMenuItem(title: "New File", action: #selector(FM.newFile(_:)), keyEquivalent: "n")
+        newFile.keyEquivalentModifierMask = [.command, .option]
+        file.addItem(newFile)
         file.addItem(withTitle: "Duplicate", action: #selector(FM.duplicateItems(_:)), keyEquivalent: "d")
         file.addItem(withTitle: "Compress", action: #selector(FM.createZip(_:)), keyEquivalent: "")
         file.addItem(.separator())
@@ -91,6 +97,8 @@ enum MainMenu {
         view.addItem(hidden)
         view.addItem(withTitle: "Refresh", action: #selector(FM.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
+        view.addItem(withTitle: "Background…", action: #selector(FM.showBackdropPanel(_:)), keyEquivalent: "")
+        view.addItem(.separator())
         let fps = NSMenuItem(title: "Show Frame Monitor", action: #selector(FM.toggleFrameMonitor(_:)), keyEquivalent: "f")
         fps.keyEquivalentModifierMask = [.command, .option]
         view.addItem(fps)
@@ -113,6 +121,10 @@ enum MainMenu {
         let storage = NSMenuItem(title: "Storage", action: #selector(FM.showStorage(_:)), keyEquivalent: "s")
         storage.keyEquivalentModifierMask = [.command, .shift]
         go.addItem(storage)
+        let term = NSMenuItem(title: "Open in Terminal", action: #selector(FM.openInTerminal(_:)), keyEquivalent: "t")
+        term.keyEquivalentModifierMask = [.command, .option]
+        go.addItem(term)
+        go.addItem(.separator())
         go.addItem(withTitle: "Free Up Space…", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
         let archived = NSMenuItem(title: "Archived Items", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
         archived.tag = 1

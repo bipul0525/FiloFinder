@@ -30,6 +30,9 @@ extension DebugTests {
         case "eject": after(1.5) { eject(fm) }
         case "basics": after(1.0) { basics(fm) }
         case "photos": after(1.0) { photos(fm) }
+        case "inspector": after(1.0) { inspector(fm) }
+        case "backdrop": after(1.0) { backdrop(fm) }
+        case "settings": after(1.0) { settings(fm) }
         case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
         default: break
@@ -44,12 +47,16 @@ extension DebugTests {
     static func click(_ view: NSView, at point: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let window = view.window else { return }
         let p = view.convert(point, to: nil)
+        // The release is stamped after the press, as a real one is.
+        let now = ProcessInfo.processInfo.systemUptime
         func event(_ type: NSEvent.EventType) -> NSEvent {
-            NSEvent.mouseEvent(with: type, location: p, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: modifiers, timestamp: type == .leftMouseUp ? now + 0.05 : now,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
         }
         NSApp.postEvent(event(.leftMouseUp), atStart: false)
-        view.mouseDown(with: event(.leftMouseDown))
+        // Through the window, as a real click arrives: it reaches the item under
+        // the point first (a grid tile takes part in selecting itself).
+        window.sendEvent(event(.leftMouseDown))
     }
 
     // MARK: selection
@@ -435,9 +442,11 @@ extension DebugTests {
             }),
             ("basics: the sheet applies only what it is sure of", {
                 fm.rename(["IMG_0042.png", "document (3).pdf", "holiday notes.txt"].map { dir + "/" + $0 }, smart: true)
-            }, { sheet?.debugSummary == "2 will be renamed" }),
+            }, { sheet?.debugSummary == "2 of 3 will be renamed · 1 kept as it is" }),
+            ("basics: a suggestion that is unticked is left alone", { sheet?.debugSkip("document (3).pdf") },
+             { sheet?.debugSummary == "1 of 3 will be renamed · 2 kept as they are" }),
             ("basics: (applied)", { sheet?.debugApply() },
-             { !fm.ops.busy && ls().contains("Quarterly Sales Report.png") && ls().contains("Budget Plan 2026.pdf") && ls().contains("holiday notes.txt") }),
+             { !fm.ops.busy && ls().contains("Quarterly Sales Report.png") && ls().contains("document (3).pdf") && ls().contains("holiday notes.txt") }),
             ("basics: Undo History can go back several steps at once", { fm.ops.undo(steps: 2) },
              { !fm.ops.busy && ls().contains("IMG_0042.png") && FileInfo.whereFroms(dir + "/x1.txt").count == 2 }),
             ("basics: holding a drag over a folder opens it", {
@@ -453,6 +462,187 @@ extension DebugTests {
                 if let w = Workspaces.all.first(where: { $0.name == "ff-test-workspace" }) { fm.openWorkspace(w) }
             }, { fm.tabs.filter { !$0.isPinned }.map(\.path).suffix(2) == [dir + "/Sub", dir] && fm.activeTab.path == dir && fm.tabs.count >= before }),
             ("basics: (workspace removed)", { Workspaces.remove("ff-test-workspace") }, { !Workspaces.all.contains { $0.name == "ff-test-workspace" } }),
+        ])
+    }
+
+    // MARK: backdrop
+
+    /// Run with FILOFINDER_INDEX_DIR set to a scratch folder (the picture is kept there).
+    private static func backdrop(_ fm: FileManagerWindowController) {
+        let b = Backdrop.shared
+        let panel = fm.debugPanel
+        let dir = NSTemporaryDirectory() + "filofinder-backdrop-test"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let pic = dir + "/pic.png"
+        // A 4000-wide picture: bigger than is kept.
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4000, pixelsHigh: 1000, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                   isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.systemTeal.setFill(); NSRect(x: 0, y: 0, width: 2000, height: 1000).fill()
+        NSColor.systemOrange.setFill(); NSRect(x: 2000, y: 0, width: 2000, height: 1000).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: pic))
+        /// The colour in the middle, where the two halves meet: sharp is one or the other, blurred is a mix.
+        func middle() -> (Int, Int, Int)? {
+            guard let image = b.rendered else { return nil }
+            let r = NSBitmapImageRep(cgImage: image)
+            guard let c = r.colorAt(x: image.width / 2 - 2, y: image.height / 2)?.usingColorSpace(.deviceRGB) else { return nil }
+            return (Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
+        }
+        var sharp: (Int, Int, Int)?
+        debugOnTimeout = { log("backdrop: set \(b.isSet) rendered \(b.rendered.map { "\($0.width)x\($0.height)" } ?? "nil") blur \(b.blur) strength \(b.strength) clear \(panel.debugBackdropOn) middle \(String(describing: middle())) sharp \(String(describing: sharp))") }
+        run([
+            ("backdrop: none to begin with, and the list paints its usual background", { b.remove() }, { !b.isSet && !panel.debugBackdropOn }),
+            ("backdrop: a file that is not a picture is refused", {}, { !b.set(file: "/etc/hosts") && !b.isSet }),
+            ("backdrop: a picture file is taken, scaled down to what a screen needs", { b.blur = 0; _ = b.set(file: pic) },
+             { b.isSet && b.rendered?.width == 2560 && panel.debugBackdropOn }),
+            ("backdrop: (sharp: the middle is one colour)", { sharp = middle() }, { sharp != nil }),
+            ("backdrop: blur softens it", { b.blur = 30 }, {
+                guard let s = sharp, let m = middle() else { return false }
+                return abs(m.0 - s.0) + abs(m.1 - s.1) + abs(m.2 - s.2) > 30
+            }),
+            ("backdrop: strength is how much shows through", { b.strength = 0.2 }, { abs(panel.debugBackdropOpacity - 0.2) < 0.01 }),
+            ("backdrop: it runs behind the folder tree too, as one picture across the window", { b.coversSidebar = true },
+             { fm.debugTree.debugBackdropOn && panel.debugBackdropSpansWindow }),
+            ("backdrop: or behind the files only", { b.coversSidebar = false }, { !fm.debugTree.debugBackdropOn && !panel.debugBackdropSpansWindow }),
+            ("backdrop: (back to the whole window)", { b.coversSidebar = true }, { fm.debugTree.debugBackdropOn }),
+            ("backdrop: it is kept for next time", {}, { FileManager.default.fileExists(atPath: (ProcessInfo.processInfo.environment["FILOFINDER_INDEX_DIR"] ?? "") + "/backdrop.png") }),
+            ("backdrop: a picture copied to the clipboard works too", {
+                b.remove()
+                let image = NSImage(size: NSSize(width: 300, height: 200))
+                image.addRepresentation(rep)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects([image])
+                _ = b.setFromClipboard()
+            }, { b.isSet && b.rendered != nil && panel.debugBackdropOn }),
+            ("backdrop: Remove puts everything back", { b.remove() }, { !b.isSet && !panel.debugBackdropOn && b.rendered == nil }),
+        ])
+    }
+
+    // MARK: settings, new file, page names
+
+    /// Run in an empty scratch folder.
+    private static func settings(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let dir = fm.activeTab.path
+        guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("settings: needs an empty folder → WRONG"); exit(1) }
+        func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+        let s = SettingsWindow.shared
+        let size = fm.textSize
+        let network = fm.networkThumbnails
+        debugOnTimeout = { log("settings: rows \(s.debugRows) text \(s.debugTextSize) size \(fm.textSize) hidden \(fm.hiddenShown) crumbs \(fm.debugCrumbs) files \(ls())") }
+        run([
+            ("settings: ⌘, opens one window that shows how things are set now", { s.show(nil) },
+             { s.debugVisible && s.debugRows["hidden"] == false && s.debugRows["network"] == network && s.debugTextSize == "\(Int(size)) pt" }),
+            ("settings: a tick takes effect at once", { s.debugClick("hidden") }, { fm.hiddenShown && s.debugRows["hidden"] == true }),
+            ("settings: and back", { s.debugClick("hidden") }, { !fm.hiddenShown && s.debugRows["hidden"] == false }),
+            ("settings: network thumbnails", { s.debugClick("network") }, { fm.networkThumbnails == !network }),
+            ("settings: (as it was)", { s.debugClick("network") }, { fm.networkThumbnails == network }),
+            ("settings: name text grows, and the window says the size", { s.debugText(larger: true) }, { fm.textSize == size + 1 && s.debugTextSize == "\(Int(size + 1)) pt" }),
+            ("settings: (as it was)", { s.debugText(larger: false); s.close() }, { fm.textSize == size && !s.debugVisible }),
+            ("newfile: New File makes an empty text file", { fm.newFile(nil) }, { !fm.ops.busy && ls() == ["untitled.txt"] && (fmgr.contents(atPath: dir + "/untitled.txt")?.isEmpty == true) }),
+            ("newfile: a second one never replaces the first", { fm.window?.makeFirstResponder(fm.focusTarget); fm.newFile(nil) }, { !fm.ops.busy && ls().count == 2 && ls().contains("untitled.txt") }),
+            ("newfile: Undo takes the last one away", { fm.window?.makeFirstResponder(fm.focusTarget); fm.ops.undo() }, { !fm.ops.busy && ls() == ["untitled.txt"] }),
+            ("pages: the path bar names the page that is open", { fm.showStorage(nil) }, { fm.debugCrumbs == ["Storage"] }),
+            ("pages: Free Up Space", { fm.showArchive(nil) }, { fm.debugCrumbs == ["Free Up Space"] }),
+            ("pages: and the folder again once it closes", { fm.closePages() }, { fm.pageTitle == nil && fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
+        ])
+    }
+
+    // MARK: inspector
+
+    /// Run in an empty scratch folder: the test makes its own files.
+    private static func inspector(_ fm: FileManagerWindowController) {
+        let fmgr = FileManager.default
+        let dir = fm.activeTab.path
+        guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("inspector: needs an empty folder → WRONG"); exit(1) }
+        func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+        let image = NSImage(size: NSSize(width: 600, height: 300), flipped: false) { rect in
+            NSColor.white.setFill(); rect.fill()
+            ("Think different." as NSString).draw(at: NSPoint(x: 40, y: 150), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 48), .foregroundColor: NSColor.black])
+            return true
+        }
+        let pic = dir + "/IMG_7731.png"
+        if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) { try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: pic)) }
+        if let plist = try? PropertyListSerialization.data(fromPropertyList: ["https://cdn.example.org/a/IMG_7731.png", "https://www.example.org/gallery"], format: .binary, options: 0) {
+            _ = plist.withUnsafeBytes { setxattr(pic, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, plist.count, 0, 0) }
+        }
+        try? fmgr.createDirectory(atPath: dir + "/Folder", withIntermediateDirectories: true)
+        fmgr.createFile(atPath: dir + "/Folder/big.bin", contents: Data(count: 300_000))
+        fmgr.createFile(atPath: dir + "/notes.txt", contents: Data("hi".utf8))
+        let pane = fm.debugInspector
+        pane.followsSelection = false
+        var i: Inspection { pane.inspection }
+        func rows(_ section: String) -> [String: String] {
+            Dictionary((i.sections.first { $0.title == section }?.rows ?? []).map { ($0.label, $0.value) }, uniquingKeysWith: { a, _ in a })
+        }
+        func size(_ path: String) -> (Int, Int) {
+            guard let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(s, 0, nil) else { return (0, 0) }
+            return (img.width, img.height)
+        }
+        let (w, h) = size(pic)
+        var made = ""
+        let geo = dir + "/trip.jpg"
+        debugOnTimeout = { log("inspector: \(i.title) | \(i.subtitle) | \(i.place) | \(i.sections) | text \(i.text) | suggest \(i.suggestedName) | biggest \(i.biggest) | headings \(pane.debugHeadings) | made \(made) | files \(ls())") }
+        run([
+            ("inspector: a picture shows its kind, size, place, dates, dimensions and where it came from", { pane.show(paths: [pic]) }, {
+                i.title == "IMG_7731.png" && i.subtitle.contains("PNG") && i.place == "On this Mac" && rows("Details")["Created"] != nil && rows("Details")["Added"] != nil
+                    && rows("Media")["Dimensions"] == "\(w) × \(h)" && i.sourceName == "example.org" && i.sourcePage == "https://www.example.org/gallery"
+            }),
+            ("inspector: the text in it follows a moment later", {}, { i.text == ["Think different."] && pane.debugHeadings.contains("TEXT") }),
+            ("inspector: a name that says nothing gets a suggestion", {}, { i.suggestedName == "Think different.png" && pane.debugSuggestionCard }),
+            ("inspector: a click on a row copies its value; Where copies the whole path", { pane.debugRow("Where")?.copyValue() },
+             { NSPasteboard.general.string(forType: .string) == pic }),
+            ("inspector: one click copies the name, with or without its extension", { pane.copyStem() }, { NSPasteboard.general.string(forType: .string) == "IMG_7731" }),
+            ("inspector: Copy Text", { pane.copyText() }, { NSPasteboard.general.string(forType: .string) == "Think different." }),
+            ("inspector: Rotate makes a new file, turned, and leaves the original", { pane.picture(.rotate) { made = $0 ?? "" } },
+             { !made.isEmpty && size(made) == (h, w) && size(pic) == (w, h) && ls().contains("IMG_7731 rotated.png") }),
+            ("inspector: Resize", { made = ""; pane.picture(.resize(maxSide: 300)) { made = $0 ?? "" } }, { !made.isEmpty && max(size(made).0, size(made).1) == 300 }),
+            ("inspector: Convert and Make Smaller write the kind they say", { made = ""; pane.picture(.convert(to: "jpeg")) { _ in pane.picture(.compress) { made = $0 ?? "" } } },
+             { made.hasSuffix("IMG_7731 smaller.jpg") && ls().contains("IMG_7731.jpg") && size(dir + "/IMG_7731.jpg") == (w, h) }),
+            ("inspector: (a small text file)", { pane.show(paths: [dir + "/notes.txt"]) }, { i.title == "notes.txt" && rows("Length")["Words"] == "1" }),
+            ("inspector: Checksum works out the SHA-256, copies it and shows it", { pane.checksum() }, {
+                // SHA-256 of "hi".
+                let sum = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
+                return rows("Checksum")["SHA-256"] == sum && NSPasteboard.general.string(forType: .string) == sum
+            }),
+            ("inspector: a text file says how many lines and words", {
+                try? "one two three\nfour five\n".write(toFile: dir + "/words.txt", atomically: true, encoding: .utf8)
+                pane.show(paths: [dir + "/words.txt"])
+            }, { rows("Length")["Lines"] == "2" && rows("Length")["Words"] == "5" }),
+            ("inspector: an app says its version and which Macs it runs on", { pane.show(paths: ["/System/Applications/Calculator.app"]) },
+             { rows("App")["Version"] != nil && rows("App")["Made for"]?.contains("Apple silicon") == true }),
+            ("inspector: a photo that records where it was taken says so", {
+                // A JPEG with a place and a camera written into it.
+                if let s = CGImageSourceCreateWithURL(URL(fileURLWithPath: dir + "/IMG_7731.jpg") as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(s, 0, nil),
+                   let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: geo) as CFURL, "public.jpeg" as CFString, 1, nil) {
+                    let props: [CFString: Any] = [
+                        kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 12.97, kCGImagePropertyGPSLatitudeRef: "N", kCGImagePropertyGPSLongitude: 77.59, kCGImagePropertyGPSLongitudeRef: "E"],
+                        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "TestCam", kCGImagePropertyTIFFModel: "One"],
+                    ]
+                    CGImageDestinationAddImage(out, img, props as CFDictionary)
+                    CGImageDestinationFinalize(out)
+                }
+                pane.show(paths: [geo])
+            }, { i.hasLocation && rows("Media")["Location"] != nil && rows("Media")["Camera"] == "TestCam One" && pane.debugButtons.contains("No Place") }),
+            ("inspector: No Place makes a copy without the place, keeping the camera, and leaves the original", { made = ""; pane.picture(.removeLocation) { made = $0 ?? "" } }, {
+                func props(_ p: String) -> [CFString: Any] {
+                    CGImageSourceCreateWithURL(URL(fileURLWithPath: p) as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] } ?? [:]
+                }
+                return made.hasSuffix("trip no location.jpg") && props(made)[kCGImagePropertyGPSDictionary] == nil
+                    && (props(made)[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFMake] as? String == "TestCam"
+                    && props(geo)[kCGImagePropertyGPSDictionary] != nil && size(made) == size(geo)
+            }),
+            ("inspector: a folder shows what it holds and the biggest things inside", { pane.show(paths: [dir + "/Folder"]) },
+             { i.isFolder && i.title == "Folder" && pane.debugHeadings.contains("DETAILS") }),
+            ("inspector: several items add up, and their names copy as a list", { pane.show(paths: [pic, dir + "/notes.txt"]) }, {
+                guard i.title == "2 items", i.place == "0 folders, 2 files" else { return false }
+                pane.copyNames()
+                return NSPasteboard.general.string(forType: .string) == "IMG_7731.png\nnotes.txt"
+            }),
+            ("inspector: the suggested name is one click away", { pane.show(paths: [pic]) }, { i.suggestedName == "Think different.png" }),
+            ("inspector: (accepted)", { pane.acceptSuggestion() }, { !fm.ops.busy && ls().contains("Think different.png") && !ls().contains("IMG_7731.png") }),
         ])
     }
 
@@ -532,11 +722,34 @@ extension DebugTests {
         let sum = sha(root + "/" + copies[0])
         var preview: Int64 = 0, moved: Int64 = 0, trashed: [String] = [], freed: UInt64 = 0
         var before: Int64 = 0
+        var appGone = false
         debugOnTimeout = {
+            log("freeup: shown \(page.debugSuggestions.map { "\($0.name)=\($0.bytes)" }) overview \(page.debugOverview.map { "\($0.title)=\($0.bytes)" })")
             log("freeup: cleanup \(page.debugCleanup.map { "\($0.title)=\($0.bytes)" }) dups \(page.debugDuplicates.map { "\($0.paths) \($0.reclaim)" }) status \(page.debugStatus) message \(page.debugMessage)")
             trashed.forEach { try? fmgr.removeItem(atPath: $0) }
         }
         run([
+            ("freeup: the first page adds up each way of getting space back", { fm.showArchive(nil) }, {
+                let o = page.debugOverview
+                return o.map(\.title) == ["Safe to clear", "Already in the Trash", "Duplicates", "Big and not used for six months",
+                                          "Apps not opened for six months", "iPhone and iPad backups"]
+                    && o[0].bytes == page.debugCleanup.reduce(0) { $0 + $1.bytes } && o[0].bytes > 0 && o[4].bytes >= 1_500_000 && o[5].bytes >= 2_500_000
+            }),
+            ("freeup: the apps card lists the app not opened for months, and not the fresh one", { page.debugGo(.app) }, {
+                !page.debugLoading && page.debugSuggestions.map(\.name) == ["Old Tool.app"] && page.debugActionTitle == "Move to Trash" && !page.debugActionEnabled
+            }),
+            ("freeup: a ticked app goes to the Trash, and only that one", {
+                page.debugTick("Old Tool.app")
+                page.trashTicked { _, paths in appGone = true; paths.forEach { try? fmgr.removeItem(atPath: $0) } }
+            }, {
+                appGone && !fmgr.fileExists(atPath: root + "/Applications/Old Tool.app") && fmgr.fileExists(atPath: root + "/Applications/Fresh.app") && page.debugSuggestions.isEmpty
+            }),
+            ("freeup: device backups are listed by the device's name", { page.debugGo(.backup) }, {
+                !page.debugLoading && page.debugSuggestions.map { $0.note ?? "" } == ["Test iPhone"] && page.debugSuggestions[0].bytes >= 2_500_000
+            }),
+            ("freeup: clicking the Old Files tab goes back to old files", { page.debugShow(.suggestions) }, {
+                !page.debugLoading && page.debugSuggestions.allSatisfy { $0.kind == .file } && page.debugActionTitle != "Move to Trash"
+            }),
             ("freeup: Clean Up lists caches and leftovers with their sizes, and not the user's own files", { fm.showArchive(nil); page.debugShow(.cleanup) }, {
                 page.debugCleanup.map(\.title) == ["App caches", "Logs"] && page.debugCleanup[0].bytes == du(root + "/Library/Caches")
             }),
@@ -712,7 +925,7 @@ extension DebugTests {
             trashed.forEach { try? fmgr.removeItem(atPath: $0) }
         }
         run([
-            ("archive: big things unused for six months are suggested; a code project and recent files are not", { fm.showArchive(nil) },
+            ("archive: big things unused for six months are suggested; a code project and recent files are not", { fm.showArchive(nil); page.debugShow(.suggestions) },
              { page.debugSuggestions.map(\.name) == ["Old Shoot", "old-export.mov"] && page.debugSuggestions[0].isFolder && page.debugSuggestions[0].files == 3 }),
             ("archive: nothing is chosen for you", {}, { page.debugStatus.hasPrefix("2 suggestions") && !page.debugActionEnabled && page.debugActionTitle == "Archive" }),
             ("archive: ticking one says how much will move", { page.debugTick("Old Shoot") },
@@ -869,6 +1082,7 @@ extension DebugTests {
         }
         func text(_ bytes: UInt64) -> String { Storage.text(Int64(bytes)) }
         var mac: PlaceCard? { page.debugCards.first { $0.place.isMac } }
+        let pageTab = fm.activeTab, tabCount = fm.tabs.count
         debugOnTimeout = { log("storage: path \(page.debugPath) title \(page.debugTitle) total \(page.debugTotal) rows \(page.debugRows.map { "\($0.name)=\($0.bytes)" }) legend \(mac?.debugLegend ?? [])") }
         run([
             ("storage: the page lists this Mac with its capacity", { fm.showStorage(nil) },
@@ -892,7 +1106,32 @@ extension DebugTests {
             ("storage: Largest Files lists files from every folder", { page.debugShowFiles(true) },
              { page.debugRows.first?.name == "Annual Report 2026.pdf" && page.debugRows.allSatisfy { !$0.isFolder } && page.debugRows.count >= 8 }),
             ("storage: (overview again)", { page.debugShowFiles(false); page.debugUp() }, { page.debugPath.isEmpty && mac != nil }),
+            ("storage: with nothing remembered from before, no growth is claimed", {}, { mac?.debugGrowth.isEmpty == true }),
+            ("storage: a folder that grew since last week is named, with by how much", {
+                // As if Documents had been 300 KB smaller eight days ago.
+                var then = Growth.measure(root: root, home: root)
+                then[root + "/Documents"] = (then[root + "/Documents"] ?? 0) - 300_000
+                Growth.debugReplace([Growth.Snapshot(at: Date().addingTimeInterval(-8 * 86_400), sizes: then)])
+                page.close(); fm.showStorage(nil)
+            }, { mac?.debugGrowth == ["Documents +300000"] }),
+            ("storage: today's sizes are remembered for next time, once a day", {}, {
+                let h = Growth.history()
+                return h.count == 2 && !Growth.record(root: root, home: root)
+            }),
             ("storage: Esc closes the page", { page.close() }, { page.isHidden }),
+            ("storage: the page belongs to its tab, which is named for it", { fm.showStorage(nil) },
+             { !page.isHidden && fm.activeTab.name == "Storage" && fm.window?.title == "Storage" }),
+            ("storage: Back leaves it for the folder", { fm.goBack(nil) }, { page.isHidden && fm.activeTab.page == nil && fm.activeTab.name != "Storage" }),
+            ("storage: Forward returns to it", { fm.goForward(nil) }, { !page.isHidden && fm.activeTab.name == "Storage" && page.debugPath.isEmpty }),
+            ("storage: a folder opened inside it is a step back too", { mac?.onOpen(root + "/Documents"); fm.goBack(nil) },
+             { !page.isHidden && page.debugPath.isEmpty }),
+            ("storage: and a step forward", { fm.goForward(nil) }, { !page.isHidden && page.debugPath.hasSuffix("Documents") }),
+            ("storage: a new tab shows its own folder", { fm.newTab(nil) }, { page.isHidden && fm.tabs.count == tabCount + 1 && fm.activeTab.name != "Storage" }),
+            ("storage: the first tab still holds the page, where it was", { fm.switchTo(pageTab) },
+             { !page.isHidden && page.debugPath.hasSuffix("Documents") && fm.activeTab.name == "Storage" }),
+            ("storage: going to a folder leaves the page, and Back returns to it", { fm.navigate(to: root + "/Documents"); fm.goBack(nil) },
+             { !page.isHidden && page.debugPath.hasSuffix("Documents") }),
+            ("storage: (closed)", { fm.close(fm.tabs[fm.tabs.count - 1]); fm.closePages() }, { page.isHidden && fm.tabs.count == tabCount && fm.activeTab.page == nil }),
         ])
     }
 

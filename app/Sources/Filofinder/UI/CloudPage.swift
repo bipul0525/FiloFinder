@@ -65,6 +65,9 @@ final class CloudTable: SpaceTable {
 /// Cloud accounts: connect one, look through it, and use it like a
 /// folder: open, upload (drop files in), download, share, delete.
 final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    override func viewDidHide() { super.viewDidHide(); fm.pageChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); fm.pageChanged() }
+
     private unowned let fm: FileManagerWindowController
     private let card = NSVisualEffectView()
     private let titleLabel = UI.label("Cloud", size: 15, weight: .semibold, color: .labelColor)
@@ -130,19 +133,16 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     // MARK: Layout
 
     private func build() {
-        card.material = .popover
+        card.material = .windowBackground
         card.blendingMode = .withinWindow
         card.state = .active
         card.wantsLayer = true
-        card.layer?.cornerRadius = 12
         card.layer?.masksToBounds = true
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
         let shadow = NSView()
         shadow.wantsLayer = true
         shadow.shadow = NSShadow()
-        shadow.layer?.shadowOpacity = 0.35
+        shadow.layer?.shadowOpacity = 0
         shadow.layer?.shadowRadius = 24
         shadow.layer?.shadowOffset = CGSize(width: 0, height: -8)
         shadow.translatesAutoresizingMaskIntoConstraints = false
@@ -205,11 +205,9 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
             card.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            shadow.topAnchor.constraint(equalTo: topAnchor, constant: 60),
-            shadow.centerXAnchor.constraint(equalTo: centerXAnchor),
-            shadow.widthAnchor.constraint(equalToConstant: 780).withPriority(.defaultHigh),
-            shadow.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -60),
-            shadow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -36),
+            // A full page over the file area, not a floating card.
+            shadow.topAnchor.constraint(equalTo: topAnchor), shadow.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shadow.leadingAnchor.constraint(equalTo: leadingAnchor), shadow.trailingAnchor.constraint(equalTo: trailingAnchor),
             card.leadingAnchor.constraint(equalTo: shadow.leadingAnchor), card.trailingAnchor.constraint(equalTo: shadow.trailingAnchor),
             card.topAnchor.constraint(equalTo: shadow.topAnchor), card.bottomAnchor.constraint(equalTo: shadow.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
@@ -303,9 +301,8 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
         return UI.hstack([pad, view], spacing: 10)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        if !card.frame.contains(card.superview?.convert(event.locationInWindow, from: nil) ?? .zero) { close() }
-    }
+    // Clicks on the page stay on the page (the files are underneath).
+    override func mouseDown(with event: NSEvent) {}
 
     // MARK: Opening and closing
 
@@ -314,6 +311,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
         guard let a = CloudAccounts.shared.account(id) else { openForm(); return }
         isHidden = false
         account = a
+        fm.pageChanged()
         form.isHidden = true
         show(folder ?? "")
         CloudAccounts.shared.refreshUsage(id)
@@ -323,6 +321,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     func openForm() {
         isHidden = false
         account = nil
+        fm.pageChanged()
         entries = []
         table.reloadData()
         titleLabel.stringValue = "Add Cloud Storage"

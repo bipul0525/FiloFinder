@@ -33,6 +33,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     private unowned let fm: FileManagerWindowController
     private let outline = TreeOutlineView()
+    private let backdrop = BackdropView(inSidebar: true)
+    var debugBackdropOn: Bool { !backdrop.isHidden }
     private var groups: [Node] = []
     private var isSyncing = false
 
@@ -72,6 +74,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         scroll.autohidesScrollers = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
+        // The user's picture, if it runs behind the tree too.
+        addSubview(backdrop)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor), backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor), backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         addSubview(header)
         addSubview(scroll)
         NSLayoutConstraint.activate([

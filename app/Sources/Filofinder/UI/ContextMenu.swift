@@ -96,6 +96,7 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(.separator())
 
         if paths.contains(where: TextReader.canRead) { add(menu, "Copy Text", #selector(copyText)) }
+        if paths.count == 1, Inspector.isImage(paths[0]) { add(menu, "Use as Background", #selector(useAsBackdrop)) }
         add(menu, "Share…", #selector(share))
         // Files kept in iCloud Drive can be fetched, or their local copy let go.
         if paths.contains(where: { $0.contains("/Library/Mobile Documents/") }) {
@@ -121,6 +122,7 @@ final class ContextMenuBuilder: NSObject {
             menu.addItem(.separator())
         } else {
             add(menu, "New Folder", #selector(newFolder))
+            add(menu, "New File", #selector(newFile))
             menu.addItem(.separator())
         }
         if fm.ops.canPaste {
@@ -215,6 +217,7 @@ final class ContextMenuBuilder: NSObject {
     @objc private func cut() { fm.cutItems(nil) }
     @objc private func paste() { fm.pasteItems(nil) }
     @objc private func newFolder() { fm.newFolder(nil) }
+    @objc private func newFile() { fm.newFile(nil) }
     @objc private func selectAll() { fm.selectAllItems(nil) }
     @objc private func invert() { fm.invertSelection(nil) }
     @objc private func asGrid() { fm.setGridView(nil) }
@@ -256,6 +259,11 @@ final class ContextMenuBuilder: NSObject {
     @objc private func smartRename() { fm.smartRename(nil) }
     @objc private func getInfo() { InfoPanel.shared.show(paths, near: fm.window) }
     @objc private func copyText() { fm.copyText(from: paths) }
+    @objc private func useAsBackdrop() {
+        if let path = paths.first, Backdrop.shared.set(file: path) {
+            UI.hud("Set as background. View › Background… to blur or soften it.", in: fm.window)
+        }
+    }
     @objc private func share() { fm.shareSelection(nil) }
 
     @objc private func cloudDownload() {

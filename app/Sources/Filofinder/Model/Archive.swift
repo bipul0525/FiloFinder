@@ -61,6 +61,11 @@ final class Archive {
         let files: Int
         /// The latest sign of use: changed, read, or opened.
         let lastUsed: Date
+        /// An old file or folder of the user's, an app not opened for months, or a device backup.
+        enum Kind { case file, app, backup }
+        var kind: Kind = .file
+        /// For a backup, the device's name; for an app, a remark about its last use.
+        var note: String?
         var name: String { (path as NSString).lastPathComponent }
     }
 
