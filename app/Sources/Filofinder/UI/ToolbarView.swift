@@ -79,7 +79,6 @@ final class ToolbarView: DraggableBackgroundView {
         redoButton = b("arrow.uturn.forward", "Redo (⇧⌘Z)", #selector(FileManagerWindowController.redoAction(_:)))
         binActionButton = b("trash", "Move to Recycle Bin (Del)", #selector(FileManagerWindowController.moveToBin(_:)))
         deleteButton = b("xmark.bin", "Delete permanently (⌘Del)", #selector(FileManagerWindowController.deletePermanently(_:)))
-        deleteButton.contentTintColor = .systemRed
         cluster.setViews([
             newFolderButton, UI.separator(),
             multiButton, selectAllButton, UI.separator(),

@@ -367,10 +367,10 @@ final class FileOps {
         alert.messageText = paths.count == 1
             ? "Delete “\((paths[0] as NSString).lastPathComponent)” permanently?"
             : "Delete \(paths.count) items permanently?"
-        alert.informativeText = "This can’t be undone. The items won’t go to the Trash."
-        alert.alertStyle = .critical
-        let del = alert.addButton(withTitle: "Delete")
-        del.hasDestructiveAction = true
+        alert.informativeText = paths.count == 1 ? "This item will be deleted immediately. You can’t undo this action."
+            : "These items will be deleted immediately. You can’t undo this action."
+        // As Finder asks it: plain buttons, Delete first, no red.
+        alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
@@ -459,8 +459,7 @@ final class FileOps {
         let alert = NSAlert()
         alert.messageText = "Permanently erase \(count(items.count)) in the Trash?"
         alert.informativeText = "You can’t undo this action."
-        alert.alertStyle = .critical
-        alert.addButton(withTitle: "Empty Trash").hasDestructiveAction = true
+        alert.addButton(withTitle: "Empty Trash")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }

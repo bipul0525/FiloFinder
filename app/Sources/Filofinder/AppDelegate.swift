@@ -241,6 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.rename((0..<tab.rows.count).compactMap { tab.row($0)?.name }.map(tab.fullPath), smart: true)
             }
         }
+        // Snapshot hook: FILOFINDER_ASK_DELETE=<file name in the open folder> asks whether to delete it for good.
+        if let name = env["FILOFINDER_ASK_DELETE"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { controller.ops.deletePermanently([controller.activeTab.fullPath(name)]) }
+        }
         // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
         if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }

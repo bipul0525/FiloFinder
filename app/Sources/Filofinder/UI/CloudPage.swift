@@ -604,7 +604,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
         alert.messageText = picked.count == 1 ? "Delete “\(picked[0].name)” from “\(a.name)”?" : "Delete \(picked.count) items from “\(a.name)”?"
         alert.informativeText = "Cloud storage has no Trash: this cannot be undone."
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn { self?.delete(picked) }

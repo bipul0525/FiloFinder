@@ -49,7 +49,7 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         let rule = UI.hstack([mode, firstLabel, first, secondLabel, second], spacing: 8)
         rule.isHidden = smart
         let heading = UI.label(smart ? "Smart Rename" : "Rename \(paths.count) items", size: smart ? 15 : 13, weight: .semibold, color: .labelColor)
-        let about = UI.label("Names worked out from what is in each file. Untick any you would rather keep as it is.", size: 12, color: .secondaryLabelColor)
+        let about = UI.label("Names worked out from what is in each file. Tick the ones you want; guesses start unticked.", size: 12, color: .secondaryLabelColor)
         let title = NSStackView(views: smart ? [heading, about] : [heading])
         title.orientation = .vertical
         title.alignment = .leading
@@ -164,6 +164,7 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
     private func show(_ plan: [BatchRename.Change]) {
         changes = plan
+        if smart { skipped = Set(plan.filter(\.unsure).map(\.path)) }
         table.reloadData()
         updateSummary()
     }
@@ -177,7 +178,7 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         if smart {
             let kept = changes.count - count
             summary.stringValue = offered == 0 ? "Nothing to rename: nothing in these files suggests a better name"
-                : count == 0 ? "Nothing ticked"
+                : count == 0 ? (changes.contains(where: \.unsure) ? "Guesses are left unticked: tick the ones you want" : "Nothing ticked")
                 : "\(count) of \(changes.count) will be renamed" + (kept > 0 ? " · \(kept) kept as \(kept == 1 ? "it is" : "they are")" : "")
             apply.title = count > 1 ? "Rename \(count)" : "Rename"
         } else {

@@ -20,6 +20,8 @@ enum BatchRename {
         var problem: String?
         /// Shown beside the new name (Smart Rename says where it came from).
         var reason: String = ""
+        /// A guess: offered, but not taken unless the user ticks it.
+        var unsure = false
     }
 
     private static func split(_ name: String, isFolder: Bool) -> (stem: String, ext: String) {
