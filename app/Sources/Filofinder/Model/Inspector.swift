@@ -310,6 +310,53 @@ enum ImageActions {
         return dest
     }
 
+    /// Turns the picture itself a quarter clockwise, as Finder's Rotate does: no second file.
+    /// The turned picture is written beside the original and then put in its place, so a
+    /// failure half way leaves the original as it was. Date, camera and place are kept.
+    private static func rotateInPlace(_ source: CGImageSource, path: String) throws -> String {
+        let failed = NSError(domain: "Filofinder", code: 5, userInfo: [NSLocalizedDescriptionKey: "This picture could not be turned."])
+        var props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        let (pw, ph) = ((props[kCGImagePropertyPixelWidth] as? Int) ?? 0, (props[kCGImagePropertyPixelHeight] as? Int) ?? 0)
+        // As it is seen: a camera's "this side up" note is applied first, then dropped.
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: max(pw, ph, 1)]
+        guard pw > 0, ph > 0, let upright = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let type = CGImageSourceGetType(source) else { throw failed }
+        let (w, h) = (upright.height, upright.width)
+        let alpha: CGImageAlphaInfo = [.none, .noneSkipLast, .noneSkipFirst].contains(upright.alphaInfo) ? .noneSkipLast : .premultipliedLast
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: upright.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: alpha.rawValue) else { throw failed }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.rotate(by: -.pi / 2)
+        ctx.draw(upright, in: CGRect(x: 0, y: 0, width: upright.width, height: upright.height))
+        guard let turned = ctx.makeImage() else { throw failed }
+        for key in [kCGImagePropertyOrientation, kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight] { props[key] = nil }
+        if var tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            tiff[kCGImagePropertyTIFFOrientation] = nil
+            props[kCGImagePropertyTIFFDictionary] = tiff
+        }
+        if var exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            exif[kCGImagePropertyExifPixelXDimension] = w
+            exif[kCGImagePropertyExifPixelYDimension] = h
+            props[kCGImagePropertyExifDictionary] = exif
+        }
+        props[kCGImageDestinationLossyCompressionQuality] = 0.95
+        let folder = (path as NSString).deletingLastPathComponent
+        let temp = folder + "/.turning-" + UUID().uuidString + "." + (path as NSString).pathExtension
+        guard let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: temp) as CFURL, type, 1, nil) else { throw failed }
+        CGImageDestinationAddImage(out, turned, props as CFDictionary)
+        guard CGImageDestinationFinalize(out) else { try? FileManager.default.removeItem(atPath: temp); throw failed }
+        do {
+            _ = try FileManager.default.replaceItemAt(URL(fileURLWithPath: path), withItemAt: URL(fileURLWithPath: temp))
+        } catch {
+            try? FileManager.default.removeItem(atPath: temp)
+            throw error
+        }
+        return path
+    }
+
     private static func type(_ ext: String) -> CFString {
         switch ext.lowercased() {
         case "png": return UTType.png.identifier as CFString
@@ -326,6 +373,7 @@ enum ImageActions {
             throw NSError(domain: "Filofinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "This picture could not be read."])
         }
         if action == .removeLocation { return try withoutLocation(source, path: path) }
+        if action == .rotate { return try rotateInPlace(source, path: path) }
         let ns = (path as NSString).lastPathComponent as NSString
         let (stem, oldExt) = (ns.deletingPathExtension, ns.pathExtension)
         var ext = oldExt.isEmpty ? "jpg" : oldExt

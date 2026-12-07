@@ -409,12 +409,12 @@ final class PreviewPaneView: NSView {
                 tile("Convert", "arrow.triangle.2.circlepath", "Make a copy as PNG, JPEG or HEIC", #selector(convertMenu(_:))),
                 tile("Resize", "arrow.down.right.and.arrow.up.left", "Make a smaller copy by its longest side", #selector(resizeMenu(_:))),
                 tile("Lighter", "arrow.down.to.line", "Make a copy that takes less space", #selector(compressImage)),
-                tile("Rotate", "rotate.right", "Make a copy turned a quarter", #selector(rotatePicture)),
+                tile("Rotate", "rotate.right", "Turn the picture a quarter to the right", #selector(rotatePicture)),
             ]
             if i.hasLocation {
                 picture.append(tile("No Place", "location.slash", "Make a copy without where it was taken, to share without giving away the place", #selector(removeLocation)))
             }
-            let note = UI.label("Each makes a new file; the original stays as it is.", size: 10, color: .tertiaryLabelColor)
+            let note = UI.label("Rotate turns the picture itself. The others make a new file.", size: 10, color: .tertiaryLabelColor)
             group("Picture", grid(picture, per: 4) + [note])
         }
 
@@ -571,6 +571,17 @@ final class PreviewPaneView: NSView {
                 switch result {
                 case .success(let made):
                     let name = (made as NSString).lastPathComponent
+                    if made == path {
+                        // Changed in place: draw it again everywhere it shows.
+                        ThumbnailLoader.shared.forget(path)
+                        self.ql.previewItem = nil
+                        self.shownPath = nil
+                        self.shownPaths = []
+                        UI.hud("Turned “\(name)”", in: self.window)
+                        self.fm.operationFinished(select: [name])
+                        done?(made)
+                        return
+                    }
                     let (before, after) = (Storage.onDisk(path) ?? 0, Storage.onDisk(made) ?? 0)
                     UI.hud("Made “\(name)” · \(Storage.text(Int64(after)))" + (action == .compress && before > 0 ? " (was \(Storage.text(Int64(before))))" : ""), in: self.window)
                     self.fm.operationFinished(select: [name])

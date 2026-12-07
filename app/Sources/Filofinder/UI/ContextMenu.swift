@@ -28,6 +28,8 @@ final class ContextMenuBuilder: NSObject {
             item.submenu = openWith
             menu.addItem(item)
         }
+        // The pane on the right, with the preview and what can be done with the file.
+        if !fm.splitMode, !fm.showPreview { add(menu, "Open Preview", #selector(openPreview)) }
         menu.addItem(.separator())
 
         if fm.activeTab.isTrash {
@@ -213,6 +215,7 @@ final class ContextMenuBuilder: NSObject {
     @objc private func rename() { fm.renameItems(nil) }
     @objc private func duplicate() { fm.ops.duplicate(paths) }
     @objc private func quickLook() { fm.quickLook.toggle() }
+    @objc private func openPreview() { if !fm.showPreview { fm.togglePreview(nil) } }
     @objc private func copyAction() { fm.copyItems(nil) }
     @objc private func cut() { fm.cutItems(nil) }
     @objc private func paste() { fm.pasteItems(nil) }

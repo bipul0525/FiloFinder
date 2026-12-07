@@ -11,6 +11,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private let accessState = UI.label("", size: 12, color: .labelColor)
     private let accessButton = NSButton(title: "Open System Settings…", target: nil, action: nil)
     private let textValue = UI.label("", size: 12, color: .labelColor)
+    private let treeValue = UI.label("", size: 12, color: .labelColor)
     private let hidden = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
     private let photos = NSButton(checkboxWithTitle: "Search inside pictures", target: nil, action: nil)
     private let network = NSButton(checkboxWithTitle: "Thumbnails for files on network drives", target: nil, action: nil)
@@ -66,6 +67,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         accessButton.bezelStyle = .rounded
         accessButton.controlSize = .small
         textValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        treeValue.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         let smaller = button("Smaller", #selector(textSmaller))
         let larger = button("Larger", #selector(textLarger))
 
@@ -79,6 +81,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             note("Lets Filofinder list and measure every folder, such as Mail and Messages. Without it those show as not readable."),
             head("Look"),
             UI.hstack([UI.label("Name text size", size: 13, color: .labelColor), spring(), smaller, textValue, larger], spacing: 8),
+            UI.hstack([UI.label("Sidebar text size", size: 13, color: .labelColor), spring(), button("Smaller", #selector(treeSmaller)), treeValue,
+                       button("Larger", #selector(treeLarger))], spacing: 8),
             UI.hstack([UI.label("Background picture", size: 13, color: .labelColor), spring(), button("Choose…", #selector(background))], spacing: 8),
             check(hidden, #selector(toggleHidden)),
             head("Files"),
@@ -115,6 +119,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         accessState.textColor = granted ? .systemGreen : .systemOrange
         let fm = controllers.first
         textValue.stringValue = "\(Int(fm?.textSize ?? 10)) pt"
+        treeValue.stringValue = TreeText.size == TreeText.size.rounded() ? "\(Int(TreeText.size)) pt" : "\(TreeText.size) pt"
         hidden.state = fm?.hiddenShown == true ? .on : .off
         hidden.isEnabled = fm != nil
         photos.state = PhotoIndex.shared.isEnabled ? .on : .off
@@ -140,6 +145,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     @objc private func checkNow() { Updater.shared.showUpdate(nil) }
     @objc private func openAccess() { NSWorkspace.shared.open(DiskAccess.settingsURL) }
     @objc private func textSmaller() { controllers.first?.textSmaller(nil); sync() }
+    @objc private func treeSmaller() { controllers.forEach { $0.treeTextSmaller(nil) }; sync() }
+    @objc private func treeLarger() { controllers.forEach { $0.treeTextLarger(nil) }; sync() }
+    var debugTreeSize: String { treeValue.stringValue }
+    func debugTree(larger: Bool) { if larger { treeLarger() } else { treeSmaller() } }
     @objc private func textLarger() { controllers.first?.textLarger(nil); sync() }
     @objc private func background() { BackdropPanel.shared.show(near: window) }
     @objc private func toggleHidden() { controllers.forEach { if $0.hiddenShown != (hidden.state == .on) { $0.toggleHidden(nil) } }; sync() }

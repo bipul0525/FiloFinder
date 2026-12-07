@@ -1220,6 +1220,19 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @objc func textSmaller(_ sender: Any?) { textSizeBy(-1) }
+    @objc func treeTextSmaller(_ sender: Any?) { treeTextSizeBy(-1) }
+    @objc func treeTextLarger(_ sender: Any?) { treeTextSizeBy(1) }
+
+    /// The names in the sidebar, separately from the names of the files. Remembered.
+    private func treeTextSizeBy(_ delta: CGFloat) {
+        // The default sits on a half point; steps land on whole ones.
+        let from = TreeText.size
+        let to = min(max(delta > 0 ? floor(from) + 1 : ceil(from) - 1, TreeText.range.lowerBound), TreeText.range.upperBound)
+        guard to != from else { NSSound.beep(); return }
+        TreeText.size = to
+        tree.textSizeChanged()
+        UI.hud("Sidebar text: \(Int(to)) pt", in: window)
+    }
     @objc func textLarger(_ sender: Any?) { textSizeBy(1) }
 
     private func textSizeBy(_ delta: CGFloat) {

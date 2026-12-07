@@ -34,6 +34,21 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     private unowned let fm: FileManagerWindowController
     private let outline = TreeOutlineView()
     private let backdrop = BackdropView(inSidebar: true)
+    private func debugNode(_ path: String) -> Node? {
+        func find(_ nodes: [Node]) -> Node? {
+            for n in nodes { if !n.isGroup, n.path == path { return n }; if let hit = find(n.children ?? []) { return hit } }
+            return nil
+        }
+        return find(groups)
+    }
+    func debugSection(_ name: String, open: Bool) {
+        guard let g = groups.first(where: { $0.name == name }) else { return }
+        if open { outline.expandItem(g) } else { outline.collapseItem(g) }
+    }
+    func debugSectionOpen(_ name: String) -> Bool { groups.first { $0.name == name }.map { outline.isItemExpanded($0) } ?? false }
+    func debugRebuild() { buildGroups(); update() }
+    func debugExpand(_ path: String) { if let n = debugNode(path) { outline.expandItem(n) } }
+    func debugIsExpanded(_ path: String) -> Bool { debugNode(path).map { outline.isItemExpanded($0) } ?? false }
     var debugBackdropOn: Bool { !backdrop.isHidden }
     private var groups: [Node] = []
     private var isSyncing = false
@@ -60,7 +75,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.style = .sourceList
         outline.rowSizeStyle = .small
         outline.floatsGroupRows = false
-        outline.indentationPerLevel = 8
+        outline.indentationPerLevel = 12
         outline.dataSource = self
         outline.delegate = self
         outline.onSelectAll = { [weak fm] in fm?.selectAllItems(nil) }
@@ -151,8 +166,43 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             Node(path: "", name: "Smart Folders", isGroup: true, children: smart),
             Node(path: "", name: "Tags", isGroup: true, children: tags),
         ]
+        building = true
         outline.reloadData()
-        groups.forEach { outline.expandItem($0) }
+        // Sections the user closed stay closed, also the next time the app opens.
+        let closed = Set(UserDefaults.standard.stringArray(forKey: Self.closedKey) ?? [])
+        groups.filter { !closed.contains($0.name) }.forEach { outline.expandItem($0) }
+        building = false
+    }
+
+    private var building = false
+    private static let closedKey = "treeClosedSections"
+
+    func outlineViewItemDidCollapse(_ notification: Notification) { noteSection(notification, closed: true) }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        noteSection(notification, closed: false)
+        // A folder opened by hand closes the others beside it, so the tree shows one branch at
+        // a level and stays short. The branch holding the open folder is never closed.
+        guard !isSyncing, !building, let node = notification.userInfo?["NSObject"] as? Node, !node.isGroup,
+              let parent = outline.parent(forItem: node) as? Node else { return }
+        let here = fm.activeTab.path
+        let others = (parent.children ?? []).filter { other in
+            other !== node && !other.isVirtual && outline.isItemExpanded(other) && !(here == other.path || here.hasPrefix(other.path == "/" ? "/" : other.path + "/"))
+        }
+        guard !others.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isSyncing = true
+            others.forEach { self.outline.collapseItem($0) }
+            self.isSyncing = false
+        }
+    }
+
+    private func noteSection(_ notification: Notification, closed: Bool) {
+        guard !building, let node = notification.userInfo?["NSObject"] as? Node, node.isGroup else { return }
+        var names = Set(UserDefaults.standard.stringArray(forKey: Self.closedKey) ?? [])
+        if closed { names.insert(node.name) } else { names.remove(node.name) }
+        UserDefaults.standard.set(names.sorted(), forKey: Self.closedKey)
     }
 
     @objc private func volumesChanged() {
@@ -293,9 +343,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-        guard let node = item as? Node, !node.isGroup else { return 24 }
-        return showPreviews && (node.previews?.isEmpty == false) ? max(24, previewSize + 6) : 24
+        let row = TreeText.rowHeight
+        guard let node = item as? Node, !node.isGroup else { return row }
+        return showPreviews && (node.previews?.isEmpty == false) ? max(row, previewSize + 6) : row
     }
+
+    /// The sidebar's text size changed: rows are measured and drawn again, open folders stay open.
+    func textSizeChanged() { reloadVisibleRows() }
 
     /// Looks up a folder's first 3 images in the background, then updates
     /// its row (only rows on screen ask, so this stays cheap).
@@ -586,6 +640,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         guard let node = item as? Node else { return nil }
         if node.isGroup {
             let cell = outlineView.makeView(withIdentifier: .init("group"), owner: self) as? NSTableCellView ?? makeGroupCell()
+            cell.textField?.font = .systemFont(ofSize: TreeText.size - 1.5, weight: .semibold)
             cell.textField?.stringValue = node.name
             return cell
         }
@@ -771,20 +826,25 @@ final class TreeCell: NSTableCellView {
     private var shownSize: CGFloat = 0
     private var tracking: NSTrackingArea?
 
-    private static let font = NSFont.systemFont(ofSize: 12.5)
-    private static let labelHeight: CGFloat = {
-        let probe = NSTextField(labelWithString: "Ag")
-        probe.font = font
-        return ceil(probe.fittingSize.height)
-    }()
+    private var shownTextSize: CGFloat = 0
+    private var labelHeight: CGFloat = 16
+    /// Takes the sidebar's text size (it can change while the row is on screen).
+    private func applyTextSize() {
+        let size = TreeText.size
+        guard size != shownTextSize else { return }
+        shownTextSize = size
+        let font = NSFont.systemFont(ofSize: size)
+        label.font = font
+        labelHeight = ceil(NSLayoutManager().defaultLineHeight(for: font)) + 1
+        icon.symbolConfiguration = .init(pointSize: size, weight: .regular)
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = Self.id
-        label.font = Self.font
         label.lineBreakMode = .byTruncatingMiddle
         icon.unregisterDraggedTypes() // drops go to the outline row
-        icon.symbolConfiguration = .init(pointSize: 12.5, weight: .regular)
+        applyTextSize()
         icon.contentTintColor = .secondaryLabelColor
         addSubview(icon)
         addSubview(label)
@@ -814,9 +874,11 @@ final class TreeCell: NSTableCellView {
     // [icon] name ………… [thumbs] [new-folder button]
     override func layout() {
         super.layout()
+        applyTextSize()
         let h = bounds.height
         func centred(_ side: CGFloat) -> CGFloat { ((h - side) / 2).rounded() }
-        icon.frame = NSRect(x: 2, y: centred(16), width: 16, height: 16)
+        let side = (shownTextSize * 1.28).rounded()
+        icon.frame = NSRect(x: 2, y: centred(side), width: side, height: side)
         // Room for the button is kept whether or not it exists yet, so
         // nothing moves when it appears.
         var right = bounds.width - 4 - 20
@@ -828,7 +890,8 @@ final class TreeCell: NSTableCellView {
         }
         if !thumbs.isEmpty { right -= 3 }
         // A drive's name sits a little higher, above its bar.
-        label.frame = NSRect(x: 23, y: centred(Self.labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - 23), height: Self.labelHeight)
+        let x = 7 + side
+        label.frame = NSRect(x: x, y: centred(labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - x), height: labelHeight)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -949,4 +1012,14 @@ final class TreeThumb: NSImageView {
         popover?.close()
         popover = nil
     }
+}
+
+/// The size of the names in the sidebar: set once, kept between launches.
+enum TreeText {
+    static let range: ClosedRange<CGFloat> = 10...18
+    static var size: CGFloat {
+        get { min(max(CGFloat(UserDefaults.standard.object(forKey: "treeTextSize") as? Double ?? 12.5), range.lowerBound), range.upperBound) }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "treeTextSize") }
+    }
+    static var rowHeight: CGFloat { ceil(size * 1.92) }
 }

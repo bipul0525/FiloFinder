@@ -82,6 +82,8 @@ enum MainMenu {
         let smaller = NSMenuItem(title: "Smaller Name Text", action: #selector(FM.textSmaller(_:)), keyEquivalent: "-")
         smaller.keyEquivalentModifierMask = [.command, .option]
         view.addItem(smaller)
+        view.addItem(withTitle: "Bigger Sidebar Text", action: #selector(FM.treeTextLarger(_:)), keyEquivalent: "")
+        view.addItem(withTitle: "Smaller Sidebar Text", action: #selector(FM.treeTextSmaller(_:)), keyEquivalent: "")
         view.addItem(.separator())
         let tree = NSMenuItem(title: "Folder Tree", action: #selector(FM.toggleTree(_:)), keyEquivalent: "s")
         tree.keyEquivalentModifierMask = [.command, .control]

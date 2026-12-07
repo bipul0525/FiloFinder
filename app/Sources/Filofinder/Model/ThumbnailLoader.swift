@@ -79,7 +79,19 @@ final class ThumbnailLoader {
     }
 
     private func key(_ path: String, _ pixels: Int) -> NSString {
-        "\(pixels)|\(path)" as NSString
+        versionLock.lock()
+        let version = versions[path] ?? 0
+        versionLock.unlock()
+        return "\(pixels)|\(version)|\(path)" as NSString
+    }
+
+    private var versions: [String: Int] = [:]
+    private let versionLock = NSLock()
+    /// The picture at `path` was changed in place: what was drawn of it before is not used again.
+    func forget(_ path: String) {
+        versionLock.lock()
+        versions[path, default: 0] += 1
+        versionLock.unlock()
     }
 
     /// SF_DATALESS from <sys/stat.h>.

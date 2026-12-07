@@ -527,6 +527,7 @@ extension DebugTests {
         let fmgr = FileManager.default
         let dir = fm.activeTab.path
         guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("settings: needs an empty folder → WRONG"); exit(1) }
+        let treeSize = TreeText.size, treeSaved = UserDefaults.standard.object(forKey: "treeTextSize")
         func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
         let s = SettingsWindow.shared
         let size = fm.textSize
@@ -540,6 +541,19 @@ extension DebugTests {
             ("settings: network thumbnails", { s.debugClick("network") }, { fm.networkThumbnails == !network }),
             ("settings: (as it was)", { s.debugClick("network") }, { fm.networkThumbnails == network }),
             ("settings: name text grows, and the window says the size", { s.debugText(larger: true) }, { fm.textSize == size + 1 && s.debugTextSize == "\(Int(size + 1)) pt" }),
+            ("settings: a sidebar section that is closed stays closed when the sidebar is built again", {
+                fm.debugTree.debugSection("Tags", open: false); fm.debugTree.debugRebuild()
+            }, { !fm.debugTree.debugSectionOpen("Tags") && fm.debugTree.debugSectionOpen("Locations") }),
+            ("settings: (open again)", { fm.debugTree.debugSection("Tags", open: true); fm.debugTree.debugRebuild() }, { fm.debugTree.debugSectionOpen("Tags") }),
+            ("settings: opening a folder in the tree", {}, { fm.debugTree.debugExpand("/Library"); return fm.debugTree.debugIsExpanded("/Library") }),
+            ("settings: closes the one open beside it, and the open folder stays where it is", { fm.debugTree.debugExpand("/System") },
+             { fm.debugTree.debugIsExpanded("/System") && !fm.debugTree.debugIsExpanded("/Library") && fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
+            ("settings: the sidebar's text has its own size, kept for next time", { s.debugTree(larger: true) },
+             { TreeText.size == floor(treeSize) + 1 && s.debugTreeSize == "\(Int(TreeText.size)) pt" && UserDefaults.standard.double(forKey: "treeTextSize") == Double(TreeText.size) }),
+            ("settings: (as it was)", {
+                if let saved = treeSaved { UserDefaults.standard.set(saved, forKey: "treeTextSize") } else { UserDefaults.standard.removeObject(forKey: "treeTextSize") }
+                fm.debugTree.textSizeChanged()
+            }, { TreeText.size == treeSize }),
             ("settings: (as it was)", { s.debugText(larger: false); s.close() }, { fm.textSize == size && !s.debugVisible }),
             ("newfile: New File makes an empty text file", { fm.newFile(nil) }, { !fm.ops.busy && ls() == ["untitled.txt"] && (fmgr.contents(atPath: dir + "/untitled.txt")?.isEmpty == true) }),
             ("newfile: a second one never replaces the first", { fm.window?.makeFirstResponder(fm.focusTarget); fm.newFile(nil) }, { !fm.ops.busy && ls().count == 2 && ls().contains("untitled.txt") }),
@@ -583,6 +597,7 @@ extension DebugTests {
         }
         let (w, h) = size(pic)
         var made = ""
+        var before: [String] = []
         let geo = dir + "/trip.jpg"
         debugOnTimeout = { log("inspector: \(i.title) | \(i.subtitle) | \(i.place) | \(i.sections) | text \(i.text) | suggest \(i.suggestedName) | biggest \(i.biggest) | headings \(pane.debugHeadings) | made \(made) | files \(ls())") }
         run([
@@ -596,8 +611,12 @@ extension DebugTests {
              { NSPasteboard.general.string(forType: .string) == pic }),
             ("inspector: one click copies the name, with or without its extension", { pane.copyStem() }, { NSPasteboard.general.string(forType: .string) == "IMG_7731" }),
             ("inspector: Copy Text", { pane.copyText() }, { NSPasteboard.general.string(forType: .string) == "Think different." }),
-            ("inspector: Rotate makes a new file, turned, and leaves the original", { pane.picture(.rotate) { made = $0 ?? "" } },
-             { !made.isEmpty && size(made) == (h, w) && size(pic) == (w, h) && ls().contains("IMG_7731 rotated.png") }),
+            ("inspector: Rotate turns the picture itself and makes no second file", { before = ls(); pane.picture(.rotate) { made = $0 ?? "" } },
+             { made == pic && size(pic) == (h, w) && ls() == before }),
+            ("inspector: three more turns bring it back as it was", {
+                made = ""
+                pane.picture(.rotate) { _ in pane.picture(.rotate) { _ in pane.picture(.rotate) { made = $0 ?? "" } } }
+            }, { made == pic && size(pic) == (w, h) && ls() == before }),
             ("inspector: Resize", { made = ""; pane.picture(.resize(maxSide: 300)) { made = $0 ?? "" } }, { !made.isEmpty && max(size(made).0, size(made).1) == 300 }),
             ("inspector: Convert and Make Smaller write the kind they say", { made = ""; pane.picture(.convert(to: "jpeg")) { _ in pane.picture(.compress) { made = $0 ?? "" } } },
              { made.hasSuffix("IMG_7731 smaller.jpg") && ls().contains("IMG_7731.jpg") && size(dir + "/IMG_7731.jpg") == (w, h) }),
