@@ -16,6 +16,14 @@ enum DiskAccess {
         return probes.contains { (try? fm.contentsOfDirectory(atPath: $0)) != nil }
     }
 
+    /// When the sheet was last put aside with Later. It is not shown again at launch for a week:
+    /// places that need the access say so themselves.
+    static var askedAt: Date? {
+        get { UserDefaults.standard.object(forKey: "diskAccessAskedAt") as? Date }
+        set { UserDefaults.standard.set(newValue, forKey: "diskAccessAskedAt") }
+    }
+    static var askedLately: Bool { askedAt.map { Date().timeIntervalSince($0) < 7 * 86_400 } ?? false }
+
     static var dontAskAgain: Bool {
         get { UserDefaults.standard.bool(forKey: "skipDiskAccessSheet") }
         set { UserDefaults.standard.set(newValue, forKey: "skipDiskAccessSheet") }
@@ -24,6 +32,7 @@ enum DiskAccess {
 
 final class DiskAccessSheet: NSWindowController {
     private var observer: NSObjectProtocol?
+    private var poll: Timer?
     private let dontAsk = NSButton(checkboxWithTitle: "Don’t show this again", target: nil, action: nil)
     var onGranted: () -> Void = {}
 
@@ -55,6 +64,7 @@ final class DiskAccessSheet: NSWindowController {
             2.  Turn on Filofinder in the Full Disk Access list.
                  (Not listed? Click +, then choose Filofinder.)
             3.  Come back — this window closes by itself.
+                 (If macOS offers “Quit & Reopen”, take it.)
             """, size: 12, color: .labelColor)
         steps.lineBreakMode = .byWordWrapping
         steps.maximumNumberOfLines = 6
@@ -100,11 +110,19 @@ final class DiskAccessSheet: NSWindowController {
             guard DiskAccess.isGranted else { return }
             self?.close(granted: true)
         }
+        // Also while System Settings is in front: the sheet goes the moment the switch takes effect.
+        poll = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard DiskAccess.isGranted else { return }
+            self?.close(granted: true)
+        }
     }
 
     private func close(granted: Bool) {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        poll?.invalidate()
+        poll = nil
+        if !granted { DiskAccess.askedAt = Date() }
         DiskAccess.dontAskAgain = dontAsk.state == .on
         if let window, let parent = window.sheetParent { parent.endSheet(window) }
         if granted { onGranted() }

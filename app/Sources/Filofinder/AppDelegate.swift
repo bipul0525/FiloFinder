@@ -73,17 +73,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Perf.mark("window shown")
         Perf.afterNextCommit("first commit")
         askForDiskAccessIfNeeded()
+        watchDiskAccess()
         Perf.mark("disk access checked")
         launched = true
         if let paths = pendingReveal { pendingReveal = nil; reveal(paths) }
     }
 
     private var accessSheet: DiskAccessSheet?
+    private var hadDiskAccess = false
+
+    /// Access switched on in System Settings at any time, not only from the welcome sheet, is
+    /// noticed when the app comes to the front: folders that were refused are read again.
+    private func watchDiskAccess() {
+        hadDiskAccess = DiskAccess.isGranted
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.hadDiskAccess, DiskAccess.isGranted else { return }
+            self.hadDiskAccess = true
+            // The welcome sheet, when it is up, says so itself.
+            guard self.accessSheet?.window?.sheetParent == nil else { return }
+            for controller in self.windows {
+                controller.refresh(nil)
+                UI.hud("Full Disk Access is on — every folder is available", in: controller.window)
+            }
+        }
+    }
 
     /// Filofinder browses the whole disk, so ask for Full Disk Access up front.
     private func askForDiskAccessIfNeeded() {
         let env = ProcessInfo.processInfo.environment
-        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, env["FILOFINDER_SNAPSHOT"] == nil, env["FILOFINDER_EDIT_TARGETS"] == nil, env["FILOFINDER_TEST"] == nil,
+        guard !DiskAccess.isGranted, !DiskAccess.dontAskAgain, !DiskAccess.askedLately, env["FILOFINDER_SNAPSHOT"] == nil, env["FILOFINDER_EDIT_TARGETS"] == nil, env["FILOFINDER_TEST"] == nil,
               let main = windows.first, let window = main.window else { return }
         let sheet = DiskAccessSheet()
         sheet.onGranted = { [weak main] in

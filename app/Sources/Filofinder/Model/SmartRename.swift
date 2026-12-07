@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import PDFKit
 import Vision
+import UniformTypeIdentifiers
 
 /// Suggests a better name for files whose names say nothing ("IMG_4032",
 /// "Screenshot 2026-…", "document (3)"), from what is in them. Rules
@@ -15,7 +16,8 @@ enum SmartRename {
         let patterns = [#"^(img|dsc|dscn|pxl|mvimg|vid|mov|photo|image|scan|doc|document|untitled|download|file|new)[ _-]?\(?\d*\)?$"#,
                         #"^screen ?shot[ _-].*"#, #"^screen recording[ _-].*"#, #"^[0-9a-f]{8}-[0-9a-f]{4}-.*"#, #"^\d{6,}$"#,
                         #"^(img|dsc|pxl|vid)[_-]\d+.*"#, #"^whatsapp (image|video) .*"#, #"^.*\(\d+\)$"#, #"^untitled.*"#,
-                        #"^[^a-z0-9]*(copy)?[^a-z0-9]*\d*[^a-z0-9]*$"#]
+                        #"^[^a-z0-9]*(copy)?[^a-z0-9]*\d*[^a-z0-9]*$"#,
+                        #"^(photo|image|img|pic|picture|video|scan|screenshot)[^a-z]*$"#]
         return patterns.contains { s.range(of: $0, options: .regularExpression) != nil }
     }
 
@@ -115,6 +117,16 @@ enum SmartRename {
         return (name, "Its own name, without the codes and dashes")
     }
 
+    /// What a file is and the day it was made ("Picture 2026-10-24"): a name of last resort.
+    static func dated(_ path: String) -> String? {
+        let url = URL(fileURLWithPath: path)
+        guard let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentTypeKey]), let made = values.creationDate else { return nil }
+        let type = values.contentType
+        let kind = type?.conforms(to: .image) == true ? "Picture" : type?.conforms(to: .audiovisualContent) == true ? "Video"
+            : type?.conforms(to: .pdf) == true || type?.conforms(to: .text) == true ? "Document" : "File"
+        return kind + " " + date(made)
+    }
+
     /// Words too broad to name a picture by.
     private static let broad: Set<String> = ["outdoor", "indoor", "people", "adult", "child", "structure", "land", "material", "clothing", "art",
                                              "animal", "plant", "sky", "machine", "tool", "document", "screenshot", "illustrations", "food",
@@ -130,7 +142,15 @@ enum SmartRename {
             .filter { !broad.contains($0.word) && !$0.word.hasSuffix(" other") }
         // A word that is part of a longer one says less ("sky" beside "night sky").
         let specific = seen.filter { a in !seen.contains { $0.word != a.word && $0.word.contains(a.word) } }
-        guard let first = specific.first else { return nil }
+        guard let first = specific.first else {
+            // Nothing it can name exactly: the kind of picture, at least.
+            let words = Set((request.results ?? []).filter { $0.confidence >= 0.08 }.map { $0.identifier.lowercased() })
+            let drawn = words.contains("illustrations") || words.contains("art")
+            let person = words.contains("people") || words.contains("adult")
+            if drawn { return (person ? "Illustration of a person" : "Illustration", false) }
+            if person { return ("Picture of a person", false) }
+            return nil
+        }
         // A second word only when the classifier is about as sure of it as of the first.
         let kept = specific.prefix(2).filter { $0.confidence >= first.confidence * 0.8 }
         let name = kept.map(\.word).joined(separator: ", ")
@@ -142,6 +162,19 @@ enum SmartRename {
     static func plan(_ paths: [String]) -> [BatchRename.Change] {
         var used: [String: Int] = [:]
         var changes: [BatchRename.Change] = []
+        // Reading the files is the slow part: several at once, then the names in order.
+        let lock = NSLock()
+        var found: [String: (name: String, reason: String, sure: Bool)?] = [:]
+        let toRead = paths.filter { path in
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+            let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            return !isDir.boolValue && (isMeaningless(stem) || cleaned(stem) == nil)
+        }
+        DispatchQueue.concurrentPerform(iterations: toRead.count) { i in
+            let s = suggest(toRead[i])
+            lock.lock(); found[toRead[i]] = s; lock.unlock()
+        }
         for path in paths {
             let old = (path as NSString).lastPathComponent
             let ns = old as NSString
@@ -152,27 +185,23 @@ enum SmartRename {
                 changes.append(.init(path: path, old: old, new: old, reason: "Folders are left as they are"))
                 continue
             }
-            guard isMeaningless(stem) else {
-                // The name says something: at most a cleaner way of writing it, for the user to take or leave.
-                if let clean = cleaned(stem) {
-                    let key = (path as NSString).deletingLastPathComponent + "/" + clean.name.lowercased() + ext.lowercased()
-                    used[key, default: 0] += 1
-                    let name = used[key] == 1 ? clean.name : "\(clean.name) \(used[key]!)"
-                    changes.append(.init(path: path, old: old, new: name + ext, reason: clean.reason, unsure: true))
-                } else {
-                    changes.append(.init(path: path, old: old, new: old, reason: "Its name already says something"))
-                }
-                continue
+            let empty = isMeaningless(stem)
+            func offer(_ suggestion: String, _ reason: String, unsure: Bool) -> Bool {
+                guard (suggestion + ext).lowercased() != old.lowercased() else { return false }
+                // Two files with the same suggestion get a number.
+                let key = (path as NSString).deletingLastPathComponent + "/" + suggestion.lowercased() + ext.lowercased()
+                used[key, default: 0] += 1
+                let name = used[key] == 1 ? suggestion : "\(suggestion) \(used[key]!)"
+                changes.append(.init(path: path, old: old, new: name + ext, reason: reason, unsure: unsure))
+                return true
             }
-            guard let found = suggest(path) else {
-                changes.append(.init(path: path, old: old, new: old, reason: "Not sure: nothing in it suggests a name"))
-                continue
-            }
-            // Two files with the same suggestion get a number.
-            let key = (path as NSString).deletingLastPathComponent + "/" + found.name.lowercased() + ext.lowercased()
-            used[key, default: 0] += 1
-            let name = used[key] == 1 ? found.name : "\(found.name) \(used[key]!)"
-            changes.append(.init(path: path, old: old, new: name + ext, reason: "From " + found.reason, unsure: !found.sure))
+            // A name that says something, messily: a cleaner way of writing it.
+            if !empty, let clean = cleaned(stem), offer(clean.name, clean.reason, unsure: true) { continue }
+            // What is in the file. Taken by default only when the name says nothing and the rules are sure.
+            if let found = found[path] ?? nil, offer(found.name, "From " + found.reason, unsure: !found.sure || !empty) { continue }
+            // Nothing in it to go on: at least what it is and when it was made.
+            if empty, let name = dated(path), offer(name, "From the day it was made: nothing in it suggests a name", unsure: true) { continue }
+            changes.append(.init(path: path, old: old, new: old, reason: empty ? "Not sure: nothing in it suggests a name" : "Its name already says something"))
         }
         return BatchRename.check(changes)
     }
