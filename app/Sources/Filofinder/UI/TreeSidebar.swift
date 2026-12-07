@@ -12,6 +12,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var children: [Node]?
         /// A background listing of this folder's subfolders is under way.
         var loading = false
+        /// Not a folder on disk: a tag's results or a saved search.
+        var isVirtual: Bool {
+            path.hasPrefix("tag:") || path.hasPrefix("smart:") || path.hasPrefix("drive:") || path == "storage:" || path.hasPrefix("cloud:")
+        }
+        /// The cloud account this row stands for, if any.
+        var cloudID: String? { path.hasPrefix("cloud:") && path != "cloud:add" ? String(path.dropFirst(6)) : nil }
+        /// The drive this row stands for (Locations), if any.
+        var driveID: String?
         /// First few images inside (folder previews); nil until looked up.
         var previews: [String]?
         init(path: String, name: String, symbol: String = "folder", isGroup: Bool = false, children: [Node]? = nil) {
@@ -25,6 +33,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     private unowned let fm: FileManagerWindowController
     private let outline = TreeOutlineView()
+    private let backdrop = BackdropView(inSidebar: true)
+    var debugBackdropOn: Bool { !backdrop.isHidden }
     private var groups: [Node] = []
     private var isSyncing = false
 
@@ -64,6 +74,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         scroll.autohidesScrollers = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
+        // The user's picture, if it runs behind the tree too.
+        addSubview(backdrop)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor), backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor), backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         addSubview(header)
         addSubview(scroll)
         NSLayoutConstraint.activate([
@@ -84,9 +100,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         updatePreviewButtons()
         buildGroups()
-        let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(self, selector: #selector(volumesChanged), name: NSWorkspace.didMountNotification, object: nil)
-        ws.addObserver(self, selector: #selector(volumesChanged), name: NSWorkspace.didUnmountNotification, object: nil)
+        // Drives coming and going, and drives added to or taken out of the index.
+        NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: DriveRegistry.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cloudChanged), name: CloudAccounts.changed, object: nil)
+        outline.menuProvider = { [weak self] row in self?.menu(forRow: row) }
     }
 
     @available(*, unavailable)
@@ -103,19 +120,35 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         favorites.insert(Node(path: "/Applications", name: "Applications", symbol: "square.grid.3x3"), at: 1)
 
-        var locations = [Node(path: "/", name: volumeName("/"), symbol: "internaldrive")]
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsRemovableKey, .volumeIsLocalKey]
-        for url in fmgr.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] where url.path != "/" {
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            let symbol = values?.volumeIsLocal == false ? "network" : values?.volumeIsRemovable == true ? "externaldrive" : "internaldrive"
-            locations.append(Node(path: url.path, name: values?.volumeLocalizedName ?? url.lastPathComponent, symbol: symbol))
+        var locations = [Node(path: "storage:", name: "Storage", symbol: "chart.pie", children: []),
+                         Node(path: "/", name: volumeName("/"), symbol: "internaldrive")]
+        let registry = DriveRegistry.shared
+        for drive in registry.drives where registry.isConnected(drive.id) && drive.kind != .startup {
+            let symbol = drive.kind == .network ? "network" : drive.kind == .external ? "externaldrive" : "internaldrive"
+            let node = Node(path: drive.root, name: drive.name, symbol: symbol)
+            node.driveID = drive.id
+            locations.append(node)
+        }
+        // Drives in the search index that are not plugged in: still listed,
+        // so what is on them can be looked up.
+        for drive in registry.remembered {
+            let node = Node(path: "drive:" + drive.id, name: drive.name, symbol: "externaldrive.badge.xmark", children: [])
+            node.driveID = drive.id
+            locations.append(node)
         }
         let trash = (Tab.home as NSString).appendingPathComponent(".Trash")
         locations.append(Node(path: trash, name: "Trash", symbol: "trash", children: []))
         let tags = Tags.colors.map { Node(path: Tags.path(for: $0.name), name: $0.name, symbol: "circle.fill", children: []) }
+        // Saved searches over the disk index.
+        let smart = SmartFolder.allCases.map { Node(path: "smart:" + $0.rawValue, name: $0.title, symbol: $0.symbol, children: []) }
+        // Cloud accounts, and the way to connect one.
+        var cloud = CloudAccounts.shared.accounts.map { Node(path: "cloud:" + $0.id, name: $0.name, symbol: "cloud", children: []) }
+        cloud.append(Node(path: "cloud:add", name: "Add Cloud Storage…", symbol: "plus.circle", children: []))
         groups = [
             Node(path: "", name: "Favorites", isGroup: true, children: favorites),
             Node(path: "", name: "Locations", isGroup: true, children: locations),
+            Node(path: "", name: "Cloud", isGroup: true, children: cloud),
+            Node(path: "", name: "Smart Folders", isGroup: true, children: smart),
             Node(path: "", name: "Tags", isGroup: true, children: tags),
         ]
         outline.reloadData()
@@ -125,6 +158,80 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     @objc private func volumesChanged() {
         buildGroups()
         update()
+    }
+
+    /// Accounts were added, renamed or removed (not: their usage was counted).
+    @objc private func cloudChanged() {
+        let shown = groups.first { $0.name == "Cloud" }?.children?.compactMap { n in n.cloudID.map { $0 + n.name } } ?? []
+        guard shown != CloudAccounts.shared.accounts.map({ $0.id + $0.name }) else { return }
+        buildGroups()
+        update()
+    }
+
+    // MARK: Drive menu
+
+    /// Right-click on a drive: whether search covers it; forget it when it is gone.
+    func menu(forRow row: Int) -> NSMenu? {
+        guard let node = outline.item(atRow: row) as? Node, let id = node.driveID else { return nil }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            return item
+        }
+        if node.path.hasPrefix("drive:") {
+            _ = add("Search “\(node.name)”", #selector(searchDrive(_:)))
+            menu.addItem(.separator())
+            _ = add("Forget This Drive", #selector(forgetDrive(_:)))
+        } else {
+            _ = add("Search “\(node.name)”", #selector(searchDrive(_:)))
+            _ = add("See What’s Using Space", #selector(spaceOnDrive(_:)))
+            let include = add("Include in Search", #selector(toggleIndexed(_:)))
+            include.state = IndexService.shared.isIndexed(id) ? .on : .off
+            menu.addItem(.separator())
+            _ = add("Eject", #selector(eject(_:)))
+        }
+        return menu
+    }
+
+    @objc private func searchDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        // Searching a drive is how it gets into the index.
+        if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
+        fm.showSearch(drive: id)
+    }
+
+    @objc private func spaceOnDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        if !IndexService.shared.isIndexed(id) { IndexService.shared.setIndexed(id, true) }
+        fm.showStorage(nil)
+    }
+
+    @objc private func eject(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let drive = DriveRegistry.shared.drive(id) else { return }
+        let window = self.window
+        Eject.eject(drive) { problem in
+            guard let problem, let window else {
+                UI.hud("“\(drive.name)” can be unplugged", in: window)
+                return
+            }
+            // Naming what is in the way is the whole help: say it where it cannot be missed.
+            let alert = NSAlert()
+            alert.messageText = "“\(drive.name)” was not ejected"
+            alert.informativeText = problem
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    @objc private func toggleIndexed(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        IndexService.shared.setIndexed(id, !IndexService.shared.isIndexed(id))
+    }
+
+    @objc private func forgetDrive(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        IndexService.shared.forgetDrive(id)
     }
 
     @objc private func refreshTree() {
@@ -292,8 +399,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// it reaches one that isn't, it has the rest of the way listed in the
     /// background and reports `complete: false`.
     private func reveal(_ path: String) -> (node: Node?, complete: Bool) {
-        let roots = groups.filter { $0.name != "Tags" }.flatMap { $0.children ?? [] }
-            .filter { $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
+        let roots = groups.flatMap { $0.children ?? [] }
+            .filter { !$0.isVirtual && $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
         // Deepest match wins; Favorites win ties (they're listed first).
         guard var node = roots.reduce(nil as Node?, { best, n in
             guard let best else { return n }
@@ -418,7 +525,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var expanded: [Node] = []
         func collect(_ n: Node) {
             guard let known = n.children else { return }
-            if !n.isGroup, n.symbol != "trash", Tags.tag(fromPath: n.path) == nil { expanded.append(n) }
+            if !n.isGroup, n.symbol != "trash", !n.isVirtual { expanded.append(n) }
             for c in known where outline.isItemExpanded(c) { collect(c) }
         }
         groups.forEach(collect)
@@ -498,10 +605,26 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8)
             cell.imageView?.contentTintColor = nil
         }
-        cell.canAddFolder = Tags.tag(fromPath: node.path) == nil
-        cell.toolTip = node.path
+        cell.canAddFolder = !node.isVirtual
+        let offline = node.path.hasPrefix("drive:")
+        cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : node.path
+        if let account = node.cloudID.flatMap({ CloudAccounts.shared.account($0) }) {
+            cell.toolTip = CloudProvider.named(account.provider).title + " · drop files here to upload"
+        } else if node.path == "cloud:add" {
+            cell.toolTip = "Connect Cloudflare R2, Backblaze B2, another S3 service, or a WebDAV server"
+        }
+        // Drives show how full they are.
+        let registry = DriveRegistry.shared
+        let drive = node.path == "/" ? registry.drives.first { $0.kind == .startup } : node.driveID.flatMap { registry.drive($0) }
+        if let drive, drive.capacity > 0 {
+            cell.usage = CGFloat(drive.used) / CGFloat(drive.capacity)
+            if !offline { cell.toolTip = "\(Storage.text(drive.available)) free of \(Storage.text(drive.capacity))" }
+        } else {
+            cell.usage = nil
+        }
+        cell.alphaValue = offline ? 0.55 : 1
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
-        let previewable = showPreviews && Tags.tag(fromPath: node.path) == nil && node.symbol != "trash"
+        let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
         cell.setPreviews(previewable ? (node.previews ?? []) : [], size: previewSize)
         if previewable && node.previews == nil { loadPreviews(for: node) }
         return cell
@@ -528,12 +651,25 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
         guard let node = item as? Node, !node.isGroup else { return [] }
+        // Onto a cloud account: upload. Other rows that are not folders take nothing.
+        if node.cloudID != nil {
+            outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return DragDrop.paths(from: info).isEmpty ? [] : .copy
+        }
+        guard !node.isVirtual else { return [] }
         outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
         return DragDrop.operation(for: info, into: node.path)
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let node = item as? Node, !node.isGroup else { return false }
+        if let id = node.cloudID {
+            let paths = DragDrop.paths(from: info)
+            guard !paths.isEmpty else { return false }
+            fm.uploadToCloud(paths, account: id)
+            return true
+        }
+        guard !node.isVirtual else { return false }
         return DragDrop.perform(info, into: node.path, fm: fm)
     }
 
@@ -542,7 +678,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// Test hook: selects `row` exactly as a click does (same delegate path).
     func debugClick(row: Int) {
         outline.selectRowIndexes([row], byExtendingSelection: false)
+        #if DEBUG
         FileHandle.standardError.write(Data("[tree] selected row \(row) (\((outline.item(atRow: row) as? Node)?.path ?? "?"))\n".utf8))
+        #endif
     }
 
     #if DEBUG
@@ -556,9 +694,34 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     #endif
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
+        #if DEBUG
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
+        #endif
         guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
         if node.symbol == "trash" { fm.openTrash(nil); return }
+        if node.path == "storage:" {
+            fm.showStorage(nil)
+            update()
+            return
+        }
+        if node.path.hasPrefix("cloud:") {
+            fm.showCloud(account: node.cloudID)
+            update()
+            return
+        }
+        if node.path.hasPrefix("drive:") {
+            // A drive that is not plugged in: search what is remembered of it.
+            if let id = node.driveID { fm.showSearch(drive: id) }
+            update()
+            return
+        }
+        if node.path.hasPrefix("smart:") {
+            // A saved search opens the search panel; the highlight goes
+            // back to the folder that is actually open.
+            if let smart = SmartFolder(rawValue: String(node.path.dropFirst(6))) { fm.showSmartFolder(smart) }
+            update()
+            return
+        }
         fm.navigate(to: node.path)
     }
 }
@@ -567,7 +730,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 /// folder", including right after a folder was clicked here.
 final class TreeOutlineView: NSOutlineView {
     var onSelectAll: () -> Void = {}
+    /// The context menu for a row, if it has one.
+    var menuProvider: (Int) -> NSMenu? = { _ in nil }
     override func selectAll(_ sender: Any?) { onSelectAll() }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        return row >= 0 ? menuProvider(row) : nil
+    }
 }
 
 /// Tree row: icon, name, folder-preview thumbnails and captools' hover-only
@@ -583,6 +753,14 @@ final class TreeCell: NSTableCellView {
     var onNewFolder: (() -> Void)?
     var canAddFolder = true {
         didSet { addButton?.isEnabled = canAddFolder }
+    }
+    /// A drive's row: how full it is (0…1), drawn as a thin bar under the name.
+    var usage: CGFloat? {
+        didSet {
+            guard usage != oldValue else { return }
+            needsLayout = true
+            needsDisplay = true
+        }
     }
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
@@ -649,7 +827,21 @@ final class TreeCell: NSTableCellView {
             right -= shownSize + 3
         }
         if !thumbs.isEmpty { right -= 3 }
-        label.frame = NSRect(x: 23, y: centred(Self.labelHeight), width: max(0, right - 23), height: Self.labelHeight)
+        // A drive's name sits a little higher, above its bar.
+        label.frame = NSRect(x: 23, y: centred(Self.labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - 23), height: Self.labelHeight)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let usage else { return }
+        let track = NSRect(x: 24, y: 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
+        NSColor.labelColor.withAlphaComponent(0.13).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
+        var fill = track
+        fill.size.width = max(2.5, track.width * min(1, usage))
+        // Nearly full is worth a glance.
+        (usage > 0.9 ? NSColor.systemOrange : NSColor.secondaryLabelColor).setFill()
+        NSBezierPath(roundedRect: fill, xRadius: 1.25, yRadius: 1.25).fill()
     }
 
     @objc private func add() { onNewFolder?() }

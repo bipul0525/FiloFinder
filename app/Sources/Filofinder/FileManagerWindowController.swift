@@ -64,8 +64,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         set { UserDefaults.standard.set(newValue, forKey: "showPreview") }
     }
     private var showHidden = false
-    private var sortField: SortField = .name
-    private var sortDescending = false
+    var hiddenShown: Bool { showHidden }
+
+    /// The sort order of the folder a tab shows (remembered per folder).
+    func sort(for tab: Tab) -> Sorting.Choice { Sorting.choice(for: tab.path) }
 
     // MARK: Views
 
@@ -73,6 +75,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private var tabBar: TabBarView!
     private var breadcrumbs: BreadcrumbBar!
     private var tree: TreeSidebar!
+    var debugTree: TreeSidebar { tree }
     private var leftPane: PaneView!
     // The right pane and the preview pane are built the first time they are
     // shown. Most launches never show them, and every view built before the
@@ -207,6 +210,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             DispatchQueue.main.async { self?.appearanceChanged() }
         }
 
+        NotificationCenter.default.addObserver(forName: Updater.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.toolbar.update()
+        }
+
+        // Something changed deeper down: the sizes of the folders on screen follow.
+        NotificationCenter.default.addObserver(forName: IndexService.changed, object: nil, queue: .main) { [weak self] note in
+            self?.indexChanged(paths: note.userInfo?["paths"] as? [String])
+        }
+
         // Tags changed (context menu): refresh dots everywhere.
         NotificationCenter.default.addObserver(forName: Tags.changed, object: nil, queue: .main) { [weak self] _ in
             Tags.clearCache()
@@ -259,6 +271,133 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if !tree.isHidden, tree.frame.width < 80 || abs(tree.frame.width - treeWidth) > 1 {
             split.setPosition(min(max(treeWidth, 80), 540), ofDividerAt: 0)
         }
+    }
+
+    /// A page takes the whole file area: under the tabs and the path bar,
+    /// beside the folder tree (which stays, so another place is one click
+    /// away). Its top is the tree's top, so the two line up at any width.
+    private func pinPage(_ page: NSView) {
+        guard let content = window?.contentView else { return }
+        content.addSubview(page)
+        // The left edge follows the tree's width by hand: a constraint to
+        // the split view's pane would let the page push the divider.
+        let leading = page.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: pageInset)
+        pageLeading.append(leading)
+        NSLayoutConstraint.activate([
+            leading, page.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            page.topAnchor.constraint(equalTo: split.topAnchor), page.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+    }
+
+    /// What the path bar says while a page covers the files (nil: a folder is showing).
+    var pageTitle: [String]? {
+        if storageBuilt, !storagePage.isHidden { return ["Storage"] }
+        if archiveBuilt, !archivePage.isHidden { return ["Free Up Space"] }
+        if cloudBuilt, !cloudPage.isHidden { return ["Cloud"] + (cloudPage.account.map { [$0.name] } ?? []) }
+        return nil
+    }
+    /// A page opened, closed or changed what it shows.
+    func pageChanged() {
+        guard !applyingPage else { return }
+        notePage()
+        pageRefresh()
+    }
+
+    // A page belongs to the tab it was opened in: it is a place in that tab's history, so Back
+    // leaves it, Forward returns to it, and other tabs keep showing their folders.
+    private var applyingPage = false
+    /// The page on screen, as a place (nil: the files are showing).
+    private var visiblePage: String? {
+        if storageBuilt, !storagePage.isHidden { return storagePage.location }
+        if archiveBuilt, !archivePage.isHidden { return Tab.freeUpPage }
+        if cloudBuilt, !cloudPage.isHidden {
+            return cloudPage.account.map { [Tab.cloudPage, $0.id].joined(separator: Tab.pageSeparator) } ?? Tab.cloudPage
+        }
+        return nil
+    }
+    /// The pages changed on their own (a click inside one, its close button): the tab went there.
+    private func notePage() {
+        let tab = activeTab, now = visiblePage
+        guard now != tab.page else { return }
+        tab.back.append(tab.page ?? tab.path)
+        tab.forward.removeAll()
+        tab.page = now
+    }
+    private func pageRefresh() {
+        breadcrumbs.update()
+        tabBar.update()
+        toolbar.update()
+        window?.title = activeTab.name
+    }
+    /// Several pages open and close in `body`: count it as one step.
+    private func changingPage(_ body: () -> Void) {
+        if applyingPage { body(); return }
+        applyingPage = true
+        body()
+        applyingPage = false
+        notePage()
+        pageRefresh()
+    }
+    /// Puts on screen what the tab says (after Back, Forward or a change of tab).
+    private func showPage(_ page: String?) {
+        applyingPage = true
+        defer { applyingPage = false }
+        let parts = page?.components(separatedBy: Tab.pageSeparator) ?? []
+        let kind = parts.first
+        if kind != Tab.storagePage, storageBuilt { storagePage.close() }
+        if kind != Tab.freeUpPage, archiveBuilt { archivePage.close() }
+        if kind != Tab.cloudPage, cloudBuilt { cloudPage.close() }
+        if kind != nil { searchPanel.close() }
+        switch kind {
+        case Tab.storagePage:
+            if parts.count == 3 { storagePage.open(place: parts[1], path: parts[2]) } else { storagePage.open() }
+        case Tab.freeUpPage:
+            if archivePage.isHidden { archivePage.open() }
+        case Tab.cloudPage:
+            if parts.count == 2 { cloudPage.open(account: parts[1]) } else { cloudPage.openForm() }
+        default: break
+        }
+        // What could not be shown (a drive or account that is gone) is not kept as the place.
+        activeTab.page = visiblePage
+        pageRefresh()
+    }
+    /// Back and Forward: a folder or a page.
+    private func move(_ tab: Tab, to place: String, done: @escaping () -> Void) {
+        if Tab.isPage(place) {
+            done()
+            tab.page = place
+            refreshAll()
+        } else if tab.page != nil, place == tab.path, tab.listing != nil {
+            done()
+            tab.page = nil
+            refreshAll()
+        } else {
+            go(tab, to: place) {
+                done()
+                tab.page = nil
+            }
+        }
+    }
+    var debugCrumbs: [String] { breadcrumbs.debugCrumbs }
+
+    private var pageLeading: [NSLayoutConstraint] = []
+    /// Where the file area starts, from the window's left edge.
+    private var pageInset: CGFloat {
+        guard let content = window?.contentView else { return 0 }
+        return max(0, panes.convert(panes.bounds, to: content).minX)
+    }
+
+    /// Closes whichever page is open (going to a folder shows the files again).
+    func closePages() {
+        changingPage {
+            if storageBuilt { storagePage.close() }
+            if archiveBuilt { archivePage.close() }
+            if cloudBuilt { cloudPage.close() }
+        }
+    }
+    private var storageBuilt = false, archiveBuilt = false, cloudBuilt = false
+    var pageIsOpen: Bool {
+        (storageBuilt && !storagePage.isHidden) || (archiveBuilt && !archivePage.isHidden) || (cloudBuilt && !cloudPage.isHidden)
     }
 
     private func pin(_ v: NSView, to parent: NSView) {
@@ -328,6 +467,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     func refreshAll() {
+        if !applyingPage, activeTab.page != visiblePage { showPage(activeTab.page) }
         updateWatchers()
         // captools: split view hides the tab bar, breadcrumbs, tree and
         // preview pane; each pane gets its own header and status bar.
@@ -366,6 +506,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     #if DEBUG
     func debugTreeRows() -> String { tree.debugRows() }
     var debugPanel: FilePanel { panel }
+    var debugSelectedText: String? { leftPane.footer.debugSelectedText }
+    var debugInspector: PreviewPaneView { preview }
+    var debugSelectedSize: String { leftPane.footer.debugSelectedSize }
+    func debugRefreshStatus() { updateStatus() }
+    var debugToolbar: ToolbarView { toolbar }
 
     func debugDumpLayout() -> String {
         func f(_ v: NSView) -> String { "\(type(of: v)) hidden=\(v.isHidden) frame=\(v.frame)" }
@@ -385,6 +530,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     /// Divider drags and window resizes move the panes; keep the cluster aligned.
     func splitViewDidResizeSubviews(_ notification: Notification) {
         toolbar?.positionCluster(animated: false)
+        let inset = pageInset
+        for c in pageLeading where c.constant != inset { c.constant = inset }
         // Remember widths the user sets by dragging (visible panels only).
         guard (notification.object as? NSSplitView) === split, !restoringWidths else { return }
         if let tree, !tree.isHidden, tree.frame.width >= 80 { treeWidth = tree.frame.width }
@@ -431,6 +578,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let ready = DispatchSemaphore(value: 0)
         /// Main thread only: the result has been applied (or dropped).
         var delivered = false
+        /// Folder sizes were filled in from the disk index.
+        var sized = false
     }
 
     /// Lists `path` (default: the tab's folder) off the main thread. A newer
@@ -452,7 +601,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tab.generation += 1
         let gen = tab.generation
         let started = CACurrentMediaTime()
-        let hidden = showHidden, field = sortField, desc = sortDescending, query = target == nil ? tab.query : ""
+        let sort = Sorting.choice(for: (path as NSString).standardizingPath)
+        let hidden = showHidden, field = sort.field, desc = sort.descending, query = target == nil ? tab.query : ""
         let shown = quiet && target == nil ? tab.listing : nil
         if !quiet {
             tab.loading = true
@@ -469,6 +619,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             guard !loaded.delivered, let result = loaded.result else { return }
             loaded.delivered = true
             guard let self, gen == tab.generation else { return }
+            if !loaded.sized, path.hasPrefix("/"), IndexService.shared.hasIndex, let listing = try? result.get() {
+                // The index was busy while the folder was read: ask again, off the main thread.
+                DispatchQueue.main.async { [weak self] in
+                    if tab.listing === listing { self?.refreshSizes(tab, listing) }
+                }
+            }
             self.finishLoad(tab, path: path, isNavigation: target != nil, result: result, change: loaded.change, shown: shown,
                             isNetwork: loaded.isNetwork, view: (field, desc, query), keepSelection: keepSelection,
                             started: started, onSuccess: onSuccess)
@@ -478,6 +634,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                 // Tag tabs list Spotlight results instead of a folder.
                 let l = try Tags.tag(fromPath: path).map { listPaths(paths: Tags.search($0), title: path, showHidden: hidden) }
                     ?? listDir(path: path, showHidden: hidden, backend: .bulk)
+                // How much each folder holds, when the disk index knows.
+                // Opening a folder never waits for the index: if it is busy
+                // this instant, the sizes follow a moment later.
+                if path.hasPrefix("/") { loaded.sized = IndexService.shared.fillSizes(l, wait: false) != 0 }
                 if field != .name || desc || !query.isEmpty { l.setView(field: field, descending: desc, query: query) }
                 return l
             }
@@ -506,8 +666,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             // against the old order.
             var change = change
             let query = isNavigation ? "" : tab.query
-            if view.field != sortField || view.descending != sortDescending || view.query != query {
-                listing.setView(field: sortField, descending: sortDescending, query: query)
+            let sort = Sorting.choice(for: listing.path())
+            if view.field != sort.field || view.descending != sort.descending || view.query != query {
+                listing.setView(field: sort.field, descending: sort.descending, query: query)
                 change = nil
             }
             // A quiet refresh of the listing that is still on screen.
@@ -540,7 +701,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             tab.accessDenied = false
             tab.isNetwork = isNetwork
             if !keepSelection { tab.selection = [] }
-            if isNavigation { tab.query = "" }
+            if isNavigation {
+                tab.query = ""
+                Recents.note(listing.path())
+            }
             onSuccess?()
             tab.listing = listing
             tab.path = listing.path()
@@ -584,6 +748,14 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func navigate(to path: String) {
         let tab = activeTab
         let target = (path as NSString).standardizingPath
+        if let page = tab.page {
+            // Leaving a page for a folder: the page is the place to come back to.
+            tab.back.append(page)
+            tab.forward.removeAll()
+            tab.page = nil
+            if target == tab.path { refreshAll() } else { go(tab, to: target) {} }
+            return
+        }
         guard target != tab.path else { return }
         let from = tab.path
         go(tab, to: target) {
@@ -785,7 +957,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         navigate(to: Tab.trashPath)
     }
     @objc func redoAction(_ sender: Any?) { notYet("Redo arrives in a later build") }
-    @objc func createZip(_ sender: Any?) { notYet("Create ZIP arrives in v0.2") }
+    /// Compress the selection into one ZIP next to it.
+    @objc func createZip(_ sender: Any?) {
+        guard let paths = requireSelection() else { return }
+        let dest = activeTab.isVirtual ? (paths[0] as NSString).deletingLastPathComponent : activeTab.path
+        ops.compress(paths, into: dest)
+    }
 
     // MARK: File operations (FileOps → Rust core)
 
@@ -809,6 +986,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @objc func newFolder(_ sender: Any?) { if requireRealFolder() { ops.newFolder(in: activeTab.path) } }
+    @objc func newFile(_ sender: Any?) { if requireRealFolder() { ops.newFile(in: activeTab.path) } }
+    @objc func openInTerminal(_ sender: Any?) { if requireRealFolder() { ContextMenuBuilder.terminal(at: activeTab.path) } }
     @objc func copyItems(_ sender: Any?) { if let p = requireSelection() { ops.copy(p); panel.reloadVisible(); toolbar.update() } }
     @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPaneIfBuilt?.panel.reloadVisible(); toolbar.update() } }
     @objc func pasteItems(_ sender: Any?) { if requireRealFolder() { ops.paste(into: activeTab.path) } }
@@ -837,6 +1016,140 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let paths = selectedPaths()
         guard paths.count == 1 else { NSSound.beep(); return }
         ops.rename(paths[0])
+    }
+
+    // MARK: Info, renaming, sharing, text
+
+    /// ⌘I: what there is to know about the selection (or the open folder).
+    @objc func getInfo(_ sender: Any?) {
+        let paths = selectedPaths()
+        InfoPanel.shared.show(paths.isEmpty && !activeTab.isVirtual ? [activeTab.path] : paths, near: window)
+    }
+
+    /// Rename several items by a rule (one item: the ordinary rename).
+    @objc func renameItems(_ sender: Any?) {
+        let paths = selectedPaths()
+        if paths.count == 1 { ops.rename(paths[0]); return }
+        guard paths.count > 1 else { NSSound.beep(); return }
+        rename(paths, smart: false)
+    }
+
+    func rename(_ paths: [String], smart: Bool) {
+        renameSheet = RenameSheet.show(paths, smart: smart, fm: self)
+    }
+
+    /// Names suggested from what is in the files.
+    @objc func smartRename(_ sender: Any?) {
+        let paths = selectedPaths()
+        guard !paths.isEmpty else { NSSound.beep(); return }
+        rename(paths, smart: true)
+    }
+
+    private(set) weak var renameSheet: RenameSheet?
+
+    /// The system's share menu (AirDrop, Mail, Messages…) for the selection.
+    @objc func shareSelection(_ sender: Any?) {
+        let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
+        guard !urls.isEmpty, let view = window?.contentView else { NSSound.beep(); return }
+        let anchor = (sender as? NSView) ?? view
+        let rect = sender is NSView ? anchor.bounds : NSRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        NSSharingServicePicker(items: urls).show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
+    /// Copies the text found in the selected pictures and PDFs.
+    @objc func copyText(_ sender: Any?) { copyText(from: selectedPaths()) }
+
+    func copyText(from paths: [String], done: ((String) -> Void)? = nil) {
+        let readable = paths.filter(TextReader.canRead)
+        guard !readable.isEmpty else { UI.hud("Text can be copied from pictures and PDFs", in: window); return }
+        setActivity("Reading text…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let text = readable.map { TextReader.lines(in: $0).joined(separator: "\n") }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.setActivity(nil)
+                if text.isEmpty {
+                    UI.hud("No text was found", in: self.window)
+                } else {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    let lines = text.split(whereSeparator: \.isNewline).count
+                    UI.hud("Copied \(lines) \(lines == 1 ? "line" : "lines") of text", in: self.window)
+                }
+                done?(text)
+            }
+        }
+    }
+
+    /// ⌥⌘Z: what can be undone, newest first; choosing one undoes back to it.
+    @objc func showUndoHistory(_ sender: Any?) {
+        let menu = NSMenu()
+        let stack = ops.undoStack
+        if stack.isEmpty {
+            menu.addItem(withTitle: "Nothing to undo", action: nil, keyEquivalent: "")
+        } else {
+            menu.addItem(withTitle: "Undo back to…", action: nil, keyEquivalent: "").isEnabled = false
+            for (i, entry) in stack.reversed().enumerated() {
+                let item = menu.addItem(withTitle: entry.title, action: #selector(undoBack(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = i + 1
+            }
+        }
+        guard let view = window?.contentView else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.midX - 80, y: view.bounds.maxY - 50), in: view)
+    }
+
+    @objc private func undoBack(_ sender: NSMenuItem) { ops.undo(steps: sender.tag) }
+
+    // MARK: Workspaces
+
+    /// The tabs open now, under a name.
+    func saveWorkspace(named name: String) {
+        let paths = tabs.filter { !$0.isVirtual }.map(\.path)
+        let active = tabs.filter { !$0.isVirtual }.firstIndex { $0 === leftTab } ?? 0
+        Workspaces.save(Workspace(name: name, tabs: paths, active: active, split: splitMode ? rightTab?.path : nil))
+    }
+
+    /// Replaces the open tabs (pinned ones stay) with a workspace's.
+    func openWorkspace(_ workspace: Workspace) {
+        let live = workspace.tabs.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !live.isEmpty else { UI.hud("The folders of “\(workspace.name)” are not there any more", in: window); return }
+        if splitMode { toggleSplit(nil) }
+        let pinned = tabs.filter(\.isPinned)
+        let fresh = live.map { Tab(path: $0) }
+        tabs = pinned + fresh
+        let wanted = workspace.tabs.indices.contains(workspace.active) ? workspace.tabs[workspace.active] : live[0]
+        switchTo(fresh.first { $0.path == wanted } ?? fresh[0])
+        UI.hud("Workspace “\(workspace.name)”", in: window)
+    }
+
+    @objc func saveWorkspaceAction(_ sender: Any?) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save these tabs as a workspace"
+        let field = NSTextField(string: (activeTab.path as NSString).lastPathComponent)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 22)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            if response == .alertFirstButtonReturn, !name.isEmpty { self?.saveWorkspace(named: name) }
+        }
+    }
+
+    @objc func openWorkspaceAction(_ sender: NSMenuItem) {
+        if let w = Workspaces.all.first(where: { $0.name == sender.title }) { openWorkspace(w) }
+    }
+
+    @objc func removeWorkspaceAction(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String { Workspaces.remove(name) }
+    }
+
+    @objc func downloadedFromAction(_ sender: NSMenuItem) {
+        guard let host = sender.representedObject as? String else { return }
+        searchPanel.open(mode: .search, scope: .thisMac, text: "from:" + host, sort: .date)
     }
 
     /// Paths currently cut (shown faded, like Windows Explorer).
@@ -933,8 +1246,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func goBack(_ sender: Any?) {
         let tab = activeTab
         guard let previous = tab.back.last else { return }
-        let from = tab.path
-        go(tab, to: previous) {
+        let from = tab.page ?? tab.path
+        move(tab, to: previous) {
             tab.back.removeLast()
             tab.forward.append(from)
         }
@@ -943,8 +1256,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func goForward(_ sender: Any?) {
         let tab = activeTab
         guard let next = tab.forward.last else { return }
-        let from = tab.path
-        go(tab, to: next) {
+        let from = tab.page ?? tab.path
+        move(tab, to: next) {
             tab.forward.removeLast()
             tab.back.append(from)
         }
@@ -994,6 +1307,136 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    // MARK: Search
+
+    private(set) lazy var searchPanel: SearchPanel = {
+        let panel = SearchPanel(fm: self)
+        if let content = window?.contentView {
+            content.addSubview(panel)
+            pin(panel, to: content)
+        }
+        return panel
+    }()
+
+    private(set) lazy var storagePage: StoragePage = {
+        let page = StoragePage(fm: self)
+        pinPage(page)
+        storageBuilt = true
+        return page
+    }()
+
+    private(set) lazy var archivePage: ArchivePage = {
+        let page = ArchivePage(fm: self)
+        pinPage(page)
+        archiveBuilt = true
+        return page
+    }()
+
+    /// Big things not used for months, and what was moved to other drives.
+    @objc func showArchive(_ sender: Any?) {
+        searchPanel.close()
+        changingPage {
+            storagePage.close()
+            if cloudBuilt { cloudPage.close() }
+            archivePage.open(Archive.shared.current.isEmpty || (sender as? NSMenuItem)?.tag != 1 ? .overview : .archived)
+        }
+    }
+
+    private(set) lazy var cloudPage: CloudPage = {
+        let page = CloudPage(fm: self)
+        pinPage(page)
+        cloudBuilt = true
+        return page
+    }()
+
+    /// Opens a cloud account (nil: the form for connecting a new one).
+    func showCloud(account id: String?, folder: String? = nil) {
+        searchPanel.close()
+        changingPage {
+            storagePage.close()
+            archivePage.close()
+            if let id { cloudPage.open(account: id, folder: folder) } else { cloudPage.openForm() }
+        }
+    }
+
+    @objc func addCloudAccount(_ sender: Any?) { showCloud(account: nil) }
+
+    /// Uploads files to an account: into the folder last open in it.
+    func uploadToCloud(_ paths: [String], account id: String) {
+        guard let account = CloudAccounts.shared.account(id) else { return }
+        // An account that lists buckets needs one chosen first.
+        if account.kind == .s3, (account.bucket ?? "").isEmpty, account.inbox.isEmpty {
+            showCloud(account: id)
+            UI.hud("Open a bucket in “\(account.name)” first: uploads then go to the folder last open", in: window)
+            return
+        }
+        let where_ = account.inbox.isEmpty ? account.name : (account.inbox as NSString).lastPathComponent
+        CloudOps.upload(paths, to: account, folder: account.inbox) { [weak self] job in
+            guard let self else { return }
+            switch job.state {
+            case .done: UI.hud("Uploaded to “\(where_)” in “\(account.name)”", in: self.window)
+            case .failed: self.ops.showCloudErrors(job.result.errors)
+            default: break
+            }
+            if !self.cloudPage.isHidden, self.cloudPage.account?.id == id { self.cloudPage.reload() }
+        }
+    }
+
+    /// ⇧⌘S: every place files live, and how full each is.
+    @objc func showStorage(_ sender: Any?) {
+        searchPanel.close()
+        changingPage {
+            if archiveBuilt { archivePage.close() }
+            if cloudBuilt { cloudPage.close() }
+            storagePage.open()
+        }
+    }
+
+    /// What is using the space on one drive (its index id), or in one folder of it.
+    func showSpace(drive id: String, path: String? = nil) {
+        searchPanel.close()
+        changingPage {
+            if archiveBuilt { archivePage.close() }
+            if cloudBuilt { cloudPage.close() }
+            storagePage.open(place: id, path: path)
+        }
+    }
+
+    /// Whether the Space view can show a folder (its drive is in the index).
+    func canShowSpace(_ folder: String) -> Bool {
+        folder.hasPrefix("/") && IndexService.shared.folderSize(folder) != nil
+    }
+
+    /// What is using the space inside a folder.
+    func showSpace(folder: String) {
+        let service = IndexService.shared
+        let drive = DriveRegistry.shared.drive(containing: folder)
+        let id = drive.map { $0.kind == .startup ? service.boot.id : $0.id } ?? service.boot.id
+        showSpace(drive: id, path: folder)
+    }
+
+    /// ⌘F: search every indexed drive.
+    @objc func showSearch(_ sender: Any?) { searchPanel.open(mode: .search) }
+
+    /// ⌘P: search inside the folder that is open.
+    @objc func showFolderSearch(_ sender: Any?) {
+        searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.path))
+    }
+
+    /// Search one drive (also one that is not connected: its index is kept).
+    func showSearch(drive id: String) { searchPanel.open(mode: .search, scope: .volume(id)) }
+
+    /// A saved search from the sidebar.
+    func showSmartFolder(_ smart: SmartFolder) {
+        searchPanel.open(mode: .search, scope: .thisMac, text: smart.query.text, sort: smart.query.sort)
+    }
+
+    /// ⇧⌘J: type part of a folder's name and go there.
+    @objc func showFolderJump(_ sender: Any?) { searchPanel.open(mode: .folders) }
+
+    /// The picture behind the files: choose, paste, blur, strength.
+    @objc func showBackdropPanel(_ sender: Any?) { BackdropPanel.shared.show(near: window) }
+
     @objc func toggleFrameMonitor(_ sender: Any?) {
         if frameText.isEmpty {
             frameText = "· measuring…"
@@ -1011,15 +1454,55 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let tab = activeTab
         guard let listing = tab.listing, query != tab.query else { return }
         tab.query = query
-        listing.setView(field: sortField, descending: sortDescending, query: query)
+        let order = sort(for: tab)
+        listing.setView(field: order.field, descending: order.descending, query: query)
         tab.resetRows()
         pane(showing: tab)?.update()
         updateStatus()
     }
 
+    // MARK: Folder sizes
+
+    /// The disk index changed. `paths`: the folders in which files changed;
+    /// nil when the index itself became available.
+    private func indexChanged(paths: [String]?) {
+        for tab in [leftTab, splitMode ? rightTab : nil].compactMap({ $0 }) {
+            guard let listing = tab.listing, tab.path.hasPrefix("/"), !tab.isVirtual else { continue }
+            if let paths {
+                // Only sizes that are on screen (the list's Size column) or decide the order matter.
+                guard viewMode == .list || sort(for: tab).field == .size else { continue }
+                let inside = tab.path == "/" ? "/" : tab.path + "/"
+                guard paths.contains(where: { $0.hasPrefix(inside) || $0 == "/" }) else { continue }
+            } else if listing.hasFolderSizes() {
+                continue
+            }
+            refreshSizes(tab, listing)
+        }
+    }
+
+    private func refreshSizes(_ tab: Tab, _ listing: ListingHandle) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard IndexService.shared.fillSizes(listing, wait: true) == 2 else { return }
+            DispatchQueue.main.async {
+                guard let self, tab.listing === listing else { return }
+                let order = self.sort(for: tab)
+                if order.field == .size {
+                    // The order depends on the sizes.
+                    listing.setView(field: order.field, descending: order.descending, query: tab.query)
+                    tab.resetRows()
+                    self.pane(showing: tab)?.panel.reload()
+                } else {
+                    tab.resetRows()
+                    // Only the list shows sizes; the grid has nothing to redraw.
+                    if self.viewMode == .list { self.pane(showing: tab)?.panel.reloadVisible() }
+                }
+                if !tab.selection.isEmpty { self.updateStatus() }
+            }
+        }
+    }
+
     func setSort(_ field: SortField, descending: Bool) {
-        sortField = field
-        sortDescending = descending
+        Sorting.set(.init(field: field, descending: descending), for: activeTab.path)
         guard let listing = activeTab.listing else { return }
         listing.setView(field: field, descending: descending, query: activeTab.query)
         activeTab.resetRows()
@@ -1090,6 +1573,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func handleKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
         let chars = event.charactersIgnoringModifiers ?? ""
+        // With a page open, keys are not for the files underneath: Esc closes it, the rest wait.
+        if pageIsOpen {
+            if event.keyCode == 53 { closePages(); return true }
+            return mods.isEmpty
+        }
         switch (event.keyCode, mods) {
         case (36, []), (76, []): openSelection(); return true                      // Return
         case (51, []), (117, []): moveToBin(nil); return true                       // ⌫ / Del
@@ -1122,10 +1610,24 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return onItems && !paths.isEmpty ? contextMenus.itemMenu(for: paths) : contextMenus.backgroundMenu()
     }
 
-    var currentSort: SortField { sortField }
+    var currentSort: SortField { sort(for: activeTab).field }
 
     @objc func sortMenuChosen(_ sender: NSMenuItem) {
-        setSort(sender.tag == 1 ? .kind : sender.tag == 2 ? .size : .name, descending: false)
+        guard SortField.allCases.indices.contains(sender.tag) else { return }
+        let field = SortField.allCases[sender.tag]
+        // Choosing the current field again flips its direction.
+        let current = sort(for: activeTab)
+        setSort(field, descending: current.field == field ? !current.descending : field.startsDescending)
+    }
+
+    @objc func toggleColumn(_ sender: NSMenuItem) {
+        guard FilePanel.optionalColumns.indices.contains(sender.tag) else { return }
+        let id = FilePanel.optionalColumns[sender.tag].0
+        var hidden = FilePanel.hiddenColumns
+        if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
+        FilePanel.hiddenColumns = hidden
+        leftPane.panel.reload()
+        rightPaneIfBuilt?.panel.reload()
     }
 
     static func isZip(_ path: String) -> Bool {
@@ -1160,7 +1662,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(redoAction(_:)): return false
         case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(copyStandard(_:)), #selector(cutStandard(_:)),
              #selector(moveToBin(_:)),
-             #selector(deletePermanently(_:)), #selector(duplicateItems(_:)):
+             #selector(deletePermanently(_:)), #selector(duplicateItems(_:)), #selector(createZip(_:)):
             return !activeTab.selection.isEmpty && !ops.busy
         case #selector(renameItem(_:)): return activeTab.selection.count == 1 && !ops.busy
         case #selector(goBack(_:)): return !activeTab.back.isEmpty

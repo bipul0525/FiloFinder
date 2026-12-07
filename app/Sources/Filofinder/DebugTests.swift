@@ -14,24 +14,30 @@ import AppKit
 enum DebugTests {
     /// Stands in for the real pointer (window coordinates) in `pointerLocation`.
     static var pointerInWindow: NSPoint?
-    private static var keep: [Any] = []
+    static var keep: [Any] = []
 
-    private static func log(_ text: String) {
+    static func log(_ text: String) {
         FileHandle.standardError.write(Data("[test] \(text)\n".utf8))
     }
 
-    private static func after(_ seconds: Double, _ work: @escaping () -> Void) {
+    static func after(_ seconds: Double, _ work: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     static func install(_ fm: FileManagerWindowController, env: [String: String]) {
+        if env["FILOFINDER_TEST"] != nil {
+            // Tests often run with the screen locked or the app in the
+            // background, where macOS slows an idle-looking app down
+            // (App Nap). Timings have to be the ones a user would see.
+            keep.append(ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "in-app tests"))
+        }
         switch env["FILOFINDER_TEST"] {
         case "hover": after(1.5) { hover(fm) }
         case "keys": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { keys(fm) }
         case "buttons": after(1.0) { buttons(fm) }
         case "scroll": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(2.0) { scroll(fm) }
         case "fileops": after(0.5) { NSApp.activate(ignoringOtherApps: true) }; after(1.5) { fileOps(fm) }
-        default: break
+        default: installMore(fm, env: env)
         }
     }
 
@@ -89,7 +95,7 @@ enum DebugTests {
 
     // MARK: keys
 
-    private static func key(_ character: String, code: UInt16, in window: NSWindow) {
+    static func key(_ character: String, code: UInt16, in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: character,
@@ -172,12 +178,12 @@ enum DebugTests {
         key("c", code: 8, in: window)
         log("fileops: after ⌘C, Paste enabled=\(enabled("Edit", key: "v")) → \(enabled("Edit", key: "v") ? "OK" : "WRONG")")
         key("v", code: 9, in: window)
-        after(1.5) {
+        after(2.5) {
             let pasted = names()
             log("fileops: ⌘V added \(pasted.filter { !start.contains($0) }) → \(pasted.count == start.count + 1 ? "OK" : "WRONG")")
             log("fileops: Undo enabled=\(enabled("Edit", key: "z")) → \(enabled("Edit", key: "z") ? "OK" : "WRONG")")
             key("z", code: 6, in: window)
-            after(1.5) {
+            after(2.5) {
                 // Undoing a paste asks before it removes the copy; confirm it.
                 if let sheet = window.attachedSheet { NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: nil, from: nil); log("fileops: undo showed a sheet: \(sheet)") }
                 log("fileops: ⌘Z removed the copy → \(names() == start ? "OK" : "WRONG (\(names()))")")
@@ -185,7 +191,7 @@ enum DebugTests {
                 fm.debugPanel.applySelection()
                 fm.selectionDidChange()
                 key("d", code: 2, in: window)
-                after(1.5) {
+                after(2.5) {
                     let duplicated = names()
                     log("fileops: ⌘D added \(duplicated.filter { !start.contains($0) }) → \(duplicated.count == start.count + 1 ? "OK" : "WRONG")")
                     finish(0)

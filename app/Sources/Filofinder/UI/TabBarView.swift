@@ -1,6 +1,6 @@
 import AppKit
 
-/// captools TabBar (UI-SPEC §4): folder icon · name · close-on-hover · "+".
+/// captools TabBar (UI-SPEC §4): FiloFinder mark · name · close-on-hover · "+".
 final class TabBarView: NSVisualEffectView {
     private unowned let fm: FileManagerWindowController
     private let stack = UI.hstack([], spacing: 4)
@@ -76,13 +76,11 @@ private final class TabChip: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         toolTip = tab.path ?? tab.name
 
-        // Active: filled folder in the place's colour; inactive: grey outline.
-        let icon = NSImageView(image: (active
-            ? PlaceColor.icon("folder.fill", color: PlaceColor.muted(PlaceColor.color(for: tab.path), strength: 0.85),
-                              size: 13, weight: .semibold)
-            : NSImage(systemSymbolName: "folder", accessibilityDescription: nil)) ?? NSImage())
-        icon.symbolConfiguration = active ? nil : .init(pointSize: 13, weight: .regular)
-        icon.contentTintColor = active ? nil : .secondaryLabelColor
+        // FiloFinder's own mark on every tab; quieter on the ones not in front.
+        let icon = NSImageView(image: Brand.mark(size: 16))
+        icon.alphaValue = active ? 1 : 0.55
+        icon.imageScaling = .scaleNone
+        icon.setContentHuggingPriority(.required, for: .horizontal)
         let name = UI.label(tab.name, size: 12.5, weight: active ? .semibold : .regular,
                             color: active ? .labelColor : .secondaryLabelColor)
         name.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true

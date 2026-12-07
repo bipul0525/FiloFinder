@@ -6,6 +6,8 @@ use std::os::macos::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
+use rayon::prelude::*;
+
 use crate::natural::natural_cmp;
 
 /// `UF_HIDDEN` from <sys/stat.h> (`chflags hidden`).
@@ -58,8 +60,22 @@ pub(crate) struct RawEntry {
     pub kind: Kind,
     pub size: u64,
     pub modified_ms: i64,
+    pub created_ms: i64,
+    /// When the item was put in its folder ("Date Added"); 0 if unknown.
+    pub added_ms: i64,
     pub flags: u32,
     pub file_id: u64,
+    /// Hard-link count (1 for ordinary files).
+    pub links: u32,
+    /// Space on disk, when asked for (`Detail::Index`).
+    pub alloc: Option<u64>,
+    /// Space that deleting this file would free: its data not shared with
+    /// clones or snapshots. Only on file systems that report it (APFS).
+    pub private: Option<u64>,
+    /// Shared by every clone of the same data (APFS); 0 if unknown.
+    pub clone_id: u64,
+    /// Device the item is on; 0 if not asked for.
+    pub dev: i32,
 }
 
 pub struct Row<'a> {
@@ -67,8 +83,13 @@ pub struct Row<'a> {
     pub kind: Kind,
     pub size: u64,
     pub modified_ms: i64,
+    pub created_ms: i64,
+    pub added_ms: i64,
     pub hidden: bool,
     pub file_id: u64,
+    /// False for a folder whose size has not been filled in (see
+    /// `Listing::set_folder_sizes`).
+    pub size_known: bool,
 }
 
 #[derive(Default)]
@@ -80,8 +101,13 @@ pub struct Listing {
     kinds: Vec<Kind>,
     sizes: Vec<u64>,
     modified: Vec<i64>,
+    created: Vec<i64>,
+    added: Vec<i64>,
     hidden: Vec<bool>,
     file_ids: Vec<u64>,
+    /// Folders whose size is in `sizes` (by column); empty until
+    /// `set_folder_sizes`.
+    sized: Vec<bool>,
     /// Display order: indexes into the columns above.
     order: Vec<u32>,
     /// Entries the OS refused to describe (permissions, races).
@@ -119,9 +145,63 @@ impl Listing {
             kind: self.kinds[col],
             size: self.sizes[col],
             modified_ms: self.modified[col],
+            created_ms: self.created[col],
+            added_ms: self.added[col],
             hidden: self.hidden[col],
             file_id: self.file_ids[col],
+            size_known: self.kinds[col] == Kind::File || self.sized.get(col).copied().unwrap_or(false),
         })
+    }
+
+    /// Fills in how much each folder holds (a listing itself only knows
+    /// the sizes of files). `sizes` maps a folder's name to its bytes;
+    /// folders it does not name stay unknown. Returns whether anything a
+    /// view shows changed. Call `set_view` again if the sort is by size.
+    pub fn set_folder_sizes(&mut self, sizes: &std::collections::HashMap<String, u64>) -> bool {
+        let mut changed = false;
+        let mut sized = vec![false; self.kinds.len()];
+        for col in 0..self.kinds.len() {
+            if self.kinds[col] == Kind::File {
+                continue;
+            }
+            let (known, size) = match sizes.get(self.name_at(col)) {
+                Some(&s) => (true, s),
+                None => (false, 0),
+            };
+            changed |= self.sizes[col] != size || self.sized.get(col).copied().unwrap_or(false) != known;
+            self.sizes[col] = size;
+            sized[col] = known;
+        }
+        self.sized = sized;
+        changed
+    }
+
+    /// Bytes in the visible rows named in `names` (all visible rows when
+    /// `names` is None), and how many of them are folders of unknown size.
+    pub fn size_of(&self, names: Option<&std::collections::HashSet<&str>>) -> (u64, u32) {
+        let (mut bytes, mut unknown) = (0u64, 0u32);
+        for &c in &self.order {
+            let c = c as usize;
+            if names.is_some_and(|n| !n.contains(self.name_at(c))) {
+                continue;
+            }
+            if self.kinds[c] != Kind::File && !self.sized.get(c).copied().unwrap_or(false) {
+                unknown += 1;
+            } else {
+                bytes += self.sizes[c];
+            }
+        }
+        (bytes, unknown)
+    }
+
+    /// Whether any folder here has a size filled in.
+    pub fn has_folder_sizes(&self) -> bool {
+        self.sized.iter().any(|&s| s)
+    }
+
+    /// True if this listing has folders at all.
+    pub fn has_folders(&self) -> bool {
+        self.kinds.iter().any(|&k| k != Kind::File)
     }
 
     fn push(&mut self, e: RawEntry, show_hidden: bool) {
@@ -135,6 +215,8 @@ impl Listing {
         self.kinds.push(kind);
         self.sizes.push(if kind == Kind::File { e.size } else { 0 });
         self.modified.push(e.modified_ms);
+        self.created.push(e.created_ms);
+        self.added.push(e.added_ms);
         self.hidden.push(hidden);
         self.file_ids.push(e.file_id);
     }
@@ -155,13 +237,17 @@ impl Listing {
         let mut order: Vec<u32> = (0..self.kinds.len() as u32)
             .filter(|&c| q.is_empty() || self.name_at(c as usize).to_lowercase().contains(&q))
             .collect();
-        order.sort_unstable_by(|&a, &b| {
+        // Sorting dominates a big folder's listing time, so it uses every core.
+        order.par_sort_unstable_by(|&a, &b| {
             let (a, b) = (a as usize, b as usize);
             let (da, db) = (self.kinds[a] == Kind::Dir, self.kinds[b] == Kind::Dir);
             let by_field = match field {
                 SortField::Name => natural_cmp(self.name_at(a), self.name_at(b)),
                 SortField::Kind => natural_cmp(self.ext_at(a), self.ext_at(b)),
                 SortField::Size => self.sizes[a].cmp(&self.sizes[b]),
+                SortField::Modified => self.modified[a].cmp(&self.modified[b]),
+                SortField::Created => self.created[a].cmp(&self.created[b]),
+                SortField::Added => self.added[a].cmp(&self.added[b]),
             };
             let by_field = if descending { by_field.reverse() } else { by_field };
             db.cmp(&da).then(by_field).then_with(|| natural_cmp(self.name_at(a), self.name_at(b)))
@@ -212,6 +298,7 @@ impl Listing {
             }
             if self.kinds[n] != old.kinds[o]
                 || self.sizes[n] != old.sizes[o]
+                || self.sized.get(n) != old.sized.get(o)
                 || self.modified[n] != old.modified[o]
                 || self.hidden[n] != old.hidden[o]
                 || self.file_ids[n] != old.file_ids[o]
@@ -241,6 +328,10 @@ pub enum SortField {
     /// File type (extension), like captools' "Type" column.
     Kind,
     Size,
+    Modified,
+    Created,
+    /// When the item was put in its folder.
+    Added,
 }
 
 /// Image types the UI thumbnails and counts as images.
@@ -254,6 +345,20 @@ pub fn is_image_ext(ext: &str) -> bool {
 /// Never shown regardless of the hidden-files toggle (PLAN §3).
 fn is_always_skipped(name: &str) -> bool {
     name == "Icon\r"
+}
+
+/// Research/diagnostics: every attribute the index asks for, per entry.
+#[doc(hidden)]
+pub fn debug_index_attrs(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut unreadable = 0;
+    let _ = crate::bulk::read_dir_bulk(Path::new(path), crate::bulk::Detail::Index, &mut |e: RawEntry| {
+        out.push(format!(
+            "{:<28} size={:<10} alloc={:<10?} private={:<10?} links={} clone={} dev={}",
+            e.name, e.size, e.alloc, e.private, e.links, e.clone_id, e.dev
+        ));
+    }, &mut unreadable);
+    out
 }
 
 pub fn list_dir(path: &str, show_hidden: bool, backend: Backend) -> Result<Listing, ListError> {
@@ -329,6 +434,9 @@ pub fn list_paths(paths: &[String], title: &str, show_hidden: bool) -> Listing {
         listing.kinds.push(kind);
         listing.sizes.push(if kind == Kind::File { meta.len() } else { 0 });
         listing.modified.push(modified_ms);
+        let created_ms = meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+        listing.created.push(created_ms);
+        listing.added.push(created_ms);
         listing.hidden.push(hidden);
         listing.file_ids.push(meta.st_ino());
     }
@@ -358,7 +466,26 @@ fn read_with_readdir(dir: &Path, sink: &mut dyn FnMut(RawEntry), unreadable: &mu
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as i64);
-        sink(RawEntry { name, kind, size: meta.len(), modified_ms, flags: meta.st_flags(), file_id: meta.st_ino() });
+        let created_ms = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        sink(RawEntry {
+            name,
+            kind,
+            size: meta.len(),
+            modified_ms,
+            created_ms,
+            added_ms: created_ms,
+            flags: meta.st_flags(),
+            file_id: meta.st_ino(),
+            links: meta.st_nlink() as u32,
+            alloc: Some(meta.st_blocks() as u64 * 512),
+            private: None,
+            clone_id: 0,
+            dev: meta.st_dev() as i32,
+        });
     }
     Ok(())
 }

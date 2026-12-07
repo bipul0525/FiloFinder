@@ -7,5 +7,10 @@ description = "Filesystem engine for Filofinder"
 
 [dependencies]
 libc = "0.2"
+memchr = "2"
 rayon = "1.12.0"
 zip = { version = "9.0.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+hmac = "0.12"
+sha2 = "0.10"
+native-tls = "0.2"

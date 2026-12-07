@@ -41,6 +41,11 @@ final class ToolbarView: DraggableBackgroundView {
     private var previewButton: NSButton!
     private var zipGroup: NSStackView!
     private var createZipButton: NSButton!
+    private var updateButton: NSButton!
+    private var transfersButton: TransfersButton!
+    private var transfersObserver: NSObjectProtocol?
+    /// When a transfer became active; the button waits a moment so quick ones never flash it.
+    private var transfersSince: CFTimeInterval = 0
 
     init(fm: FileManagerWindowController) {
         self.fm = fm
@@ -109,8 +114,17 @@ final class ToolbarView: DraggableBackgroundView {
         // preview pane is a panel toggle at the far right, mirroring the
         // folder-tree toggle at the far left.
         optionsButton = UI.iconButton("slider.horizontal.3", "View Options", target: self, action: #selector(showViewOptions(_:)))
+        updateButton = UI.iconButton("arrow.down.circle.fill", "Update available", target: Updater.shared,
+                                     action: #selector(Updater.showUpdate(_:)))
+        updateButton.contentTintColor = .controlAccentColor
+        updateButton.isHidden = true
         trashButton = b("trash.circle", "Open Trash", #selector(FileManagerWindowController.openTrash(_:)))
-        let trailing = UI.hstack([viewControls, UI.separator(), optionsButton, trashButton, UI.separator(), previewGroup], spacing: 10)
+        transfersButton = TransfersButton(target: self, action: #selector(showTransfers(_:)))
+        transfersButton.isHidden = true
+        transfersObserver = NotificationCenter.default.addObserver(forName: Transfers.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.updateTransfers()
+        }
+        let trailing = UI.hstack([transfersButton, updateButton, viewControls, UI.separator(), optionsButton, trashButton, UI.separator(), previewGroup], spacing: 10)
         trailingZone = trailing
         addSubview(left)
         addSubview(trailing)
@@ -214,8 +228,47 @@ final class ToolbarView: DraggableBackgroundView {
         previewButton.image = NSImage(systemSymbolName: "sidebar.right",
                                       accessibilityDescription: "Preview")
         previewButton.toolTip = fm.showPreview ? "Hide Preview Pane" : "Show Preview Pane"
-        zipGroup.isHidden = true // Create ZIP arrives in v0.2
+        createZipButton.isEnabled = hasSel && idle
+        // Shown only while an update is waiting for the user's decision.
+        updateButton.isHidden = Updater.shared.pendingVersion == nil
+        updateButton.toolTip = Updater.shared.pendingVersion.map { "FiloFinder \($0) is available. Click to see what changed." }
     }
+
+    /// The ring shows while something is being copied or moved (after
+    /// half a second, so quick ones never flash it) and stays until a
+    /// failure has been looked at.
+    private func updateTransfers() {
+        let transfers = Transfers.shared
+        let active = !transfers.active.isEmpty
+        let failed = transfers.jobs.contains { $0.state == .failed }
+        if active, transfersSince == 0 { transfersSince = CACurrentMediaTime() }
+        if !active { transfersSince = 0 }
+        let show = (active && CACurrentMediaTime() - transfersSince > 0.5) || failed || transfersPopover?.isShown == true
+        if transfersButton.isHidden == show { transfersButton.isHidden = !show }
+        transfersButton.fraction = active ? transfers.fraction : 1
+    }
+
+    private var transfersPopover: NSPopover?
+
+    @objc func showTransfers(_ sender: Any?) {
+        if let shown = transfersPopover, shown.isShown { shown.close(); return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = TransfersPopover()
+        transfersPopover = popover
+        transfersButton.isHidden = false
+        popover.show(relativeTo: transfersButton.bounds, of: transfersButton, preferredEdge: .maxY)
+    }
+
+    #if DEBUG
+    var debugTransfersShown: Bool { !transfersButton.isHidden }
+    /// Titles of the rows in the open transfers list, top first.
+    var debugTransferTitles: [String] {
+        guard let view = transfersPopover?.contentViewController?.view else { return [] }
+        func walk(_ v: NSView) -> [TransferRow] { ((v as? TransferRow).map { [$0] } ?? []) + v.subviews.flatMap(walk) }
+        return walk(view).map(\.job.title)
+    }
+    #endif
 
     /// Finder-style View Options menu: every display setting in one place.
     @objc private func showViewOptions(_ sender: NSButton) {
@@ -238,8 +291,8 @@ final class ToolbarView: DraggableBackgroundView {
         item("List", #selector(FM.setListView(_:)), on: fm.viewMode == .list, key: "1")
         menu.addItem(.separator())
         let sort = NSMenu()
-        for (title, field, tag) in [("Name", SortField.name, 0), ("Kind", SortField.kind, 1), ("Size", SortField.size, 2)] {
-            let i = NSMenuItem(title: title, action: #selector(FM.sortMenuChosen(_:)), keyEquivalent: "")
+        for (tag, field) in SortField.allCases.enumerated() {
+            let i = NSMenuItem(title: field.title, action: #selector(FM.sortMenuChosen(_:)), keyEquivalent: "")
             i.target = fm
             i.tag = tag
             i.state = fm.currentSort == field ? .on : .off
@@ -248,11 +301,26 @@ final class ToolbarView: DraggableBackgroundView {
         let sortItem = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
         sortItem.submenu = sort
         menu.addItem(sortItem)
+        let columns = NSMenu()
+        for (tag, column) in FilePanel.optionalColumns.enumerated() {
+            let i = NSMenuItem(title: column.1, action: #selector(FM.toggleColumn(_:)), keyEquivalent: "")
+            i.target = fm
+            i.tag = tag
+            i.state = FilePanel.hiddenColumns.contains(column.0) ? .off : .on
+            columns.addItem(i)
+        }
+        let columnsItem = NSMenuItem(title: "List Columns", action: nil, keyEquivalent: "")
+        columnsItem.submenu = columns
+        menu.addItem(columnsItem)
         menu.addItem(.separator())
         item("Bigger Name Text", #selector(FM.textLarger(_:)), key: "+", mods: [.command, .option])
         item("Smaller Name Text", #selector(FM.textSmaller(_:)), key: "-", mods: [.command, .option])
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
     }
+
+    #if DEBUG
+    var debugUpdateButtonShown: Bool { !updateButton.isHidden }
+    #endif
 
     func updatePage(current: Int, total: Int) {
         let cur = NSAttributedString(string: "\(current)", attributes: [.foregroundColor: NSColor.labelColor])

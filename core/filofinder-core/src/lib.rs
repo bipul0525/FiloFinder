@@ -1,10 +1,15 @@
 //! Filofinder core: every filesystem operation lives here (PLAN §4).
 
 mod bulk;
+pub mod cloud;
+pub mod dups;
+pub mod index;
 pub mod listing;
 pub mod natural;
 pub mod ops;
+pub mod transfer;
 pub mod unzip;
+pub mod zipwrite;
 
 pub use listing::{Backend, Change, Kind, ListError, Listing, Row, SortField, is_image_ext, list_dir, list_paths, list_subfolders};
 

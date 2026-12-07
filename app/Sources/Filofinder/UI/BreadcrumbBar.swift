@@ -55,12 +55,14 @@ final class BreadcrumbBar: NSVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    var debugCrumbs: [String] { crumbs.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title } }
+
     func update() {
         let tab = fm.activeTab
         backButton.isEnabled = !tab.back.isEmpty
         forwardButton.isEnabled = !tab.forward.isEmpty
         crumbs.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let pseudo: [String]? = Tags.tag(fromPath: tab.path).map { ["Tags", $0] } ?? (tab.isTrash ? ["Trash"] : nil)
+        let pseudo: [String]? = fm.pageTitle ?? Tags.tag(fromPath: tab.path).map { ["Tags", $0] } ?? (tab.isTrash ? ["Trash"] : nil)
         if let pseudo {
             for (i, text) in pseudo.enumerated() {
                 if i > 0 {

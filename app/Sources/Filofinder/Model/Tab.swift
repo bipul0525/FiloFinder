@@ -24,6 +24,20 @@ final class Tab {
     /// The folder this tab was pinned at; pinned tabs reopen there on launch.
     var pinnedPath: String?
     var isPinned: Bool { pinnedPath != nil }
+    /// A page shown in this tab in place of its folder (Storage, Free Up Space, a cloud account),
+    /// written as a place to go: it sits in `back` and `forward` beside folder paths.
+    var page: String?
+    static let storagePage = "page:storage", freeUpPage = "page:freeup", cloudPage = "page:cloud"
+    static let pageSeparator = "\u{1}"
+    static func isPage(_ place: String) -> Bool { place.hasPrefix("page:") }
+    static func pageName(_ page: String) -> String {
+        let parts = page.components(separatedBy: pageSeparator)
+        switch parts[0] {
+        case storagePage: return "Storage"
+        case freeUpPage: return "Free Up Space"
+        default: return parts.count > 1 ? CloudAccounts.shared.account(parts[1])?.name ?? "Cloud" : "Add Cloud Storage"
+        }
+    }
 
     // Looked up once: these are asked for on every refresh and every tree row.
     static let home: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -41,6 +55,7 @@ final class Tab {
     var isTrash: Bool { path == Tab.trashPath }
 
     var name: String {
+        if let page { return Tab.pageName(page) }
         if let tag = Tags.tag(fromPath: path) { return tag }
         if isTrash { return "Trash" }
         if path == "/" { return volumeName("/") }

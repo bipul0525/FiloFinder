@@ -1,102 +1,140 @@
-<p align="center"><img src="docs/icon.png" width="128" alt="Filofinder icon"></p>
+<p align="center"><img src="docs/icon.png" width="128" alt="FiloFinder icon"></p>
 
 <h1 align="center">FiloFinder</h1>
 
-<p align="center"><b>A fast, free, open-source Finder alternative for macOS</b> — with real Cut &amp; Paste, split view, tabs and a folder tree.</p>
+<p align="center"><b>The file manager your Mac should have come with.</b><br>
+Find anything as you type, see what fills your disk, free space safely, and move files the way you expect. Free and open source.</p>
 
-<p align="center"><img src="docs/screenshot.png" alt="FiloFinder — a Finder alternative for macOS with a folder tree sidebar, tabs and grid view" width="900"></p>
+<p align="center">
+  <a href="https://github.com/bipul0525/FiloFinder/releases/latest"><img src="https://img.shields.io/github/v/release/bipul0525/FiloFinder?label=download&color=2f6fed" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-2f6fed" alt="macOS 13 or newer">
+  <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-2f6fed" alt="Apple silicon and Intel">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f6fed" alt="MIT license"></a>
+</p>
 
----
-
-**FiloFinder** is a free **Finder replacement for Mac**. It's a native file manager/file explorer for people who miss Windows Explorer features on macOS, or who just want a faster, more powerful Finder.
-
-- **Native Mac app:** an AppKit interface over a Rust core, smooth at 120 Hz.
-- **Large folders:** lists 100,000-item folders in about a tenth of a second.
-- **Small:** around 7 MB, free and MIT-licensed, with no account and no telemetry.
-
-## Why use FiloFinder instead of Finder?
-
-| | Finder | FiloFinder |
-|---|---|---|
-| Cut & Paste files (⌘X / ⌘V) | Hidden (⌘C then ⌥⌘V) | ✓ |
-| Dual-pane / split view | ✗ | ✓ |
-| Expandable folder tree sidebar | ✗ | ✓ |
-| Image previews in the folder tree | ✗ | ✓ |
-| Clean ZIP extraction (no `__MACOSX` junk) | ✗ | ✓ |
-| Tabs, Quick Look, tags, Trash | ✓ | ✓ |
-| Open source | ✗ | ✓ |
-
-It's a good fit if you're looking for a **Windows Explorer–style file manager for macOS**, a **dual-pane file manager**, or a free alternative to paid Finder replacements like Path Finder, ForkLift or Commander One.
-
-## Features
-
-<p align="center"><img src="docs/screenshot-split.png" alt="FiloFinder split view — dual-pane file manager for Mac" width="900"></p>
-
-
-- **Real Cut & Paste** (⌘X → ⌘V moves files), plus copy, duplicate, rename and new folder, with **undo** (⌘Z).
-- **Never overwrites silently:**
-  - Name conflicts ask whether to *Keep Both*, *Replace* or *Skip*.
-  - Copies are written under a temporary name first, so a crash never leaves a half-copied file.
-  - Moves between drives delete the original only after the copy is verified.
-- **Split view** (⌘M) for moving files between two folders, and **tabs**.
-- **Pinned tabs:** right-click a tab → *Pin Tab* to keep your favourite folders open every time FiloFinder starts.
-- **Drag & drop** between folders, panes, the sidebar and other apps.
-- **Quick Look** (Space) and a preview pane for every file type macOS can preview.
-- **Colour tags:** tag files from the right-click menu, and browse every tagged file from the sidebar.
-- **Trash** inside the app, with *Put Back* and *Empty Trash*.
-- **Fast, clean ZIP extraction** (double-click a .zip):
-  - Parallel, and skips `.DS_Store` / `__MACOSX` junk.
-  - Protected against malicious archives.
-- **Live refresh:** folders update when files change elsewhere.
-- **Quick on network drives:** thumbnails are off there by default, so a NAS folder opens as fast as its file list (turn them on in *View Options*).
-- **Copy Path** (⌥⌘C) for any file or folder, handy for pasting into upload windows with ⇧⌘G.
-- **Default file browser (optional):** make "Show in Finder" in other apps (browser downloads, editors…) open FiloFinder instead. Turn it on or off from *Filofinder → Default File Browser…*.
-- **Grid and list views, adjustable icon and text size,** and Finder's keyboard shortcuts.
+<p align="center"><img src="docs/screenshot.png" alt="FiloFinder showing a folder of pictures, with tabs, a folder tree and a picture of your own behind the files" width="900"></p>
 
 ## Install
 
-Requires **macOS 13 Ventura or newer**, on Apple Silicon or Intel.
+Needs macOS 13 or newer. Works on Apple silicon and Intel. Pick one:
 
-### Option 1 — One-line install (recommended)
-
-Open **Terminal** (⌘Space → type *Terminal*) and paste:
+**1. One line in Terminal (easiest)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bipul0525/FiloFinder/main/install.sh | bash
 ```
 
-This downloads the latest release, **verifies its checksum and signature**, installs it in `/Applications`, removes the download quarantine and opens it. Nothing else needed. You're welcome to [read the script first](install.sh).
+It downloads the latest release, checks its checksum and signature, puts it in Applications and opens it. You can [read the script first](install.sh).
 
-### Option 2 — Homebrew
+**2. Homebrew**
 
 ```sh
 brew install --cask bipul0525/tap/filofinder
 ```
 
-### Option 3 — Install from the DMG
+**3. Download the DMG**
 
-1. Download **`Filofinder-x.y.z.dmg`** from [Releases](https://github.com/bipul0525/FiloFinder/releases/latest).
-2. Double-click the DMG and drag **Filofinder** onto **Applications**.
-3. Eject the DMG.
-4. **Allow it to run (once).** FiloFinder is free and isn't notarised by Apple (that needs a paid $99/year developer account), so macOS blocks the first launch and may say the app *"is damaged"* or *"can't be verified"*. It isn't damaged. Open **Terminal** and paste:
+Get `Filofinder-x.y.z.dmg` from [Releases](https://github.com/bipul0525/FiloFinder/releases/latest), drag **Filofinder** to **Applications**, then run this once:
 
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Filofinder.app && open /Applications/Filofinder.app
-   ```
+```sh
+xattr -dr com.apple.quarantine /Applications/Filofinder.app && open /Applications/Filofinder.app
+```
 
-   This only removes the "downloaded from the internet" flag from FiloFinder; it doesn't change any system security setting.
+<details>
+<summary>Why that last command, and how to do it without Terminal</summary>
 
-   **Without Terminal:** try to open the app once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to the Filofinder message, and confirm.
+FiloFinder is free and is not notarised by Apple (that needs a paid developer account), so macOS blocks the first launch of a downloaded copy and may say the app "is damaged" or "can't be verified". It is not damaged. The command only removes the "downloaded from the internet" mark from FiloFinder; it changes no system setting.
 
-You only do this once — updates install automatically afterwards.
+Without Terminal: try to open the app once, go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the Filofinder message and confirm.
+</details>
 
-### First launch
+**First launch.** FiloFinder asks for **Full Disk Access** so it can show every folder and search the whole Mac. Click **Open Settings**, switch Filofinder on and come back. You do this once. Without it everything else still works.
 
-Filofinder asks for **Full Disk Access** so it can show every folder (including the Trash) without macOS asking again and again. Click **Open Settings**, switch Filofinder on, and come back; the window closes by itself. You only do this once, because the permission stays across updates.
+**Updates.** FiloFinder tells you when a new version is ready and shows what changed. Nothing installs until you agree.
 
-### Updates
+## What you get
 
-Filofinder checks for updates every 6 hours and installs them on relaunch. You can also use **Filofinder → Check for Updates…**. Every update is cryptographically signed and verified before it installs.
+### See what fills your disk
+
+<p align="center"><img src="docs/shot-storage.png" alt="The Storage page: your files, apps and their data, and macOS, each part explained in a few words" width="900"></p>
+
+- **Storage (⇧⌘S)** splits the disk three ways: your files, apps and their data, macOS. Each part says in plain words what it is, and a click opens it.
+- **Grew the most** names the folders that got bigger since last week, so "where did my space go" has an answer.
+- **Space view** shows what is inside any folder, biggest first. Folder sizes also show in the list view.
+- Drives and cloud accounts appear on the same page, each with how full it is.
+
+### Free up space without fear
+
+<p align="center"><img src="docs/shot-freeup.png" alt="Free Up Space: one total, and a list that says what each kind of clearing costs you" width="900"></p>
+
+- **One number, split by what it costs you:** safe to clear, already in the Trash, duplicates, your own old files, apps you have not opened for six months, iPhone and iPad backups.
+- **Clean Up** moves caches, logs, build leftovers and old installers to the Trash after you tick them.
+- **Duplicates** keeps every copy where it is and stores the bytes once.
+- **Archive** moves big things you have not used for six months to another drive, checks each copy against the original, and remembers where it went. *Bring Back* returns it.
+- Nothing is chosen for you and nothing is deleted: what you tick goes to the Trash.
+
+### Find anything as you type
+
+- **Find (⌘F)** searches the whole Mac in a few milliseconds. Plain words work as filters: *pdfs in downloads this month*, *videos larger than 1 gb*.
+- **Find in This Folder (⌘P)** and **Jump to Folder (⇧⌘J)**.
+- Drives stay searchable after you unplug them, marked with when they were last seen.
+- Optional: search inside pictures ("beach", "receipt"). Off until you turn it on; pictures are read on your Mac only.
+
+### Know a file at a glance
+
+<img src="docs/shot-inspector.png" alt="The inspector: one-click tiles for the selected file" width="300" align="right">
+
+- **One click each:** copy the file, its name or its path, share, rename, zip, archive or upload.
+- **Facts you can copy:** dates, where it is kept, where it was downloaded from, dimensions, camera, an app's version, lines and words of a text file.
+- **Pictures:** convert, resize, make lighter, rotate, or make a copy without the place it was taken. Each makes a new file.
+- **Checksum** works out a file's SHA-256, to check a download.
+- **Smart Rename** suggests a real name for files called `IMG_7731` or `scan0003`, from what is inside them, and says where each name came from. Untick any you would rather keep.
+- **Copy Text** from pictures and PDFs. **Quick Look** with Space.
+
+<br clear="right">
+
+### Move files the way you expect
+
+- **Real Cut and Paste:** ⌘X then ⌘V moves files. Undo with ⌘Z, and see every step in **Undo History** (⌥⌘Z).
+- **Copies you can watch:** progress in bytes, pause and cancel.
+- **Nothing is overwritten silently.** A name clash asks: Keep Both, Replace or Skip. A move to another drive removes the original only after the copy has been compared with it.
+- **Tabs**, pinned tabs, workspaces of tabs, and a **split view** (⌘M) with two folders side by side.
+- **A folder tree** in the sidebar, with drag and drop between folders, panes and other apps.
+- **Clean ZIP extraction:** fast, and without `__MACOSX` and `.DS_Store` junk.
+- **New File** (⌥⌘N), **Open in Terminal** (⌥⌘T), **Copy Path** (⌥⌘C), colour tags, and a Trash with Put Back.
+
+### Cloud storage as folders
+
+- Connect **Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, DigitalOcean Spaces, IDrive e2, Storj, MinIO**, or a **WebDAV** server (Hetzner Storage Box, Koofr, Nextcloud). Several accounts of one service are fine.
+- Open, upload by dropping files in, download, rename, delete and copy share links. Keys stay in your Keychain; files go straight between your Mac and the service.
+
+### Make it yours
+
+- **Background:** put any picture behind your files. Choose one, drop one in, or paste from the clipboard, then set how blurred and how strong it is.
+- **Settings (⌘,):** default file browser, updates, text size, hidden files and more in one window.
+- Grid and list views, icon and text size, date columns, and a sort order remembered per folder.
+
+### Fast and small
+
+- A native Mac app: AppKit on a Rust core. A folder of 100,000 items lists in about a tenth of a second and scrolls without dropped frames.
+- About 11 MB. No account, no telemetry, no background service.
+
+## FiloFinder and Finder
+
+| | Finder | FiloFinder |
+|---|---|---|
+| Cut and Paste files (⌘X, ⌘V) | Hidden (⌘C then ⌥⌘V) | ✓ |
+| Search the whole Mac as you type, and drives that are unplugged | Slow, and no | ✓ |
+| See what fills the disk, folder by folder | ✗ | ✓ |
+| Review and clear caches, duplicates and old files | ✗ | ✓ |
+| Pause and cancel a copy; moves checked before the original goes | ✗ | ✓ |
+| Cloud buckets (R2, B2, S3, WebDAV) as folders | ✗ | ✓ |
+| Folder tree sidebar and split view | ✗ | ✓ |
+| Clean ZIP extraction | ✗ | ✓ |
+| Tabs, Quick Look, tags, Trash | ✓ | ✓ |
+| Open source | ✗ | ✓ |
+
+FiloFinder runs alongside Finder. It is a free alternative to paid Finder replacements such as Path Finder, ForkLift and Commander One, and a good fit if you miss Windows Explorer on a Mac.
 
 ## Keyboard
 
@@ -118,6 +156,10 @@ Filofinder checks for updates every 6 hours and installs them on relaunch. You c
 | ⌥⌘+ · ⌥⌘− | Name text size |
 | ⇧⌘. | Show hidden files |
 | ⇧⌘H · ⇧⌘G | Home · Go to folder |
+| ⌘F · ⌘P · ⇧⌘J | Find · Find in this folder · Jump to folder |
+| ⇧⌘S | Storage |
+| ⌥⌘N · ⌥⌘T | New file · Open in Terminal |
+| ⌘, | Settings |
 
 ## Build from source
 
@@ -134,7 +176,7 @@ cd core && cargo test             # core test suite
 ```
 
 The project has two halves:
-- `core/` holds the Rust engine: listing, file operations and ZIP.
+- `core/` holds the Rust engine: listing, file operations, the disk index and ZIP.
 - `app/` holds the Swift/AppKit interface, connected to the core through [UniFFI](https://github.com/mozilla/uniffi-rs).
 
 See [docs/PLAN.md](docs/PLAN.md) for the design.
@@ -147,15 +189,21 @@ See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 **Does it replace Finder?** It runs alongside Finder; you can use it as your everyday file browser. Finder stays installed (macOS requires it).
 
-**Can FiloFinder open instead of Finder from other apps?** Yes. Use *Filofinder → Default File Browser…* so "Show in Finder" links open FiloFinder. The system upload/save windows are part of macOS and can't be replaced by any app. Drag files from FiloFinder onto the upload area instead, or copy a path (⌥⌘C) and paste it with ⇧⌘G.
+**Can FiloFinder open instead of Finder from other apps?** Yes. Turn it on in *Settings (⌘,)* so "Show in Finder" links open FiloFinder. The system upload/save windows are part of macOS and can't be replaced by any app. Drag files from FiloFinder onto the upload area instead, or copy a path (⌥⌘C) and paste it with ⇧⌘G.
 
 **Does it work on Apple Silicon and Intel?** Yes, it's a universal app for macOS 13 Ventura and newer.
+
+**Does search run in the background?** There is no background service. The index is built the first time you use Find (under a minute for a few million files) and brought up to date when the app starts and while it runs, from the changes macOS records.
+
+**Does anything get deleted automatically?** No. Free Up Space only suggests; what you tick goes to the Trash (or, for duplicates, stays in place and shares storage).
 
 **Why does macOS say the app "is damaged"?** It isn't notarised by Apple, because that requires a paid developer account. See [Install](#install) for the one-time fix.
 
 ## Privacy
 
-Filofinder has no account and no telemetry. Its only network access is the update check against this repository's GitHub Releases.
+Filofinder has no account and no telemetry. It uses the network for two things only: the update check against this repository's GitHub Releases, and the cloud storage accounts you connect yourself (straight to that service, with your keys, which stay in your Keychain). The search index, the archive catalog and what was read from pictures are files on your Mac and never leave it.
+
+Because the app is not notarised by Apple, you are trusting this repository's code and release signature. Both are open: the install script verifies the checksum and signature, and you can build it yourself.
 
 ## License
 

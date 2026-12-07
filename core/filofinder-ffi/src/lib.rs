@@ -7,6 +7,11 @@ use filofinder_core as core;
 
 uniffi::setup_scaffolding!();
 
+mod cloud;
+mod index;
+pub use cloud::*;
+pub use index::*;
+
 #[derive(uniffi::Enum, Clone, Copy)]
 pub enum EntryKind {
     Folder,
@@ -41,7 +46,19 @@ pub struct EntryRow {
     pub size: u64,
     /// Milliseconds since the Unix epoch.
     pub modified_ms: i64,
+    pub created_ms: i64,
+    /// When the item was put in its folder ("Date Added"); 0 if unknown.
+    pub added_ms: i64,
     pub hidden: bool,
+    /// False for a folder whose size is not known (shown as "--").
+    pub size_known: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct SelectionSize {
+    pub bytes: u64,
+    /// Folders among them whose size is not known (not counted in `bytes`).
+    pub unknown: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -60,12 +77,14 @@ pub enum FfiError {
     /// Moving/copying a folder into itself.
     IntoItself { message: String },
     InvalidName { message: String },
+    /// The user stopped it; whatever was not finished is as it was.
+    Cancelled { message: String },
 }
 
 impl std::fmt::Display for FfiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } => {
+            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } | Self::Cancelled { message } => {
                 f.write_str(message)
             }
         }
@@ -79,6 +98,7 @@ impl From<core::ops::OpError> for FfiError {
             core::ops::OpError::Exists(_) => Self::Exists { message },
             core::ops::OpError::IntoItself(_) => Self::IntoItself { message },
             core::ops::OpError::InvalidName(_) => Self::InvalidName { message },
+            core::ops::OpError::Cancelled => Self::Cancelled { message },
             core::ops::OpError::Io(..) => Self::Io { message },
         }
     }
@@ -91,6 +111,22 @@ pub enum SortField {
     Name,
     Kind,
     Size,
+    Modified,
+    Created,
+    Added,
+}
+
+impl From<SortField> for core::SortField {
+    fn from(f: SortField) -> Self {
+        match f {
+            SortField::Name => Self::Name,
+            SortField::Kind => Self::Kind,
+            SortField::Size => Self::Size,
+            SortField::Modified => Self::Modified,
+            SortField::Created => Self::Created,
+            SortField::Added => Self::Added,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -121,6 +157,10 @@ impl ListingHandle {
     fn lock(&self) -> MutexGuard<'_, core::Listing> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
+
+    pub(crate) fn set_folder_sizes(&self, sizes: &std::collections::HashMap<String, u64>) -> bool {
+        self.lock().set_folder_sizes(sizes)
+    }
 }
 
 #[uniffi::export]
@@ -144,12 +184,7 @@ impl ListingHandle {
     }
 
     pub fn set_view(&self, field: SortField, descending: bool, query: String) {
-        let field = match field {
-            SortField::Name => core::SortField::Name,
-            SortField::Kind => core::SortField::Kind,
-            SortField::Size => core::SortField::Size,
-        };
-        self.lock().set_view(field, descending, &query);
+        self.lock().set_view(field.into(), descending, &query);
     }
 
     pub fn counts(&self) -> ListingCounts {
@@ -167,7 +202,10 @@ impl ListingHandle {
             kind: r.kind.into(),
             size: r.size,
             modified_ms: r.modified_ms,
+            created_ms: r.created_ms,
+            added_ms: r.added_ms,
             hidden: r.hidden,
+            size_known: r.size_known,
         })
     }
 
@@ -185,6 +223,20 @@ impl ListingHandle {
             core::Change::Rows(rows) => ListingChange::Rows { rows },
             core::Change::Structure => ListingChange::Structure,
         }
+    }
+
+    /// Total size of the visible rows with these names (of every visible
+    /// row when `names` is empty).
+    pub fn selection_size(&self, names: Vec<String>) -> SelectionSize {
+        let l = self.lock();
+        let set: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+        let (bytes, unknown) = l.size_of(if names.is_empty() { None } else { Some(&set) });
+        SelectionSize { bytes, unknown }
+    }
+
+    /// Whether folders here carry sizes (filled in from the disk index).
+    pub fn has_folder_sizes(&self) -> bool {
+        self.lock().has_folder_sizes()
     }
 
     pub fn stats(&self) -> ListingStats {
@@ -232,7 +284,7 @@ pub fn is_image_name(name: String) -> bool {
 
 // MARK: File operations (blocking — call off the main thread)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Copies `src` into `dest_dir` as `name`; never overwrites. Returns the new path.
 #[uniffi::export]
@@ -244,6 +296,107 @@ pub fn copy_item(src: String, dest_dir: String, name: String) -> Result<String, 
 #[uniffi::export]
 pub fn move_item(src: String, dest_dir: String, name: String) -> Result<String, FfiError> {
     Ok(core::ops::move_item(Path::new(&src), Path::new(&dest_dir), &name)?.to_string_lossy().into_owned())
+}
+
+/// Pauses or cancels a transfer from another thread.
+#[derive(uniffi::Object)]
+pub struct TransferControl {
+    inner: core::transfer::Control,
+}
+
+impl TransferControl {
+    pub(crate) fn core(&self) -> &core::transfer::Control {
+        &self.inner
+    }
+}
+
+#[uniffi::export]
+impl TransferControl {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(TransferControl { inner: core::transfer::Control::new() })
+    }
+
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.set_paused(paused);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.inner.is_paused()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait TransferProgress: Send + Sync {
+    /// More bytes are done (not a running total).
+    fn advanced(&self, bytes: u64);
+}
+
+#[derive(uniffi::Enum, Clone, Copy)]
+pub enum TransferMode {
+    Copy,
+    /// A rename on one volume. To another volume: copy, compare with the
+    /// original, then remove the original.
+    Move,
+    /// Copy and compare; the original stays.
+    CopyVerified,
+}
+
+impl From<TransferMode> for core::transfer::Mode {
+    fn from(m: TransferMode) -> Self {
+        match m {
+            TransferMode::Copy => Self::Copy,
+            TransferMode::Move => Self::Move,
+            TransferMode::CopyVerified => Self::CopyVerified,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct TransferSize {
+    pub bytes: u64,
+    pub items: u64,
+    /// What `transfer_item` will report in all for these items (a copy
+    /// that is compared afterwards is read twice).
+    pub units: u64,
+}
+
+/// Adds up what moving or copying `paths` into `dest_dir` involves.
+/// Blocking (it walks the folders): call it off the main thread.
+#[uniffi::export]
+pub fn transfer_size(paths: Vec<String>, dest_dir: String, mode: TransferMode) -> TransferSize {
+    let mut out = TransferSize { bytes: 0, items: 0, units: 0 };
+    for p in &paths {
+        let m = core::transfer::measure(&[PathBuf::from(p)]);
+        out.bytes += m.bytes;
+        out.items += m.items;
+        out.units += core::transfer::progress_units(Path::new(p), Path::new(&dest_dir), mode.into(), m.bytes);
+    }
+    out
+}
+
+/// Copies or moves `src` into `dest_dir` as `name`, reporting bytes as
+/// they are done; never overwrites. Blocking. Returns the new path.
+#[uniffi::export]
+pub fn transfer_item(src: String, dest_dir: String, name: String, mode: TransferMode, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<String, FfiError> {
+    let to = core::transfer::transfer_item(Path::new(&src), Path::new(&dest_dir), &name, mode.into(), &control.inner, &|n| progress.advanced(n))?;
+    Ok(to.to_string_lossy().into_owned())
+}
+
+/// Makes identical files share their storage (the first one's): every
+/// file stays where it is, with its name and dates. Returns the bytes
+/// given back. Each is compared with the first again before it is touched.
+#[uniffi::export]
+pub fn share_storage(paths: Vec<String>) -> Result<u64, FfiError> {
+    core::dups::share_storage(&paths).map_err(|e| FfiError::Io { message: e.to_string() })
 }
 
 #[uniffi::export]
@@ -297,6 +450,23 @@ pub fn extract_zip(archive: String, dest_dir: String) -> Result<ExtractSummary, 
         skipped_unsafe: r.skipped_unsafe,
         failed: r.failed,
     })
+}
+
+#[derive(uniffi::Record)]
+pub struct ZipSummary {
+    /// The archive that was created.
+    pub output: String,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+}
+
+/// Compresses items into one ZIP in `dest_dir` (never replaces a file).
+#[uniffi::export]
+pub fn create_zip(items: Vec<String>, dest_dir: String) -> Result<ZipSummary, FfiError> {
+    let items: Vec<std::path::PathBuf> = items.into_iter().map(Into::into).collect();
+    let r = core::zipwrite::create_zip(&items, Path::new(&dest_dir))?;
+    Ok(ZipSummary { output: r.output.to_string_lossy().into_owned(), files: r.files, folders: r.folders, bytes: r.bytes })
 }
 
 #[uniffi::export]

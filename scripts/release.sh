@@ -47,8 +47,18 @@ if [[ -n "$GENERATE_APPCAST" ]]; then
   # Signs the zip with the EdDSA update key (backup file, so no keychain dialog).
   APPCAST_DIR="$(mktemp -d)"
   cp "$OUT/Filofinder-$VERSION.zip" "$APPCAST_DIR/"
+  # What changed, shown in the update window before the user decides.
+  # Every release needs docs/release-notes/X.Y.Z.html (headings and bullets).
+  NOTES="$ROOT/docs/release-notes/$VERSION.html"
+  if [[ -f "$NOTES" ]]; then
+    cp "$NOTES" "$APPCAST_DIR/Filofinder-$VERSION.html"
+  else
+    echo "✗ $NOTES is missing: the update window would have nothing to show." >&2
+    exit 1
+  fi
   "$GENERATE_APPCAST" --ed-key-file "$HOME/.filofinder-signing/sparkle-private-key.txt" \
     --download-url-prefix "https://github.com/$REPO/releases/download/$TAG/" \
+    --embed-release-notes \
     -o "$OUT/appcast.xml" "$APPCAST_DIR"
   rm -rf "$APPCAST_DIR"
 else

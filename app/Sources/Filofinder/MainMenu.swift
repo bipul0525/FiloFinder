@@ -1,5 +1,4 @@
 import AppKit
-import Sparkle
 
 /// The menu bar, built in code. Items target the first responder, so the
 /// key window's controller handles them. Shortcuts follow captools (UI-SPEC §14).
@@ -11,11 +10,13 @@ enum MainMenu {
 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Filofinder", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-                                 keyEquivalent: "")
-        updates.target = Updater.controller
+        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(Updater.showUpdate(_:)), keyEquivalent: "")
+        updates.target = Updater.shared
         appMenu.addItem(updates)
         appMenu.addItem(.separator())
+        let settings = NSMenuItem(title: "Settings…", action: #selector(SettingsWindow.show(_:)), keyEquivalent: ",")
+        settings.target = SettingsWindow.shared
+        appMenu.addItem(settings)
         appMenu.addItem(withTitle: "Default File Browser…", action: #selector(AppDelegate.toggleDefaultFileBrowser(_:)),
                         keyEquivalent: "")
         appMenu.addItem(.separator())
@@ -29,7 +30,17 @@ enum MainMenu {
         file.addItem(withTitle: "Open Directory…", action: #selector(FM.openDirectory(_:)), keyEquivalent: "o")
         file.addItem(.separator())
         file.addItem(withTitle: "New Folder", action: #selector(FM.newFolder(_:)), keyEquivalent: "")
+        let newFile = NSMenuItem(title: "New File", action: #selector(FM.newFile(_:)), keyEquivalent: "n")
+        newFile.keyEquivalentModifierMask = [.command, .option]
+        file.addItem(newFile)
         file.addItem(withTitle: "Duplicate", action: #selector(FM.duplicateItems(_:)), keyEquivalent: "d")
+        file.addItem(withTitle: "Compress", action: #selector(FM.createZip(_:)), keyEquivalent: "")
+        file.addItem(.separator())
+        file.addItem(withTitle: "Get Info", action: #selector(FM.getInfo(_:)), keyEquivalent: "i")
+        file.addItem(withTitle: "Rename…", action: #selector(FM.renameItems(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Smart Rename…", action: #selector(FM.smartRename(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Copy Text", action: #selector(FM.copyText(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Share…", action: #selector(FM.shareSelection(_:)), keyEquivalent: "")
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         add(file, titled: "File", to: main)
@@ -38,6 +49,9 @@ enum MainMenu {
         let undo = NSMenuItem(title: "Undo", action: #selector(UndoRouter.undo(_:)), keyEquivalent: "z")
         undo.target = UndoRouter.shared
         edit.addItem(undo)
+        let history = NSMenuItem(title: "Undo History…", action: #selector(FM.showUndoHistory(_:)), keyEquivalent: "z")
+        history.keyEquivalentModifierMask = [.command, .option]
+        edit.addItem(history)
         edit.addItem(.separator())
         // Cut, Copy, Paste and Select All send the standard actions, so a
         // text field being edited (Go to Folder, the filter) handles them
@@ -51,6 +65,9 @@ enum MainMenu {
         edit.addItem(copyPath)
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Invert Selection", action: #selector(FM.invertSelection(_:)), keyEquivalent: "")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Find…", action: #selector(FM.showSearch(_:)), keyEquivalent: "f")
+        edit.addItem(withTitle: "Find in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
         add(edit, titled: "Edit", to: main)
 
         let view = NSMenu(title: "View")
@@ -80,6 +97,8 @@ enum MainMenu {
         view.addItem(hidden)
         view.addItem(withTitle: "Refresh", action: #selector(FM.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
+        view.addItem(withTitle: "Background…", action: #selector(FM.showBackdropPanel(_:)), keyEquivalent: "")
+        view.addItem(.separator())
         let fps = NSMenuItem(title: "Show Frame Monitor", action: #selector(FM.toggleFrameMonitor(_:)), keyEquivalent: "f")
         fps.keyEquivalentModifierMask = [.command, .option]
         view.addItem(fps)
@@ -95,11 +114,37 @@ enum MainMenu {
         let goto = NSMenuItem(title: "Go to Folder…", action: #selector(FM.focusPath(_:)), keyEquivalent: "g")
         goto.keyEquivalentModifierMask = [.command, .shift]
         go.addItem(goto)
+        let jump = NSMenuItem(title: "Jump to Folder…", action: #selector(FM.showFolderJump(_:)), keyEquivalent: "j")
+        jump.keyEquivalentModifierMask = [.command, .shift]
+        go.addItem(jump)
+        go.addItem(.separator())
+        let storage = NSMenuItem(title: "Storage", action: #selector(FM.showStorage(_:)), keyEquivalent: "s")
+        storage.keyEquivalentModifierMask = [.command, .shift]
+        go.addItem(storage)
+        let term = NSMenuItem(title: "Open in Terminal", action: #selector(FM.openInTerminal(_:)), keyEquivalent: "t")
+        term.keyEquivalentModifierMask = [.command, .option]
+        go.addItem(term)
+        go.addItem(.separator())
+        go.addItem(withTitle: "Free Up Space…", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
+        let archived = NSMenuItem(title: "Archived Items", action: #selector(FM.showArchive(_:)), keyEquivalent: "")
+        archived.tag = 1
+        go.addItem(archived)
+        go.addItem(withTitle: "Add Cloud Storage…", action: #selector(FM.addCloudAccount(_:)), keyEquivalent: "")
+        go.addItem(.separator())
+        let from = NSMenuItem(title: "Downloaded From", action: nil, keyEquivalent: "")
+        from.submenu = NSMenu(title: "Downloaded From")
+        from.submenu?.delegate = DynamicMenus.shared
+        go.addItem(from)
         add(go, titled: "Go", to: main)
 
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.items.last?.keyEquivalentModifierMask = [.command, .control]
+        window.addItem(.separator())
+        let spaces = NSMenuItem(title: "Workspaces", action: nil, keyEquivalent: "")
+        spaces.submenu = NSMenu(title: "Workspaces")
+        spaces.submenu?.delegate = DynamicMenus.shared
+        window.addItem(spaces)
         add(window, titled: "Window", to: main)
         NSApp.windowsMenu = window
 
@@ -135,5 +180,42 @@ enum MainMenu {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.submenu = submenu
         main.addItem(item)
+    }
+}
+
+/// Menus whose items are only known when they are opened.
+final class DynamicMenus: NSObject, NSMenuDelegate {
+    static let shared = DynamicMenus()
+    typealias FM = FileManagerWindowController
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if menu.title == "Workspaces" {
+            menu.addItem(withTitle: "Save Tabs as Workspace…", action: #selector(FM.saveWorkspaceAction(_:)), keyEquivalent: "")
+            let all = Workspaces.all
+            if !all.isEmpty { menu.addItem(.separator()) }
+            for w in all {
+                let item = menu.addItem(withTitle: w.name, action: #selector(FM.openWorkspaceAction(_:)), keyEquivalent: "")
+                item.toolTip = w.tabs.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+            }
+            if !all.isEmpty {
+                menu.addItem(.separator())
+                let remove = NSMenuItem(title: "Remove", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for w in all {
+                    sub.addItem(withTitle: w.name, action: #selector(FM.removeWorkspaceAction(_:)), keyEquivalent: "").representedObject = w.name
+                }
+                remove.submenu = sub
+                menu.addItem(remove)
+            }
+        } else {
+            // Where the things in Downloads came from.
+            let sites = DownloadSources.sites(in: Tab.home + "/Downloads")
+            if sites.isEmpty { menu.addItem(withTitle: "Nothing in Downloads says where it came from", action: nil, keyEquivalent: "") }
+            for (host, count) in sites {
+                let item = menu.addItem(withTitle: "\(host)  (\(count))", action: #selector(FM.downloadedFromAction(_:)), keyEquivalent: "")
+                item.representedObject = host
+            }
+        }
     }
 }

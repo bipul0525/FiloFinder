@@ -43,8 +43,11 @@ final class ContextMenuBuilder: NSObject {
         }
         menu.addItem(.separator())
 
-        add(menu, "Rename…", #selector(rename)).isEnabled = single
+        add(menu, single ? "Rename…" : "Rename \(paths.count) Items…", #selector(rename))
+        add(menu, "Smart Rename…", #selector(smartRename))
+        add(menu, "Get Info", #selector(getInfo))
         add(menu, "Duplicate", #selector(duplicate))
+        add(menu, "Compress \(label)", #selector(compress))
         add(menu, "Quick Look \(label)", #selector(quickLook))
         menu.addItem(.separator())
 
@@ -59,13 +62,52 @@ final class ContextMenuBuilder: NSObject {
         copyPathItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(.separator())
 
+        // Move to another drive, keeping the originals in the Trash until it is emptied.
+        let drives = Archive.destinations().filter { drive in !paths.contains { $0.hasPrefix(drive.root + "/") } }
+        if !drives.isEmpty, !fm.activeTab.isVirtual {
+            let archive = NSMenuItem(title: "Archive to", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for drive in drives {
+                let item = add(sub, drive.name, #selector(archiveTo(_:)))
+                item.representedObject = drive.id
+            }
+            archive.submenu = sub
+            menu.addItem(archive)
+            menu.addItem(.separator())
+        }
+
+        // Send to a cloud account (into the folder last open in it).
+        let accounts = CloudAccounts.shared.accounts
+        if !accounts.isEmpty, !fm.activeTab.isVirtual {
+            let upload = NSMenuItem(title: "Upload to", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for account in accounts {
+                let item = add(sub, account.name, #selector(uploadTo(_:)))
+                item.representedObject = account.id
+            }
+            upload.submenu = sub
+            menu.addItem(upload)
+            menu.addItem(.separator())
+        }
+
         let tags = NSMenuItem()
         tags.view = TagStrip(paths: paths)
         menu.addItem(tags)
         menu.addItem(.separator())
 
+        if paths.contains(where: TextReader.canRead) { add(menu, "Copy Text", #selector(copyText)) }
+        if paths.count == 1, Inspector.isImage(paths[0]) { add(menu, "Use as Background", #selector(useAsBackdrop)) }
+        add(menu, "Share…", #selector(share))
+        // Files kept in iCloud Drive can be fetched, or their local copy let go.
+        if paths.contains(where: { $0.contains("/Library/Mobile Documents/") }) {
+            add(menu, "Download Now", #selector(cloudDownload))
+            add(menu, "Remove Download", #selector(cloudEvict))
+        }
         add(menu, "Show in Finder", #selector(showInFinder))
-        if isFolder { add(menu, "Open in Terminal", #selector(openTerminal)) }
+        if isFolder {
+            add(menu, "Open in Terminal", #selector(openTerminal))
+            if fm.canShowSpace(paths[0]) { add(menu, "See What’s Using Space", #selector(showSpace)) }
+        }
         return menu
     }
 
@@ -80,6 +122,7 @@ final class ContextMenuBuilder: NSObject {
             menu.addItem(.separator())
         } else {
             add(menu, "New Folder", #selector(newFolder))
+            add(menu, "New File", #selector(newFile))
             menu.addItem(.separator())
         }
         if fm.ops.canPaste {
@@ -93,9 +136,9 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(.separator())
 
         let sort = NSMenu()
-        for (title, field) in [("Name", SortField.name), ("Kind", .kind), ("Size", .size)] {
-            let i = add(sort, title, #selector(sortBy(_:)))
-            i.representedObject = field == .name ? "name" : field == .kind ? "kind" : "size"
+        for field in SortField.allCases {
+            let i = add(sort, field.title, #selector(sortBy(_:)))
+            i.representedObject = field.key
             i.state = fm.currentSort == field ? .on : .off
         }
         let sortItem = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
@@ -167,13 +210,14 @@ final class ContextMenuBuilder: NSObject {
     @objc private func putBack() { fm.ops.putBack(paths) }
     @objc private func emptyTrash() { fm.ops.emptyTrash() }
     @objc private func deleteNow() { fm.ops.deletePermanently(paths) }
-    @objc private func rename() { if let p = paths.first { fm.ops.rename(p) } }
+    @objc private func rename() { fm.renameItems(nil) }
     @objc private func duplicate() { fm.ops.duplicate(paths) }
     @objc private func quickLook() { fm.quickLook.toggle() }
     @objc private func copyAction() { fm.copyItems(nil) }
     @objc private func cut() { fm.cutItems(nil) }
     @objc private func paste() { fm.pasteItems(nil) }
     @objc private func newFolder() { fm.newFolder(nil) }
+    @objc private func newFile() { fm.newFile(nil) }
     @objc private func selectAll() { fm.selectAllItems(nil) }
     @objc private func invert() { fm.invertSelection(nil) }
     @objc private func asGrid() { fm.setGridView(nil) }
@@ -181,10 +225,11 @@ final class ContextMenuBuilder: NSObject {
     @objc private func toggleHidden() { fm.toggleHidden(nil) }
     @objc private func refresh() { fm.refresh(nil) }
 
+    @objc private func compress() { fm.createZip(nil) }
+
     @objc private func sortBy(_ sender: NSMenuItem) {
-        let field: SortField = (sender.representedObject as? String) == "kind" ? .kind
-            : (sender.representedObject as? String) == "size" ? .size : .name
-        fm.setSort(field, descending: false)
+        guard let field = (sender.representedObject as? String).flatMap(SortField.init(key:)) else { return }
+        fm.setSort(field, descending: field.startsDescending)
     }
 
     @objc private func copyFolderPath() {
@@ -209,6 +254,44 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func openTerminal() {
         if let p = paths.first { Self.terminal(at: p) }
+    }
+
+    @objc private func smartRename() { fm.smartRename(nil) }
+    @objc private func getInfo() { InfoPanel.shared.show(paths, near: fm.window) }
+    @objc private func copyText() { fm.copyText(from: paths) }
+    @objc private func useAsBackdrop() {
+        if let path = paths.first, Backdrop.shared.set(file: path) {
+            UI.hud("Set as background. View › Background… to blur or soften it.", in: fm.window)
+        }
+    }
+    @objc private func share() { fm.shareSelection(nil) }
+
+    @objc private func cloudDownload() {
+        for p in paths { try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: p)) }
+        UI.hud("Downloading from iCloud…", in: fm.window)
+    }
+
+    @objc private func cloudEvict() {
+        var failed = 0
+        for p in paths { do { try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: p)) } catch { failed += 1 } }
+        UI.hud(failed == 0 ? "The local copy was removed; the file stays in iCloud" : "\(failed) could not be removed (not uploaded yet?)", in: fm.window)
+    }
+
+    @objc private func uploadTo(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { fm.uploadToCloud(paths, account: id) }
+    }
+
+    @objc private func archiveTo(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let drive = DriveRegistry.shared.drive(id) else { return }
+        let window = fm.window
+        Archive.shared.archive(paths, to: drive, ops: fm.ops) { added in
+            guard !added.isEmpty else { return }
+            UI.hud("Archived to “\(drive.name)”. The originals are in the Trash: empty it to free the space.", in: window)
+        }
+    }
+
+    @objc private func showSpace() {
+        if let p = paths.first { fm.showSpace(folder: p) }
     }
 
     @objc private func openTerminalHere() {

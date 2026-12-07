@@ -29,8 +29,13 @@ func render(_ px: Int) -> Data {
     let tab = NSBezierPath(roundedRect: NSRect(x: 232*u, y: 620*u, width: 230*u, height: 110*u), xRadius: 40*u, yRadius: 40*u)
     folder.append(tab)
     NSGraphicsContext.current?.saveGraphicsState()
-    let fs = NSShadow(); fs.shadowColor = c(20,50,140,0.30); fs.shadowBlurRadius = 36*u; fs.shadowOffset = NSSize(width: 0, height: -18*u); fs.set()
+    // A wide soft shadow, drawn twice (a broad glow and a closer one), clipped to the
+    // icon: it is what lets the white half of the folder stand off the light pane.
+    shape.addClip()
+    let glow = NSShadow(); glow.shadowColor = c(24,58,150,0.38); glow.shadowBlurRadius = 90*u; glow.shadowOffset = NSSize(width: 0, height: -26*u); glow.set()
     c(255,255,255).setFill(); folder.fill()
+    let fs = NSShadow(); fs.shadowColor = c(20,50,140,0.34); fs.shadowBlurRadius = 30*u; fs.shadowOffset = NSSize(width: 0, height: -14*u); fs.set()
+    folder.fill()
     NSGraphicsContext.current?.restoreGraphicsState()
     // left half of folder tinted light blue (inverse pane)
     NSGraphicsContext.current?.saveGraphicsState()
