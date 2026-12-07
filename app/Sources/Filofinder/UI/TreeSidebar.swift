@@ -83,8 +83,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         return nil
     }
+    #if DEBUG
     func debugHover(_ path: String) { debugCell(path)?.debugHover() }
     func debugAddShown(_ path: String) -> Bool? { debugCell(path)?.debugAddShown }
+    #endif
     func debugCollapse(_ path: String) { if let n = debugNode(path) { branchOutline.collapseItem(n) } }
     func debugExpand(_ path: String) { if let n = debugNode(path) { branchOutline.expandItem(n) } }
     func debugIsExpanded(_ path: String) -> Bool { debugNode(path).map { branchOutline.isItemExpanded($0) } ?? false }
