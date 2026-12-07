@@ -83,6 +83,38 @@ enum SmartRename {
         return nil
     }
 
+    /// A name that says something, written more cleanly: without the download site's code, the
+    /// picture's dimensions and the dashes ("batman-red-5120x2880-19038" becomes "Batman red").
+    /// Nil when there is nothing to clean.
+    static func cleaned(_ stem: String) -> (name: String, reason: String)? {
+        // A name someone typed, with spaces, is left alone.
+        guard !stem.contains(" ") else { return nil }
+        // Stock photo sites name a file after the photographer and a code.
+        for (pattern, cut) in [(#"^.+-[A-Za-z0-9_-]{11}-unsplash$"#, #"-[A-Za-z0-9_-]{11}-unsplash$"#), (#"^pexels-.+?-\d+(-\d+)*$"#, #"^pexels-|(-\d+)+$"#)]
+        where stem.range(of: pattern, options: .regularExpression) != nil {
+            let who = stem.replacingOccurrences(of: cut, with: "", options: .regularExpression)
+                .split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+            if who.count >= 3 { return ("Photo by " + who, "The photographer in its name, without the site’s code") }
+        }
+        // The site it came from, at the front ("wallpaperswide.com-…").
+        let stem = stem.replacingOccurrences(of: #"^[A-Za-z0-9]+\.(com|net|org|io|co)[-_]+"#, with: "", options: .regularExpression)
+        let noise: Set<String> = ["unsplash", "pexels", "pixabay", "wallpaper", "wallpapers", "hd", "uhd", "4k", "5k", "8k", "copy", "final", "edited"]
+        let words = stem.components(separatedBy: CharacterSet(charactersIn: "-_ .")).filter { w in
+            guard !w.isEmpty, !noise.contains(w.lowercased()) else { return false }
+            if w.range(of: #"^\d+x\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil { return false } // 5120x2880
+            if w.range(of: #"^\(?\d+\)?$"#, options: .regularExpression) != nil {                                    // a counter, not a year
+                return w.range(of: #"^(19|20)\d\d$"#, options: .regularExpression) != nil
+            }
+            return true
+        }
+        let joined = tidy(words.joined(separator: " "))
+        guard joined.count >= 3, joined.contains(where: \.isLetter) else { return nil }
+        let name = joined.prefix(1).uppercased() + joined.dropFirst()
+        // Nothing to offer when only the case of the first letter would change.
+        guard name.lowercased() != stem.lowercased() else { return nil }
+        return (name, "Its own name, without the codes and dashes")
+    }
+
     /// Words too broad to name a picture by.
     private static let broad: Set<String> = ["outdoor", "indoor", "people", "adult", "child", "structure", "land", "material", "clothing", "art",
                                              "animal", "plant", "sky", "machine", "tool", "document", "screenshot", "illustrations", "food",
@@ -121,7 +153,15 @@ enum SmartRename {
                 continue
             }
             guard isMeaningless(stem) else {
-                changes.append(.init(path: path, old: old, new: old, reason: "Its name already says something"))
+                // The name says something: at most a cleaner way of writing it, for the user to take or leave.
+                if let clean = cleaned(stem) {
+                    let key = (path as NSString).deletingLastPathComponent + "/" + clean.name.lowercased() + ext.lowercased()
+                    used[key, default: 0] += 1
+                    let name = used[key] == 1 ? clean.name : "\(clean.name) \(used[key]!)"
+                    changes.append(.init(path: path, old: old, new: name + ext, reason: clean.reason, unsure: true))
+                } else {
+                    changes.append(.init(path: path, old: old, new: old, reason: "Its name already says something"))
+                }
                 continue
             }
             guard let found = suggest(path) else {

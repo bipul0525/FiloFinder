@@ -238,7 +238,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["FILOFINDER_SMART_RENAME"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 let tab = controller.activeTab
-                controller.rename((0..<tab.rows.count).compactMap { tab.row($0)?.name }.map(tab.fullPath), smart: true)
+                let paths = (0..<tab.rows.count).compactMap { tab.row($0)?.name }.map(tab.fullPath)
+                controller.rename(paths, smart: true)
+                // =print also writes the whole plan out, to read what a real folder gets.
+                if env["FILOFINDER_SMART_RENAME"] == "print" {
+                    DispatchQueue.global().async {
+                        for c in SmartRename.plan(paths) {
+                            FileHandle.standardError.write(Data("[plan] \(c.old) → \(c.new == c.old ? "—" : c.new) [\(c.reason)]\(c.unsure ? " (unticked)" : "")\n".utf8))
+                        }
+                    }
+                }
             }
         }
         // Snapshot hook: FILOFINDER_ASK_DELETE=<file name in the open folder> asks whether to delete it for good.
