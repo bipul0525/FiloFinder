@@ -81,7 +81,7 @@ private final class TabChip: NSView {
         icon.alphaValue = active ? 1 : 0.55
         icon.imageScaling = .scaleNone
         icon.setContentHuggingPriority(.required, for: .horizontal)
-        let name = UI.label(tab.name, size: 12.5, weight: active ? .semibold : .regular,
+        let name = UI.label(tab.name, size: 13, weight: active ? .semibold : .regular,
                             color: active ? .labelColor : .secondaryLabelColor)
         name.widthAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         close.target = self

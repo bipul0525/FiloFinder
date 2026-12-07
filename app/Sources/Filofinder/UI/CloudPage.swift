@@ -155,7 +155,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
         titles.spacing = 0
         subtitle.lineBreakMode = .byTruncatingHead
         titles.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let close = UI.iconButton("xmark", "Close", target: self, action: #selector(closeClicked), size: 26)
+        let close = UI.closeButton(target: self, action: #selector(closeClicked))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let header = UI.hstack([backButton, titles, spacer, uploadButton, folderButton, accountButton, close], spacing: 8)

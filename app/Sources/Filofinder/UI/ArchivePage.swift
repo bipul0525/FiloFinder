@@ -326,7 +326,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tabs.controlSize = .small
         tabs.target = self
         tabs.action = #selector(tabChanged)
-        let close = UI.iconButton("xmark", "Close", target: self, action: #selector(closeClicked), size: 26)
+        let close = UI.closeButton(target: self, action: #selector(closeClicked))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let header = UI.hstack([titles, spacer, tabs, close], spacing: 10)

@@ -22,6 +22,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var driveID: String?
         /// First few images inside (folder previews); nil until looked up.
         var previews: [String]?
+        /// Whether a folder can be made in it (looked up off the main thread the first time the
+        /// pointer rests on its row); nil until then.
+        var writable: Bool?
         init(path: String, name: String, symbol: String = "folder", isGroup: Bool = false, children: [Node]? = nil) {
             self.path = path
             self.name = name
@@ -32,7 +35,32 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     private unowned let fm: FileManagerWindowController
+    /// The first column: the places (Favorites, Locations, Cloud, Smart Folders, Tags).
     private let outline = TreeOutlineView()
+    private let firstScroll = NSScrollView()
+    private var firstFills: NSLayoutConstraint!
+    private var firstWidth: NSLayoutConstraint!
+    /// The second column: the folders inside one place, opened beside the first.
+    private let branchOutline = TreeOutlineView()
+    private let branchPanel = NSView()
+    private let branchIcon = NSImageView()
+    private let branchTitle = UI.label("", size: 13, weight: .semibold, color: .labelColor)
+    /// The place whose folders the second column shows; nil while it is closed.
+    private(set) var branchRoot: Node?
+    /// The first column's width while the second is open; nil while it is closed.
+    private(set) var firstColumnWidth: CGFloat?
+    /// The window moves the divider when the second column opens or closes.
+    var onColumnsChanged: () -> Void = {}
+    /// Closed by hand, the second column stays away until a place's arrow is clicked.
+    private var branchWanted: Bool {
+        get { UserDefaults.standard.object(forKey: "treeBranchOpen") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "treeBranchOpen") }
+    }
+    var branchWidth: CGFloat {
+        get { CGFloat(UserDefaults.standard.object(forKey: "treeBranchWidth") as? Double ?? 230) }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "treeBranchWidth") }
+    }
+    var branchIsOpen: Bool { branchRoot != nil }
     private let backdrop = BackdropView(inSidebar: true)
     private func debugNode(_ path: String) -> Node? {
         func find(_ nodes: [Node]) -> Node? {
@@ -47,8 +75,31 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
     func debugSectionOpen(_ name: String) -> Bool { groups.first { $0.name == name }.map { outline.isItemExpanded($0) } ?? false }
     func debugRebuild() { buildGroups(); update() }
-    func debugExpand(_ path: String) { if let n = debugNode(path) { outline.expandItem(n) } }
-    func debugIsExpanded(_ path: String) -> Bool { debugNode(path).map { outline.isItemExpanded($0) } ?? false }
+    private func debugCell(_ path: String) -> TreeCell? {
+        guard let n = debugNode(path) else { return nil }
+        for view in [outline, branchOutline] {
+            let row = view.row(forItem: n)
+            if row >= 0 { return view.view(atColumn: 0, row: row, makeIfNecessary: true) as? TreeCell }
+        }
+        return nil
+    }
+    func debugHover(_ path: String) { debugCell(path)?.debugHover() }
+    func debugAddShown(_ path: String) -> Bool? { debugCell(path)?.debugAddShown }
+    func debugCollapse(_ path: String) { if let n = debugNode(path) { branchOutline.collapseItem(n) } }
+    func debugExpand(_ path: String) { if let n = debugNode(path) { branchOutline.expandItem(n) } }
+    func debugIsExpanded(_ path: String) -> Bool { debugNode(path).map { branchOutline.isItemExpanded($0) } ?? false }
+    var debugBranchRoot: String? { branchRoot?.path }
+    var debugFirstFaded: Bool { firstScroll.alphaValue < 0.99 }
+    var debugBranchWanted: Bool {
+        get { branchWanted }
+        set { branchWanted = newValue }
+    }
+    func debugCloseBranch() { closeBranch() }
+    /// The arrow of a place in the first column, as a click on it.
+    func debugArrow(_ path: String) {
+        guard let n = groups.lazy.flatMap({ $0.children ?? [] }).first(where: { $0.path == path }) else { return }
+        _ = outlineView(outline, shouldExpandItem: n)
+    }
     var debugBackdropOn: Bool { !backdrop.isHidden }
     private var groups: [Node] = []
     private var isSyncing = false
@@ -66,7 +117,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
                                       action: #selector(FileManagerWindowController.newFolder(_:)), size: 22)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let header = UI.hstack([title, spacer, smallerButton, largerButton, previewsButton, refresh, newFolder], spacing: 2)
+        let textSize = UI.iconButton("textformat.size", "Sidebar text and icon size", target: self, action: #selector(showTextSizeMenu(_:)), size: 22)
+        let header = UI.hstack([title, spacer, smallerButton, largerButton, previewsButton, textSize, refresh, newFolder], spacing: 2)
 
         let column = NSTableColumn(identifier: .init("tree"))
         outline.addTableColumn(column)
@@ -75,19 +127,20 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.style = .sourceList
         outline.rowSizeStyle = .small
         outline.floatsGroupRows = false
-        outline.indentationPerLevel = 12
+        outline.indentationPerLevel = 16
         outline.dataSource = self
         outline.delegate = self
         outline.onSelectAll = { [weak fm] in fm?.selectAllItems(nil) }
         outline.backgroundColor = .clear
         outline.registerForDraggedTypes([.fileURL])
         outline.draggingDestinationFeedbackStyle = .sourceList
-        let scroll = NSScrollView()
+        let scroll = firstScroll
         scroll.documentView = outline
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        buildBranchPanel()
 
         // The user's picture, if it runs behind the tree too.
         addSubview(backdrop)
@@ -97,6 +150,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         ])
         addSubview(header)
         addSubview(scroll)
+        addSubview(branchPanel)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -104,9 +158,18 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             header.heightAnchor.constraint(equalToConstant: 24),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            branchPanel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
+            branchPanel.leadingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            branchPanel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            branchPanel.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        firstFills = scroll.trailingAnchor.constraint(equalTo: trailingAnchor)
+        firstWidth = scroll.widthAnchor.constraint(equalToConstant: 220)
+        firstFills.isActive = true
+        // The first column steps back while the second is open, and comes forward under the pointer.
+        scroll.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                              owner: self, userInfo: ["first": true]))
 
         for (b, sel) in [(previewsButton, #selector(togglePreviews)), (smallerButton, #selector(smallerPreviews)),
                          (largerButton, #selector(largerPreviews))] as [(NSButton, Selector)] {
@@ -167,6 +230,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             Node(path: "", name: "Tags", isGroup: true, children: tags),
         ]
         building = true
+        // The second column's place, rebuilt: the same place in the new list, with what was known of it.
+        if let old = branchRoot {
+            if let fresh = [favorites, locations].joined().first(where: { $0.path == old.path && !$0.isVirtual }) {
+                fresh.children = old.children
+                branchRoot = fresh
+            } else {
+                showBranch(nil)
+            }
+        }
         outline.reloadData()
         // Sections the user closed stay closed, also the next time the app opens.
         let closed = Set(UserDefaults.standard.stringArray(forKey: Self.closedKey) ?? [])
@@ -181,21 +253,163 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     func outlineViewItemDidExpand(_ notification: Notification) {
         noteSection(notification, closed: false)
-        // A folder opened by hand closes the others beside it, so the tree shows one branch at
-        // a level and stays short. The branch holding the open folder is never closed.
-        guard !isSyncing, !building, let node = notification.userInfo?["NSObject"] as? Node, !node.isGroup,
-              let parent = outline.parent(forItem: node) as? Node else { return }
+        // A folder opened by hand closes the others beside it, so the second column shows one
+        // branch at a level and stays short. The branch holding the open folder is never closed.
+        guard !isSyncing, !building, let view = notification.object as? NSOutlineView, view === branchOutline,
+              let node = notification.userInfo?["NSObject"] as? Node,
+              let parent = (view.parent(forItem: node) as? Node) ?? branchRoot else { return }
         let here = fm.activeTab.path
         let others = (parent.children ?? []).filter { other in
-            other !== node && !other.isVirtual && outline.isItemExpanded(other) && !(here == other.path || here.hasPrefix(other.path == "/" ? "/" : other.path + "/"))
+            other !== node && view.isItemExpanded(other) && !isAncestorOrSelf(other.path, of: here)
         }
         guard !others.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isSyncing = true
-            others.forEach { self.outline.collapseItem($0) }
+            others.forEach { self.branchOutline.collapseItem($0) }
             self.isSyncing = false
         }
+    }
+
+    // MARK: The second column
+
+    private func buildBranchPanel() {
+        branchPanel.translatesAutoresizingMaskIntoConstraints = false
+        branchPanel.isHidden = true
+        let line = NSBox()
+        line.boxType = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
+        branchIcon.imageScaling = .scaleNone
+        branchIcon.setContentHuggingPriority(.required, for: .horizontal)
+        branchTitle.lineBreakMode = .byTruncatingMiddle
+        branchTitle.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let close = HoverButton(symbol: "xmark", tooltip: "Close this column", target: self, action: #selector(closeBranchClicked),
+                                size: 22, pointSize: 10, weight: .semibold)
+        close.cornerRadius = 10
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let head = UI.hstack([branchIcon, branchTitle, gap, close], spacing: 6)
+
+        let column = NSTableColumn(identifier: .init("branch"))
+        branchOutline.addTableColumn(column)
+        branchOutline.outlineTableColumn = column
+        branchOutline.headerView = nil
+        branchOutline.style = .sourceList
+        branchOutline.rowSizeStyle = .small
+        branchOutline.indentationPerLevel = 16
+        branchOutline.dataSource = self
+        branchOutline.delegate = self
+        branchOutline.onSelectAll = { [weak fm] in fm?.selectAllItems(nil) }
+        branchOutline.backgroundColor = .clear
+        branchOutline.registerForDraggedTypes([.fileURL])
+        branchOutline.draggingDestinationFeedbackStyle = .sourceList
+        let scroll = NSScrollView()
+        scroll.documentView = branchOutline
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        for v in [line, head, scroll] as [NSView] { branchPanel.addSubview(v) }
+        NSLayoutConstraint.activate([
+            line.leadingAnchor.constraint(equalTo: branchPanel.leadingAnchor), line.widthAnchor.constraint(equalToConstant: 1),
+            line.topAnchor.constraint(equalTo: branchPanel.topAnchor, constant: 4), line.bottomAnchor.constraint(equalTo: branchPanel.bottomAnchor),
+            head.topAnchor.constraint(equalTo: branchPanel.topAnchor, constant: 4), head.heightAnchor.constraint(equalToConstant: 26),
+            head.leadingAnchor.constraint(equalTo: branchPanel.leadingAnchor, constant: 12),
+            head.trailingAnchor.constraint(equalTo: branchPanel.trailingAnchor, constant: -6),
+            scroll.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: line.trailingAnchor), scroll.trailingAnchor.constraint(equalTo: branchPanel.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: branchPanel.bottomAnchor),
+        ])
+    }
+
+    /// A whole disk (a row of Locations).
+    private func isDisk(_ node: Node) -> Bool {
+        groups.first { $0.name == "Locations" }?.children?.contains { $0 === node } == true
+    }
+
+    private func isPlace(_ node: Node) -> Bool {
+        groups.contains { $0.children?.contains { $0 === node } == true }
+    }
+
+    /// A place whose folders can be shown in the second column (not the Trash, a tag, a search…).
+    private func opensBranch(_ node: Node) -> Bool {
+        !node.isGroup && !node.isVirtual && node.symbol != "trash" && (node.children.map { !$0.isEmpty } ?? true)
+    }
+
+    /// Shows `place`'s folders in the second column, or closes the column (nil).
+    private func showBranch(_ place: Node?) {
+        guard place !== branchRoot else { return }
+        let wasOpen = branchRoot != nil
+        if !wasOpen, place != nil { firstColumnWidth = bounds.width }
+        branchRoot = place
+        autoExpanded.removeAll()
+        if let place {
+            branchIcon.image = PlaceColor.sidebarIcon(place.symbol, path: place.path, strength: 0.8, size: TreeText.size)
+            branchTitle.stringValue = place.name
+            branchTitle.font = .systemFont(ofSize: TreeText.size + 0.5, weight: .semibold)
+            branchTitle.toolTip = place.path
+            isSyncing = true
+            branchOutline.reloadData()
+            isSyncing = false
+            if place.children == nil { loadChildren(of: place) }
+        } else {
+            firstColumnWidth = nil
+        }
+        branchPanel.isHidden = place == nil
+        firstFills.isActive = place == nil
+        firstWidth.constant = firstColumnWidth ?? bounds.width
+        firstWidth.isActive = place != nil
+        updateFirstColumnFade()
+        if wasOpen != (place != nil) { onColumnsChanged() }
+    }
+
+    private func closeBranch() {
+        branchWanted = false
+        showBranch(nil)
+    }
+
+    @objc private func closeBranchClicked() { closeBranch() }
+
+    /// The window was resized by its divider while the second column is open: the first keeps its width.
+    func firstColumnResized(to width: CGFloat) {
+        guard branchRoot != nil else { return }
+        firstColumnWidth = width
+        firstWidth.constant = width
+    }
+
+    private var pointerInFirst = false
+
+    private func updateFirstColumnFade() {
+        let alpha: CGFloat = branchRoot != nil && !pointerInFirst ? 0.45 : 1
+        guard abs(firstScroll.alphaValue - alpha) > 0.01 else { return }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; firstScroll.animator().alphaValue = alpha }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard event.trackingArea?.userInfo?["first"] != nil else { super.mouseEntered(with: event); return }
+        pointerInFirst = true
+        updateFirstColumnFade()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard event.trackingArea?.userInfo?["first"] != nil else { super.mouseExited(with: event); return }
+        pointerInFirst = false
+        updateFirstColumnFade()
+    }
+
+    /// Rows under `node` changed: redraw them wherever they show.
+    private func reloadNode(_ node: Node) {
+        isSyncing = true
+        if node === branchRoot {
+            branchOutline.reloadData()
+        } else if branchOutline.row(forItem: node) >= 0 {
+            branchOutline.reloadItem(node, reloadChildren: true)
+        }
+        // A place's arrow goes once it is found to hold no folders.
+        if outline.row(forItem: node) >= 0 { outline.reloadItem(node) }
+        isSyncing = false
+        // A place with no folders inside has nothing to show beside it.
+        if node === branchRoot, node.children?.isEmpty == true { showBranch(nil) }
     }
 
     private func noteSection(_ notification: Notification, closed: Bool) {
@@ -284,6 +498,24 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         IndexService.shared.forgetDrive(id)
     }
 
+    /// Bigger, smaller or back to the usual size, from the sidebar itself.
+    @objc private func showTextSizeMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let size = TreeText.size
+        func add(_ title: String, _ action: Selector, key: String, enabled: Bool) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command, .control]
+            item.target = fm
+            item.isEnabled = enabled
+        }
+        add("Bigger", #selector(FileManagerWindowController.treeTextLarger(_:)), key: "+", enabled: size < TreeText.range.upperBound)
+        add("Smaller", #selector(FileManagerWindowController.treeTextSmaller(_:)), key: "-", enabled: size > TreeText.range.lowerBound)
+        menu.addItem(.separator())
+        add("Usual Size", #selector(FileManagerWindowController.treeTextDefault(_:)), key: "0", enabled: size != TreeText.usual)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
+    }
+
     @objc private func refreshTree() {
         buildGroups()
         update()
@@ -337,9 +569,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     /// Row heights and cells change with the preview size; keep expansion.
     private func reloadVisibleRows() {
-        let all = IndexSet(integersIn: 0..<outline.numberOfRows)
-        outline.noteHeightOfRows(withIndexesChanged: all)
-        outline.reloadData(forRowIndexes: all, columnIndexes: [0])
+        for view in [outline, branchOutline] {
+            let all = IndexSet(integersIn: 0..<view.numberOfRows)
+            view.noteHeightOfRows(withIndexesChanged: all)
+            view.reloadData(forRowIndexes: all, columnIndexes: [0])
+        }
+        if let root = branchRoot {
+            branchIcon.image = PlaceColor.sidebarIcon(root.symbol, path: root.path, strength: 0.8, size: TreeText.size)
+            branchTitle.font = .systemFont(ofSize: TreeText.size + 0.5, weight: .semibold)
+        }
     }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
@@ -372,11 +610,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
                 guard let self else { return }
                 node.previews = found
                 guard !found.isEmpty else { return }
-                let row = self.outline.row(forItem: node)
-                guard row >= 0 else { return }
-                self.outline.noteHeightOfRows(withIndexesChanged: [row])
-                (self.outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? TreeCell)?
-                    .setPreviews(found, size: self.previewSize)
+                for view in [self.outline, self.branchOutline] {
+                    let row = view.row(forItem: node)
+                    guard row >= 0 else { continue }
+                    view.noteHeightOfRows(withIndexesChanged: [row])
+                    (view.view(atColumn: 0, row: row, makeIfNecessary: false) as? TreeCell)?
+                        .setPreviews(found, size: self.previewSize)
+                }
             }
         }
     }
@@ -385,49 +625,76 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// again when you leave them (folders you open yourself stay open).
     private var autoExpanded: [Node] = []
 
-    /// captools-style: the disk tree opens down to the current folder, and
-    /// that folder is expanded to show its subfolders.
+    /// The first column highlights the place that holds the current folder; the second shows that
+    /// place's folders, open down to the current one, which shows its own folders (captools).
     func update() {
         let path = fm.activeTab.path
         isSyncing = true
         defer { isSyncing = false }
         if Tags.tag(fromPath: path) != nil,
            let node = groups.first(where: { $0.name == "Tags" })?.children?.first(where: { $0.path == path }) {
-            outline.selectRowIndexes([outline.row(forItem: node)], byExtendingSelection: false)
+            select(node)
+            branchOutline.deselectAll(nil)
             return
         }
         // The Trash is its own row. Its folder sits inside the home folder,
         // so without this the highlight would land on the Home row.
         if fm.activeTab.isTrash, let node = trashNode {
             select(node)
+            branchOutline.deselectAll(nil)
             return
         }
-        // The same folder can be listed twice (Documents under Favorites and
-        // again under the home row). If the highlighted row already is the
-        // open folder, it stays there; it must not jump to the other copy.
-        let current = outline.item(atRow: outline.selectedRow) as? Node
-        let keep = current.flatMap { !$0.isGroup && $0 !== trashNode && $0.path == path ? $0 : nil }
+        // The place: the deepest one holding the folder (Favorites win ties), so Desktop and not the
+        // home folder. The second column keeps its place while that holds the folder, so a folder
+        // opened inside it stays in it; a whole disk gives way to a Favorite inside it.
+        var deepest: Node?
+        let places: [Node] = groups.flatMap { $0.children ?? [] }
+        for n in places where !n.isGroup && !n.isVirtual && n.symbol != "trash" && isAncestorOrSelf(n.path, of: path) {
+            if let best = deepest, n.path.count <= best.path.count { continue }
+            deepest = n
+        }
+        var place: Node?
+        if let root = branchRoot, isAncestorOrSelf(root.path, of: path),
+           !(isDisk(root) && deepest.map { $0 !== root && !isDisk($0) } == true) {
+            place = root
+        } else {
+            place = deepest
+            if branchWanted || branchRoot != nil {
+                isSyncing = false
+                showBranch(place.flatMap { opensBranch($0) ? $0 : nil })
+                isSyncing = true
+            }
+        }
+        if let place { select(place) } else { outline.deselectAll(nil) }
+        guard let root = branchRoot, isAncestorOrSelf(root.path, of: path) else { branchOutline.deselectAll(nil); return }
         for n in autoExpanded.reversed() where !isAncestorOrSelf(n.path, of: path) {
-            outline.collapseItem(n)
+            branchOutline.collapseItem(n)
         }
         autoExpanded.removeAll { !isAncestorOrSelf($0.path, of: path) }
-        var target = keep
+        // The same folder can be listed twice; if the highlighted row already is the open
+        // folder, it stays there.
+        let current = branchOutline.item(atRow: branchOutline.selectedRow) as? Node
+        var target = current.flatMap { $0.path == path ? $0 : nil }
         if target == nil {
-            let found = reveal(path)
+            let found = reveal(path, from: root)
             // Part of the way down is still being listed; `update` runs
             // again when it arrives. Until then the highlight stays put.
             guard found.complete else { return }
             target = found.node
         }
-        guard let target else { outline.deselectAll(nil); return }
+        guard let target, target !== root else { branchOutline.deselectAll(nil); return }
         expand(target)
-        select(target)
+        let row = branchOutline.row(forItem: target)
+        guard row >= 0 else { return }
+        branchOutline.selectRowIndexes([row], byExtendingSelection: false)
+        branchOutline.scrollRowToVisible(row)
     }
 
     private var trashNode: Node? {
         groups.lazy.flatMap { $0.children ?? [] }.first { $0.symbol == "trash" }
     }
 
+    /// Highlights a row of the first column.
     private func select(_ node: Node) {
         let row = outline.row(forItem: node)
         guard row >= 0 else { return }
@@ -439,28 +706,21 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         a == "/" || path == a || path.hasPrefix(a + "/")
     }
 
+    /// Opens a folder of the second column.
     private func expand(_ n: Node) {
-        guard !outline.isItemExpanded(n) else { return }
-        outline.expandItem(n)
+        guard n !== branchRoot, !branchOutline.isItemExpanded(n) else { return }
+        branchOutline.expandItem(n)
         autoExpanded.append(n)
     }
 
-    /// Walks down to `path` from the closest starting point: the deepest
-    /// Favorite containing it (Desktop, Documents…), else its volume. This
-    /// keeps the tree shallow — no Macintosh HD › Users › you › … chains.
+    /// Walks down to `path` from the second column's place.
     ///
     /// Only walks through folders whose subfolders are already known. When
     /// it reaches one that isn't, it has the rest of the way listed in the
     /// background and reports `complete: false`.
-    private func reveal(_ path: String) -> (node: Node?, complete: Bool) {
-        let roots = groups.flatMap { $0.children ?? [] }
-            .filter { !$0.isVirtual && $0.symbol != "trash" && isAncestorOrSelf($0.path, of: path) }
-        // Deepest match wins; Favorites win ties (they're listed first).
-        guard var node = roots.reduce(nil as Node?, { best, n in
-            guard let best else { return n }
-            return n.path.count > best.path.count ? n : best
-        }) else { return (nil, true) }
-        let rest = node.path == "/" ? path : String(path.dropFirst(node.path.count))
+    private func reveal(_ path: String, from root: Node) -> (node: Node?, complete: Bool) {
+        var node = root
+        let rest = root.path == "/" ? path : String(path.dropFirst(root.path.count))
         let comps = rest.split(separator: "/").map(String.init)
         for (i, comp) in comps.enumerated() {
             if node.children == nil, !loadChain(from: node, through: Array(comps[i...]), to: path) {
@@ -541,7 +801,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         if waitForListings > 0, ready.wait(timeout: .now() + waitForListings) == .success {
             fill()
-            outline.reloadItem(node, reloadChildren: true)
+            reloadNode(node)
             return true
         }
         return false
@@ -566,9 +826,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     /// Rows were added under `node`; row numbers below it shift, so the
     /// highlight is put back on the open folder afterwards.
     private func reloadKeepingHighlight(_ node: Node) {
-        isSyncing = true
-        outline.reloadItem(node, reloadChildren: true)
-        isSyncing = false
+        reloadNode(node)
         update()
     }
 
@@ -579,23 +837,21 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         var expanded: [Node] = []
         func collect(_ n: Node) {
             guard let known = n.children else { return }
-            if !n.isGroup, n.symbol != "trash", !n.isVirtual { expanded.append(n) }
-            for c in known where outline.isItemExpanded(c) { collect(c) }
+            expanded.append(n)
+            for c in known where branchOutline.isItemExpanded(c) { collect(c) }
         }
-        groups.forEach(collect)
+        if let root = branchRoot { collect(root) }
         let paths = expanded.map(\.path)
         listQueue.async { [weak self] in
             let fresh = paths.map(Self.subfolders)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isSyncing = true
                 for (node, names) in zip(expanded, fresh) {
                     let old = node.children ?? []
                     guard old.map(\.name) != names else { continue }
                     node.children = self.makeChildren(names, of: node, keeping: old)
-                    self.outline.reloadItem(node, reloadChildren: true)
+                    self.reloadNode(node)
                 }
-                self.isSyncing = false
                 self.update()
             }
         }
@@ -612,20 +868,43 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     // MARK: Outline data
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        if outlineView === branchOutline {
+            guard let node = (item as? Node) ?? branchRoot else { return 0 }
+            return children(of: node).count
+        }
+        // The first column lists the places; their folders open in the second.
         guard let node = item as? Node else { return groups.count }
-        return children(of: node).count
+        return node.isGroup ? (node.children?.count ?? 0) : 0
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        if outlineView === branchOutline {
+            return children(of: (item as? Node) ?? branchRoot!)[index]
+        }
         guard let node = item as? Node else { return groups[index] }
-        return children(of: node)[index]
+        return node.children![index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let node = item as? Node else { return false }
         if node.isGroup { return true }
+        // A place's arrow opens its folders beside it.
+        if outlineView === outline { return opensBranch(node) }
         // Unknown until listed; the chevron disappears once found empty.
         return node.children.map { !$0.isEmpty } ?? true
+    }
+
+    /// A place's arrow in the first column opens its folders in the second (or closes them).
+    func outlineView(_ outlineView: NSOutlineView, shouldExpandItem item: Any) -> Bool {
+        guard outlineView === outline, let node = item as? Node, !node.isGroup else { return true }
+        if branchRoot === node {
+            closeBranch()
+        } else {
+            branchWanted = true
+            showBranch(node)
+            update()
+        }
+        return false
     }
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
@@ -649,7 +928,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         if let tagColor = Tags.tag(fromPath: node.path).flatMap(Tags.color(named:)) {
             // Pre-coloured (non-template) dot: the sidebar style would recolour a template image.
             let dot = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: node.name)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [tagColor])))
+                .withSymbolConfiguration(.init(pointSize: TreeText.size - 1.5, weight: .regular).applying(.init(paletteColors: [tagColor])))
             dot?.isTemplate = false
             cell.imageView?.image = dot
             cell.imageView?.contentTintColor = nil
@@ -657,10 +936,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             // Each place has its own colour; subfolders inherit it (Downloads → green…).
             // Muted: top-level places get a soft tint; subfolders an even softer outline.
             let sub = node.symbol == "folder"
-            cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8)
+            cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8, size: TreeText.size)
             cell.imageView?.contentTintColor = nil
         }
-        cell.canAddFolder = !node.isVirtual
+        // New Folder only where one can be made and makes sense: not on Storage, a drive's own
+        // row, the Trash, a tag, a smart folder or a cloud account, nor in a folder that is not yours.
+        let inLocations = (outlineView.parent(forItem: node) as? Node).map { $0.isGroup && $0.name == "Locations" } ?? false
+        cell.offerNewFolder(in: node.isVirtual || inLocations || node.symbol == "trash" ? nil : node.path,
+                            writable: node.writable) { [weak node] in node?.writable = $0 }
         let offline = node.path.hasPrefix("drive:")
         cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : node.path
         if let account = node.cloudID.flatMap({ CloudAccounts.shared.account($0) }) {
@@ -677,7 +960,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         } else {
             cell.usage = nil
         }
-        cell.alphaValue = offline ? 0.55 : 1
+        cell.offline = offline
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
         let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
         cell.setPreviews(previewable ? (node.previews ?? []) : [], size: previewSize)
@@ -741,10 +1024,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     #if DEBUG
     /// Test hook: every row with its path; "*" marks the highlighted one.
     func debugRows() -> String {
-        (0..<outline.numberOfRows).map { row in
+        let first = (0..<outline.numberOfRows).map { row in
             let node = outline.item(atRow: row) as? Node
             return "\(row == outline.selectedRow ? "*" : " ")\(row) \(node?.isGroup == true ? "[\(node?.name ?? "")]" : node?.path ?? "?")"
-        }.joined(separator: "\n")
+        }
+        let second = (0..<branchOutline.numberOfRows).map { row in
+            "\(row == branchOutline.selectedRow ? "*" : " ")> \((branchOutline.item(atRow: row) as? Node)?.path ?? "?")"
+        }
+        return (first + second).joined(separator: "\n")
     }
     #endif
 
@@ -752,7 +1039,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         #if DEBUG
         FileHandle.standardError.write(Data("[tree] selectionDidChange row=\(outline.selectedRow) syncing=\(isSyncing)\n".utf8))
         #endif
-        guard !isSyncing, let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isGroup else { return }
+        guard !isSyncing, let view = notification.object as? NSOutlineView,
+              let node = view.item(atRow: view.selectedRow) as? Node, !node.isGroup else { return }
+        if view === branchOutline {
+            fm.navigate(to: node.path)
+            return
+        }
         if node.symbol == "trash" { fm.openTrash(nil); return }
         if node.path == "storage:" {
             fm.showStorage(nil)
@@ -777,7 +1069,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             update()
             return
         }
+        // A place chosen here: the second column (when it is wanted) shows its folders.
+        if branchWanted || branchRoot != nil { showBranch(opensBranch(node) ? node : nil) }
         fm.navigate(to: node.path)
+        // Already open there: navigating changes nothing, so the highlight is put right here.
+        update()
     }
 }
 
@@ -788,6 +1084,33 @@ final class TreeOutlineView: NSOutlineView {
     /// The context menu for a row, if it has one.
     var menuProvider: (Int) -> NSMenu? = { _ in nil }
     override func selectAll(_ sender: Any?) { onSelectAll() }
+
+    /// A hairline runs down from each open folder to its last subfolder, under its arrow, so
+    /// where a branch starts and ends can be seen at a glance.
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        super.drawBackground(inClipRect: clipRect)
+        guard numberOfRows > 0 else { return }
+        var open: [(row: Int, level: Int)] = []
+        var lines: [(from: Int, to: Int)] = []
+        for row in 0..<numberOfRows {
+            let level = self.level(forRow: row)
+            while let last = open.last, level <= last.level {
+                open.removeLast()
+                if row - 1 > last.row { lines.append((last.row, row - 1)) }
+            }
+            if let node = item(atRow: row) as? TreeSidebar.Node, !node.isGroup, isItemExpanded(node) { open.append((row, level)) }
+        }
+        for last in open.reversed() where numberOfRows - 1 > last.row { lines.append((last.row, numberOfRows - 1)) }
+        NSColor.labelColor.withAlphaComponent(0.14).setFill()
+        for line in lines {
+            let arrow = frameOfOutlineCell(atRow: line.from)
+            guard arrow.width > 0 else { continue }
+            let x = (arrow.midX - 0.5).rounded()
+            let top = rect(ofRow: line.from).maxY + 1, bottom = rect(ofRow: line.to).midY + 6
+            let r = NSRect(x: x, y: top, width: 1, height: max(0, bottom - top))
+            if r.intersects(clipRect) { r.fill() }
+        }
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
@@ -806,8 +1129,46 @@ final class TreeCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("node")
 
     var onNewFolder: (() -> Void)?
-    var canAddFolder = true {
-        didSet { addButton?.isEnabled = canAddFolder }
+    /// The folder the New Folder button would make a folder in (nil: no button on this row).
+    private var newFolderPath: String?
+    private var writable: Bool?
+    private var noteWritable: ((Bool) -> Void)?
+    private var hovering = false
+
+    func offerNewFolder(in path: String?, writable: Bool?, found: @escaping (Bool) -> Void) {
+        newFolderPath = path
+        self.writable = writable
+        noteWritable = found
+        showAddButton()
+    }
+
+    private func showAddButton() {
+        guard hovering, let path = newFolderPath else { addButton?.isHidden = true; return }
+        guard let writable else {
+            // Asked once per folder, off the main thread (a network drive can be slow to answer).
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ok = access(path, W_OK) == 0
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.newFolderPath == path else { return }
+                    self.writable = ok
+                    self.noteWritable?(ok)
+                    self.showAddButton()
+                }
+            }
+            return
+        }
+        guard writable else { addButton?.isHidden = true; return }
+        if addButton == nil {
+            let b = UI.iconButton("folder.badge.plus", "New Folder", target: self, action: #selector(add), size: 20)
+            b.isBordered = false
+            // Placed by `layout`, like everything else in the row.
+            b.removeConstraints(b.constraints)
+            b.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(b)
+            addButton = b
+            needsLayout = true
+        }
+        addButton?.isHidden = false
     }
     /// A drive's row: how full it is (0…1), drawn as a thin bar under the name.
     var usage: CGFloat? {
@@ -877,8 +1238,9 @@ final class TreeCell: NSTableCellView {
         applyTextSize()
         let h = bounds.height
         func centred(_ side: CGFloat) -> CGFloat { ((h - side) / 2).rounded() }
-        let side = (shownTextSize * 1.28).rounded()
-        icon.frame = NSRect(x: 2, y: centred(side), width: side, height: side)
+        // Room for the symbol at this size; wide ones (a drive, a cloud) are not squeezed.
+        let side = (shownTextSize * 1.5).rounded()
+        icon.frame = NSRect(x: 1, y: centred(side), width: side, height: side)
         // Room for the button is kept whether or not it exists yet, so
         // nothing moves when it appears.
         var right = bounds.width - 4 - 20
@@ -890,14 +1252,14 @@ final class TreeCell: NSTableCellView {
         }
         if !thumbs.isEmpty { right -= 3 }
         // A drive's name sits a little higher, above its bar.
-        let x = 7 + side
+        let x = 5 + side
         label.frame = NSRect(x: x, y: centred(labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - x), height: labelHeight)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let usage else { return }
-        let track = NSRect(x: 24, y: 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
+        let track = NSRect(x: label.frame.minX + 1, y: 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
         NSColor.labelColor.withAlphaComponent(0.13).setFill()
         NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
         var fill = track
@@ -925,26 +1287,45 @@ final class TreeCell: NSTableCellView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        if addButton == nil {
-            let b = UI.iconButton("folder.badge.plus", "New Folder", target: self, action: #selector(add), size: 20)
-            b.isBordered = false
-            // Placed by `layout`, like everything else in the row.
-            b.removeConstraints(b.constraints)
-            b.translatesAutoresizingMaskIntoConstraints = true
-            b.isEnabled = canAddFolder
-            addSubview(b)
-            addButton = b
-            needsLayout = true
-        }
-        addButton?.isHidden = false
+        hovering = true
+        showAddButton()
+        applyStrength(animated: true)
     }
 
-    override func mouseExited(with event: NSEvent) { addButton?.isHidden = true }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        addButton?.isHidden = true
+        applyStrength(animated: true)
+    }
+
+    /// A drive that is not plugged in.
+    var offline = false { didSet { if offline != oldValue { applyStrength(animated: false) } } }
+    /// Outside the branch in focus: quieter until the pointer comes to it.
+    var faded = false { didSet { if faded != oldValue { applyStrength(animated: true) } } }
+
+    private func applyStrength(animated: Bool) {
+        let alpha: CGFloat = offline ? 0.55 : faded && !hovering ? 0.42 : 1
+        guard alphaValue != alpha else { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.18; animator().alphaValue = alpha }
+        } else {
+            alphaValue = alpha
+        }
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        hovering = false
+        newFolderPath = nil
         addButton?.isHidden = true
+        faded = false
     }
+
+    #if DEBUG
+    /// Test hook: what the pointer resting on this row would offer (after the lookup).
+    func debugHover() { hovering = true; showAddButton() }
+    var debugAddShown: Bool { addButton?.isHidden == false }
+    #endif
 }
 
 /// One small folder-preview thumbnail; hovering shows a large preview.
@@ -1017,6 +1398,7 @@ final class TreeThumb: NSImageView {
 /// The size of the names in the sidebar: set once, kept between launches.
 enum TreeText {
     static let range: ClosedRange<CGFloat> = 10...18
+    static let usual: CGFloat = 12.5
     static var size: CGFloat {
         get { min(max(CGFloat(UserDefaults.standard.object(forKey: "treeTextSize") as? Double ?? 12.5), range.lowerBound), range.upperBound) }
         set { UserDefaults.standard.set(Double(newValue), forKey: "treeTextSize") }

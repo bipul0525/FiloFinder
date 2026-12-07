@@ -8,6 +8,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     private let defaultBrowser = NSButton(checkboxWithTitle: "Open “Show in Finder” from other apps in Filofinder", target: nil, action: nil)
     private let autoUpdates = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
+    private let autoInstall = NSButton(checkboxWithTitle: "Install updates automatically", target: nil, action: nil)
     private let accessState = UI.label("", size: 12, color: .labelColor)
     private let accessButton = NSButton(title: "Open System Settings…", target: nil, action: nil)
     private let textValue = UI.label("", size: 12, color: .labelColor)
@@ -76,7 +77,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             check(defaultBrowser, #selector(toggleDefault)),
             note("Downloads in your browser and “Reveal” in other apps then open here. Finder, the Desktop and Open and Save windows stay as they are. Other apps notice after they are restarted."),
             UI.hstack([check(autoUpdates, #selector(toggleUpdates)), spring(), button("Check Now", #selector(checkNow))], spacing: 8),
-            note("You are told when there is a new version and shown what changed. Nothing is installed until you agree."),
+            check(autoInstall, #selector(toggleInstall)),
+            note("On: a new version is downloaded when it is found and installed when you quit. Off: you are told when there is one and shown what changed, and nothing is installed until you agree."),
             UI.hstack([UI.label("Full Disk Access:", size: 13, color: .labelColor), accessState, spring(), accessButton], spacing: 6),
             note("Lets Filofinder list and measure every folder, such as Mail and Messages. Without it those show as not readable."),
             head("Look"),
@@ -113,7 +115,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     private func sync() {
         defaultBrowser.state = DefaultBrowser.isDefault ? .on : .off
-        autoUpdates.state = Updater.shared.controller.updater.automaticallyChecksForUpdates ? .on : .off
+        let updater = Updater.shared.controller.updater
+        autoUpdates.state = updater.automaticallyChecksForUpdates ? .on : .off
+        autoInstall.state = updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates ? .on : .off
+        // Nothing can be installed by itself if nothing looks for it.
+        autoInstall.isEnabled = updater.automaticallyChecksForUpdates
         let granted = DiskAccess.isGranted
         accessState.stringValue = granted ? "On" : "Off"
         accessState.textColor = granted ? .systemGreen : .systemOrange
@@ -129,19 +135,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     var debugRows: [String: Bool] {
         ["default": defaultBrowser.state == .on, "updates": autoUpdates.state == .on, "hidden": hidden.state == .on,
-         "photos": photos.state == .on, "network": network.state == .on]
+         "photos": photos.state == .on, "network": network.state == .on, "install": autoInstall.state == .on]
     }
     var debugTextSize: String { textValue.stringValue }
+    func debugSync() { sync() }
+    func debugEnabled(_ name: String) -> Bool { ["install": autoInstall, "updates": autoUpdates][name]?.isEnabled ?? false }
     var debugVisible: Bool { window?.isVisible == true }
     func debugClick(_ name: String) {
-        let b: NSButton? = ["hidden": hidden, "network": network, "updates": autoUpdates][name]
+        let b: NSButton? = ["hidden": hidden, "network": network, "updates": autoUpdates, "install": autoInstall][name]
         b?.performClick(nil)
     }
     func debugText(larger: Bool) { if larger { textLarger() } else { textSmaller() } }
     func close() { window?.close() }
 
     @objc private func toggleDefault() { DefaultBrowser.set(defaultBrowser.state == .on); sync() }
-    @objc private func toggleUpdates() { Updater.shared.controller.updater.automaticallyChecksForUpdates = autoUpdates.state == .on }
+    @objc private func toggleUpdates() { Updater.shared.controller.updater.automaticallyChecksForUpdates = autoUpdates.state == .on; sync() }
+    @objc private func toggleInstall() { Updater.shared.controller.updater.automaticallyDownloadsUpdates = autoInstall.state == .on; sync() }
     @objc private func checkNow() { Updater.shared.showUpdate(nil) }
     @objc private func openAccess() { NSWorkspace.shared.open(DiskAccess.settingsURL) }
     @objc private func textSmaller() { controllers.first?.textSmaller(nil); sync() }

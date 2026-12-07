@@ -330,35 +330,52 @@ final class PlaceCard: NSView {
         return row
     }
 
-    /// The answer to "what can go": one line, one button.
+    /// The answer to "what can go": a row like System Settings' storage recommendations, set off by
+    /// hairlines, with no coloured box of its own.
     private func callout(_ bytes: Int64) -> NSView {
         let box = NSView()
-        box.wantsLayer = true
-        box.layer?.cornerRadius = 8
-        box.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.12).cgColor
         box.translatesAutoresizingMaskIntoConstraints = false
-        let icon = NSImageView(image: NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: nil) ?? NSImage())
-        icon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
-        icon.contentTintColor = .systemGreen
+        let icon = NSImageView(image: NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 16, weight: .regular)
+        icon.contentTintColor = .secondaryLabelColor
         icon.setContentHuggingPriority(.required, for: .horizontal)
         let title = UI.label("\(Storage.text(bytes)) can be cleared safely", size: 13, weight: .medium, color: .labelColor)
         title.setContentCompressionResistancePriority(.required, for: .horizontal)
         let detail = UI.label("Caches, logs and leftovers that apps make again. Nothing of yours is lost.", size: 11.5, color: .secondaryLabelColor)
         detail.lineBreakMode = .byTruncatingTail
         detail.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let gap = NSView()
-        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let words = NSStackView(views: [title, detail])
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 1
+        words.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        // The words take the width the button leaves.
+        words.setContentHuggingPriority(.init(1), for: .horizontal)
+        detail.setContentHuggingPriority(.init(1), for: .horizontal)
         let button = NSButton(title: "Review…", target: self, action: #selector(freeUp))
         button.bezelStyle = .rounded
-        button.controlSize = .small
-        let row = UI.hstack([icon, title, detail, gap, button], spacing: 8)
+        button.controlSize = .regular
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        let row = UI.hstack([icon, words, button], spacing: 10)
+        row.distribution = .fill
         row.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
-            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
+        var lines: [NSLayoutConstraint] = []
+        for top in [true, false] {
+            let line = NSBox()
+            line.boxType = .separator
+            line.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(line)
+            lines += [line.leadingAnchor.constraint(equalTo: box.leadingAnchor), line.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+                      top ? line.topAnchor.constraint(equalTo: box.topAnchor) : line.bottomAnchor.constraint(equalTo: box.bottomAnchor)]
+        }
+        NSLayoutConstraint.activate(lines + [
+            icon.widthAnchor.constraint(equalToConstant: 22),
+            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 4),
+            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -4),
+            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
         ])
         return box
     }
@@ -567,7 +584,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let subtitle = UI.label("", size: 11, color: .secondaryLabelColor)
     private let totalLabel = UI.label("", size: 13, weight: .medium, color: .labelColor)
     private lazy var backButton = UI.iconButton("chevron.left", "Back", target: self, action: #selector(goUp), size: 26)
-    private let archiveButton = NSButton(title: "Free Up Space…", target: nil, action: nil)
+    private let archiveButton = PillButton("Free Up Space", symbol: "sparkles", target: nil, action: nil)
     private let modeControl = NSSegmentedControl(labels: ["Folders", "Largest Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let overviewScroll = NSScrollView()
     private let cards = NSStackView()
@@ -657,11 +674,10 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         modeControl.controlSize = .small
         modeControl.target = self
         modeControl.action = #selector(modeChanged)
-        let close = UI.iconButton("xmark", "Close", target: self, action: #selector(closeClicked), size: 26)
+        let close = UI.closeButton(target: self, action: #selector(closeClicked))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        archiveButton.bezelStyle = .rounded
-        archiveButton.controlSize = .small
+        archiveButton.toolTip = "What can go, and what it costs you"
         archiveButton.target = fm
         archiveButton.action = #selector(FileManagerWindowController.showArchive(_:))
         let header = UI.hstack([backButton, titles, spacer, archiveButton, modeControl, totalLabel, close], spacing: 10)

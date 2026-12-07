@@ -99,7 +99,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **Copies you can watch:** progress in bytes, pause and cancel.
 - **Nothing is overwritten silently.** A name clash asks: Keep Both, Replace or Skip. A move to another drive removes the original only after the copy has been compared with it.
 - **Tabs**, pinned tabs, workspaces of tabs, and a **split view** (⌘M) with two folders side by side.
-- **A folder tree** in the sidebar, with drag and drop between folders, panes and other apps.
+- **A folder tree** in the sidebar: your places in one column, the folders of the place you are in beside it. Drag and drop between folders, panes and other apps.
 - **Clean ZIP extraction:** fast, and without `__MACOSX` and `.DS_Store` junk.
 - **New File** (⌥⌘N), **Open in Terminal** (⌥⌘T), **Copy Path** (⌥⌘C), colour tags, and a Trash with Put Back.
 
@@ -154,6 +154,7 @@ FiloFinder runs alongside Finder. It is a free alternative to paid Finder replac
 | ⌘1 · ⌘2 | List · Grid |
 | ⌘+ · ⌘− | Zoom icons |
 | ⌥⌘+ · ⌥⌘− | Name text size |
+| ⌃⌘+ · ⌃⌘− | Sidebar text and icon size |
 | ⇧⌘. | Show hidden files |
 | ⇧⌘H · ⇧⌘G | Home · Go to folder |
 | ⌘F · ⌘P · ⇧⌘J | Find · Find in this folder · Jump to folder |

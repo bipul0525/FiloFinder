@@ -13,7 +13,9 @@ final class ToolbarView: DraggableBackgroundView {
     private var trashButton: NSButton!
     // Action cluster
     private let cluster = ActionCluster()
-    private var leftZone: NSStackView!
+    private var leftZone: NSView!
+    private var previewCapsule: NSView!
+    private var textGroup: NSStackView!
     private var trailingZone: NSStackView!
     private var clusterLeading: NSLayoutConstraint!
     private var lastFocus: Side?
@@ -57,14 +59,25 @@ final class ToolbarView: DraggableBackgroundView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func b(_ symbol: String, _ tip: String, _ action: Selector, toggle: Bool = false) -> NSButton {
-        UI.iconButton(symbol, tip, target: fm, action: action, toggle: toggle)
+        Self.barButton(symbol, tip, target: fm, action: action, toggle: toggle)
+    }
+
+    /// A toolbar button: no frame of its own (its group's capsule is the frame), lit while on.
+    private static func barButton(_ symbol: String, _ tip: String, target: AnyObject?, action: Selector?, toggle: Bool = false) -> NSButton {
+        let button = HoverButton(symbol: symbol, tooltip: tip, target: target, action: action, size: 32, pointSize: 15)
+        button.setButtonType(toggle ? .pushOnPushOff : .momentaryPushIn)
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.isToggle = toggle
+        button.cornerRadius = 13
+        return button
     }
 
     private func build() {
         treeButton = b("sidebar.left", "Toggle Folder Tree", #selector(FileManagerWindowController.toggleTree(_:)), toggle: true)
         zipButton = b("archivebox", "Open & browse a ZIP file", #selector(FileManagerWindowController.openZip(_:)))
         splitButton = b("rectangle.split.2x1", "Split View (⌘M)", #selector(FileManagerWindowController.toggleSplit(_:)), toggle: true)
-        let left = UI.hstack([treeButton, UI.separator(), splitButton])
+        let left = Capsule([treeButton, splitButton])
         leftZone = left
         // The floating cluster must never squash these buttons.
         left.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -103,19 +116,19 @@ final class ToolbarView: DraggableBackgroundView {
         zipGroup = UI.hstack([UI.separator(), createZipButton])
         textSmallerButton = b("textformat.size.smaller", "Smaller Name Text (⌥⌘−)", #selector(FileManagerWindowController.textSmaller(_:)))
         textLargerButton = b("textformat.size.larger", "Larger Name Text (⌥⌘+)", #selector(FileManagerWindowController.textLarger(_:)))
+        textGroup = UI.hstack([UI.separator(), textSmallerButton, textLargerButton])
         viewControls = UI.hstack([listButton, gridButton, UI.separator(), zoomOutButton, zoomInButton,
-                                  UI.separator(), textSmallerButton, textLargerButton,
-                                  pageGroup, zipGroup])
+                                  textGroup, pageGroup, zipGroup])
 
         // Mac app, not a browser tool: no "Clear storage" button and no private
         // recycle bin — deletes go to the real macOS Trash (with Put Back).
         // View settings live in one menu (Finder-style "View Options"); the
         // preview pane is a panel toggle at the far right, mirroring the
         // folder-tree toggle at the far left.
-        optionsButton = UI.iconButton("slider.horizontal.3", "View Options", target: self, action: #selector(showViewOptions(_:)))
-        updateButton = UI.iconButton("arrow.down.circle.fill", "Update available", target: Updater.shared,
-                                     action: #selector(Updater.showUpdate(_:)))
-        updateButton.contentTintColor = .controlAccentColor
+        optionsButton = Self.barButton("slider.horizontal.3", "View Options", target: self, action: #selector(showViewOptions(_:)))
+        updateButton = Self.barButton("arrow.down.circle.fill", "Update available", target: Updater.shared,
+                                      action: #selector(Updater.showUpdate(_:)))
+        (updateButton as? HoverButton)?.tint = .controlAccentColor
         updateButton.isHidden = true
         trashButton = b("trash.circle", "Open Trash", #selector(FileManagerWindowController.openTrash(_:)))
         transfersButton = TransfersButton(target: self, action: #selector(showTransfers(_:)))
@@ -123,7 +136,8 @@ final class ToolbarView: DraggableBackgroundView {
         transfersObserver = NotificationCenter.default.addObserver(forName: Transfers.changed, object: nil, queue: .main) { [weak self] _ in
             self?.updateTransfers()
         }
-        let trailing = UI.hstack([transfersButton, updateButton, viewControls, UI.separator(), optionsButton, trashButton, UI.separator(), previewGroup], spacing: 10)
+        previewCapsule = Capsule([previewGroup])
+        let trailing = UI.hstack([transfersButton, updateButton, Capsule([viewControls]), Capsule([optionsButton, trashButton]), previewCapsule], spacing: 8)
         trailingZone = trailing
         addSubview(left)
         addSubview(trailing)
@@ -146,7 +160,18 @@ final class ToolbarView: DraggableBackgroundView {
 
     override func layout() {
         super.layout()
+        fitWidth()
         positionCluster(animated: false)
+    }
+
+    /// In a narrow window the least used groups step aside (they stay in the View menu).
+    private func fitWidth() {
+        guard let textGroup, let pageGroup else { return }
+        let width = bounds.width
+        let hideText = width > 0 && width < 1120
+        let hidePage = fm.viewMode != .grid || fm.splitMode || (width > 0 && width < 1010)
+        if textGroup.isHidden != hideText { textGroup.isHidden = hideText }
+        if pageGroup.isHidden != hidePage { pageGroup.isHidden = hidePage }
     }
 
     /// Puts the cluster over the focused pane: after the left buttons in
@@ -194,9 +219,10 @@ final class ToolbarView: DraggableBackgroundView {
         splitButton.isEnabled = true
         splitButton.state = fm.splitMode ? .on : .off
         splitButton.toolTip = fm.splitMode ? "Exit Split View (⌘M)" : "Split View (⌘M)"
-        optionsButton.contentTintColor = fm.showsHidden ? .controlAccentColor : nil
+        (optionsButton as? HoverButton)?.tint = fm.showsHidden ? .controlAccentColor : nil
 
         cluster.tone = fm.splitMode ? fm.focused.tone : .left
+        cluster.marked = fm.splitMode
         let focus: Side = fm.splitMode ? fm.focused : .left
         positionCluster(animated: lastFocus != nil && lastFocus != focus)
         lastFocus = focus
@@ -220,10 +246,11 @@ final class ToolbarView: DraggableBackgroundView {
         zoomInButton.isEnabled = fm.zoom < FileManagerWindowController.zoomRange.upperBound - 0.001
         textSmallerButton.isEnabled = fm.textSize > FileManagerWindowController.textSizeRange.lowerBound
         textLargerButton.isEnabled = fm.textSize < FileManagerWindowController.textSizeRange.upperBound
-        pageGroup.isHidden = fm.viewMode != .grid || fm.splitMode
+        fitWidth()
         previewGroup.isHidden = fm.splitMode
+        previewCapsule.isHidden = fm.splitMode
         previewButton.state = fm.showPreview ? .on : .off
-        previewButton.contentTintColor = fm.showPreview ? .controlAccentColor : nil
+        (previewButton as? HoverButton)?.tint = fm.showPreview ? .controlAccentColor : nil
         previewButton.image = NSImage(systemSymbolName: "sidebar.right",
                                       accessibilityDescription: "Preview")
         previewButton.toolTip = fm.showPreview ? "Hide Preview Pane" : "Show Preview Pane"
@@ -338,12 +365,14 @@ final class ActionCluster: NSView {
     private let stack = UI.hstack([], spacing: 2)
     private let strip = NSView()
     var tone: Tone = .left { didSet { needsDisplay = true; strip.layer?.backgroundColor = tone.color.cgColor } }
+    /// Split view: the cluster wears the colour of the pane it acts on.
+    var marked = false { didSet { needsDisplay = true } }
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 9
         layer?.borderWidth = 1
+        layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         strip.wantsLayer = true
         strip.translatesAutoresizingMaskIntoConstraints = false
@@ -356,8 +385,8 @@ final class ActionCluster: NSView {
             strip.widthAnchor.constraint(equalToConstant: 4),
             stack.leadingAnchor.constraint(equalTo: strip.trailingAnchor, constant: 6),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
     }
 
@@ -369,10 +398,14 @@ final class ActionCluster: NSView {
     }
 
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.08).cgColor
-        layer?.borderColor = tone.color.withAlphaComponent(0.45).cgColor
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+        layer?.borderColor = (marked ? tone.color.withAlphaComponent(0.55) : NSColor.labelColor.withAlphaComponent(0.07)).cgColor
         strip.layer?.backgroundColor = tone.color.cgColor
+        strip.isHidden = !marked
     }
+
+    override func layout() { super.layout(); layer?.cornerRadius = bounds.height / 2 }
 
     override var wantsUpdateLayer: Bool { true }
 }

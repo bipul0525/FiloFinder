@@ -141,6 +141,11 @@ class DraggableBackgroundView: NSView {
 final class HoverButton: NSButton {
     private var hovering = false { didSet { updateLayer() } }
     var cornerRadius: CGFloat = 6
+    /// A colour of its own (an update waiting, a setting that is on); nil follows the hover.
+    var tint: NSColor? { didSet { updateLayer() } }
+    /// A faint round background even at rest (a page's close button).
+    var resting: CGFloat = 0 { didSet { updateLayer() } }
+    override var state: NSControl.StateValue { didSet { updateLayer() } }
 
     convenience init(symbol: String, tooltip: String, target: AnyObject?, action: Selector?, size: CGFloat = 26,
                      pointSize: CGFloat = 13, weight: NSFont.Weight = .medium) {
@@ -165,13 +170,18 @@ final class HoverButton: NSButton {
 
     override func updateLayer() {
         layer?.cornerRadius = cornerRadius
+        let on = state == .on && isToggle
         let fill: NSColor = !isEnabled ? .clear
-            : isHighlighted ? NSColor.labelColor.withAlphaComponent(0.14)
-            : hovering ? NSColor.labelColor.withAlphaComponent(0.08) : .clear
+            : isHighlighted ? NSColor.labelColor.withAlphaComponent(0.16)
+            : on ? NSColor.labelColor.withAlphaComponent(0.13)
+            : hovering ? NSColor.labelColor.withAlphaComponent(max(0.08, resting + 0.05))
+            : resting > 0 ? NSColor.labelColor.withAlphaComponent(resting) : .clear
         layer?.backgroundColor = fill.cgColor
-        contentTintColor = isEnabled ? (hovering ? .labelColor : .secondaryLabelColor) : .tertiaryLabelColor
+        contentTintColor = !isEnabled ? .tertiaryLabelColor : tint ?? (hovering || on ? .labelColor : .secondaryLabelColor)
     }
 
+    /// Stays lit while it is on (the sidebar, split view, the view mode).
+    var isToggle = false { didSet { updateLayer() } }
     override var isEnabled: Bool { didSet { needsDisplay = true; updateLayer() } }
     override var isHighlighted: Bool { didSet { updateLayer() } }
 
@@ -194,8 +204,8 @@ final class NavCapsule: NSView {
         let divider = NSView()
         divider.wantsLayer = true
         divider.translatesAutoresizingMaskIntoConstraints = false
-        (left as? HoverButton)?.cornerRadius = 7
-        (right as? HoverButton)?.cornerRadius = 7
+        (left as? HoverButton)?.cornerRadius = 14
+        (right as? HoverButton)?.cornerRadius = 14
         let row = UI.hstack([left, divider, right], spacing: 0)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -215,8 +225,8 @@ final class NavCapsule: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        layer?.cornerRadius = 7
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         layer?.borderWidth = 0.5
         layer?.borderColor = NSColor.separatorColor.cgColor
         divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
@@ -241,12 +251,12 @@ enum PlaceColor {
     private static var sidebarIcons: [String: NSImage] = [:]
 
     /// The tinted icon for a tree row (see `color(for:)`, `muted`, `icon`).
-    static func sidebarIcon(_ symbol: String, path: String, strength: CGFloat) -> NSImage? {
+    static func sidebarIcon(_ symbol: String, path: String, strength: CGFloat, size: CGFloat = 12.5) -> NSImage? {
         let place = table.filter { path == $0.0 || path.hasPrefix($0.0 + "/") }.max { $0.0.count < $1.0.count }?.0 ?? ""
         // The colours are fixed when the image is made, so light and dark get their own.
-        let key = "\(symbol)|\(place)|\(strength)|\(NSApp.effectiveAppearance.name.rawValue)"
+        let key = "\(symbol)|\(place)|\(strength)|\(size)|\(NSApp.effectiveAppearance.name.rawValue)"
         if let hit = sidebarIcons[key] { return hit }
-        let image = icon(symbol, color: muted(color(for: path), strength: strength))
+        let image = icon(symbol, color: muted(color(for: path), strength: strength), size: size)
         sidebarIcons[key] = image
         return image
     }
@@ -273,4 +283,144 @@ enum PlaceColor {
         img?.isTemplate = false
         return img
     }
+}
+
+/// A group of toolbar buttons in one rounded capsule, as in Finder's toolbar.
+final class Capsule: NSView {
+    init(_ views: [NSView], spacing: CGFloat = 1) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        let row = UI.hstack(views, spacing: spacing)
+        row.detachesHiddenViews = true
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 3), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+        ])
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+    }
+    override func layout() { super.layout(); layer?.cornerRadius = bounds.height / 2 }
+}
+
+/// Looks like Finder's search field and opens Find (⌘F): the whole Mac, as you type.
+final class SearchPill: NSView {
+    private let run: () -> Void
+    private var hot = false { didSet { needsDisplay = true } }
+
+    init(run: @escaping () -> Void) {
+        self.run = run
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = "Search the whole Mac (⌘F)"
+        let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        icon.contentTintColor = .secondaryLabelColor
+        let text = UI.label("Search", size: 13, color: .secondaryLabelColor)
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let key = UI.label("⌘F", size: 11.5, color: .tertiaryLabelColor)
+        let row = UI.hstack([icon, text, gap, key], spacing: 6)
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 28), widthAnchor.constraint(equalToConstant: 210),
+        ])
+        setContentCompressionResistancePriority(.init(700), for: .horizontal)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Search the whole Mac")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hot ? 0.11 : 0.07).cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hot = true }
+    override func mouseExited(with event: NSEvent) { hot = false }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) { if bounds.contains(convert(event.locationInWindow, from: nil)) { run() } }
+    override func accessibilityPerformPress() -> Bool { run(); return true }
+}
+
+extension UI {
+    /// A page's close button: round, like the toolbar's.
+    static func closeButton(target: AnyObject?, action: Selector?) -> NSButton {
+        let b = HoverButton(symbol: "xmark", tooltip: "Close (Esc)", target: target, action: action, size: 30, pointSize: 11.5, weight: .semibold)
+        b.cornerRadius = 14
+        b.resting = 0.06
+        return b
+    }
+}
+
+/// The one button on a page that does its main job (Free Up Space): a solid capsule in the
+/// accent colour with an icon, as macOS draws a prominent button, sized like the toolbar's.
+final class PillButton: NSButton {
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    convenience init(_ title: String, symbol: String, target: AnyObject?, action: Selector?) {
+        self.init(frame: .zero)
+        self.title = title
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        symbolConfiguration = .init(pointSize: 12.5, weight: .semibold)
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        isBordered = false
+        font = .systemFont(ofSize: 13, weight: .semibold)
+        contentTintColor = .white
+        attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+        self.target = target
+        self.action = action
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let s = super.intrinsicContentSize
+        return NSSize(width: s.width + 30, height: 30)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let base = NSColor.controlAccentColor.usingColorSpace(.deviceRGB) ?? .controlAccentColor
+        let fill = !isEnabled ? base.withAlphaComponent(0.45)
+            : isHighlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base)
+            : hovering ? (base.blended(withFraction: 0.1, of: .white) ?? base) : base
+        fill.setFill()
+        let r = bounds.height / 2
+        NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r).fill()
+        super.draw(dirtyRect)
+    }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override var isHighlighted: Bool { didSet { needsDisplay = true } }
 }

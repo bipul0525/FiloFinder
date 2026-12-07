@@ -527,6 +527,9 @@ extension DebugTests {
         let fmgr = FileManager.default
         let dir = fm.activeTab.path
         guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("settings: needs an empty folder → WRONG"); exit(1) }
+        let updater = Updater.shared.controller.updater
+        var wantedWas = true
+        let installWas = updater.automaticallyDownloadsUpdates, checksWas = updater.automaticallyChecksForUpdates
         let treeSize = TreeText.size, treeSaved = UserDefaults.standard.object(forKey: "treeTextSize")
         func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
         let s = SettingsWindow.shared
@@ -541,19 +544,46 @@ extension DebugTests {
             ("settings: network thumbnails", { s.debugClick("network") }, { fm.networkThumbnails == !network }),
             ("settings: (as it was)", { s.debugClick("network") }, { fm.networkThumbnails == network }),
             ("settings: name text grows, and the window says the size", { s.debugText(larger: true) }, { fm.textSize == size + 1 && s.debugTextSize == "\(Int(size + 1)) pt" }),
+            ("settings: with no automatic checks, installing by itself cannot be chosen", { updater.automaticallyChecksForUpdates = false; s.debugSync() },
+             { s.debugRows["install"] == false && !s.debugEnabled("install") }),
+            ("settings: with them, it can be turned on", { updater.automaticallyChecksForUpdates = true; updater.automaticallyDownloadsUpdates = false; s.debugSync(); s.debugClick("install") },
+             { s.debugRows["install"] == true && updater.automaticallyDownloadsUpdates }),
+            ("settings: and off again", { s.debugClick("install") }, { s.debugRows["install"] == false && !updater.automaticallyDownloadsUpdates }),
+            ("settings: (as it was)", { updater.automaticallyDownloadsUpdates = installWas; updater.automaticallyChecksForUpdates = checksWas; s.debugSync() },
+             { updater.automaticallyDownloadsUpdates == installWas && updater.automaticallyChecksForUpdates == checksWas }),
             ("settings: a sidebar section that is closed stays closed when the sidebar is built again", {
                 fm.debugTree.debugSection("Tags", open: false); fm.debugTree.debugRebuild()
             }, { !fm.debugTree.debugSectionOpen("Tags") && fm.debugTree.debugSectionOpen("Locations") }),
             ("settings: (open again)", { fm.debugTree.debugSection("Tags", open: true); fm.debugTree.debugRebuild() }, { fm.debugTree.debugSectionOpen("Tags") }),
+            ("settings: the folders of the disk show beside the places", {
+                wantedWas = fm.debugTree.debugBranchWanted
+                fm.debugTree.debugBranchWanted = true
+                fm.debugTree.debugRebuild()
+            }, { fm.debugTree.debugBranchRoot == "/" }),
             ("settings: opening a folder in the tree", {}, { fm.debugTree.debugExpand("/Library"); return fm.debugTree.debugIsExpanded("/Library") }),
             ("settings: closes the one open beside it, and the open folder stays where it is", { fm.debugTree.debugExpand("/System") },
              { fm.debugTree.debugIsExpanded("/System") && !fm.debugTree.debugIsExpanded("/Library") && fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
+            ("settings: the sidebar offers New Folder on a folder of yours", { fm.debugTree.debugHover(Tab.home) },
+             { fm.debugTree.debugAddShown(Tab.home) == true }),
+            ("settings: but not on the disk's own row, the Trash, Storage, or a folder that is not yours", {
+                for p in ["/", Tab.trashPath, "storage:", "/System"] { fm.debugTree.debugHover(p) }
+            }, { ["/", Tab.trashPath, "storage:", "/System"].allSatisfy { fm.debugTree.debugAddShown($0) != true } && fm.debugTree.debugAddShown("/System") != nil }),
             ("settings: the sidebar's text has its own size, kept for next time", { s.debugTree(larger: true) },
              { TreeText.size == floor(treeSize) + 1 && s.debugTreeSize == "\(Int(TreeText.size)) pt" && UserDefaults.standard.double(forKey: "treeTextSize") == Double(TreeText.size) }),
             ("settings: (as it was)", {
                 if let saved = treeSaved { UserDefaults.standard.set(saved, forKey: "treeTextSize") } else { UserDefaults.standard.removeObject(forKey: "treeTextSize") }
                 fm.debugTree.textSizeChanged()
             }, { TreeText.size == treeSize }),
+            ("settings: a place's folders open in the second column, and the places step back", { fm.navigate(to: Tab.home) },
+             { fm.debugTree.debugBranchRoot == Tab.home && fm.debugTree.debugFirstFaded }),
+            ("settings: a folder opened there keeps the column on that place", { fm.navigate(to: Tab.home + "/Desktop") },
+             { fm.debugTree.debugBranchRoot == Tab.home && fm.debugCrumbs.last == "Desktop" }),
+            ("settings: closed by hand, the column gives the places their place back, and stays closed", {
+                fm.debugTree.debugCloseBranch(); fm.navigate(to: Tab.home)
+            }, { fm.debugTree.debugBranchRoot == nil && !fm.debugTree.debugFirstFaded && fm.debugCrumbs.last == NSUserName() }),
+            ("settings: a place's arrow opens it again", { fm.debugTree.debugArrow(Tab.home) }, { fm.debugTree.debugBranchRoot == Tab.home }),
+            ("settings: (back)", { fm.navigate(to: dir); fm.debugTree.debugBranchWanted = wantedWas },
+             { fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
             ("settings: (as it was)", { s.debugText(larger: false); s.close() }, { fm.textSize == size && !s.debugVisible }),
             ("newfile: New File makes an empty text file", { fm.newFile(nil) }, { !fm.ops.busy && ls() == ["untitled.txt"] && (fmgr.contents(atPath: dir + "/untitled.txt")?.isEmpty == true) }),
             ("newfile: a second one never replaces the first", { fm.window?.makeFirstResponder(fm.focusTarget); fm.newFile(nil) }, { !fm.ops.busy && ls().count == 2 && ls().contains("untitled.txt") }),

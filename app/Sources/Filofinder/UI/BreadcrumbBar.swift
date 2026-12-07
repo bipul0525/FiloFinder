@@ -12,11 +12,11 @@ final class BreadcrumbBar: NSVisualEffectView {
     init(fm: FileManagerWindowController) {
         self.fm = fm
         backButton = HoverButton(symbol: "chevron.left", tooltip: "Back (⌘[ or ⌥←)", target: fm,
-                                 action: #selector(FileManagerWindowController.goBack(_:)), size: 30, weight: .semibold)
+                                 action: #selector(FileManagerWindowController.goBack(_:)), size: 32, pointSize: 14, weight: .semibold)
         forwardButton = HoverButton(symbol: "chevron.right", tooltip: "Forward (⌘] or ⌥→)", target: fm,
-                                    action: #selector(FileManagerWindowController.goForward(_:)), size: 30, weight: .semibold)
+                                    action: #selector(FileManagerWindowController.goForward(_:)), size: 32, pointSize: 14, weight: .semibold)
         refreshButton = HoverButton(symbol: "arrow.clockwise", tooltip: "Refresh (F5)", target: fm,
-                                    action: #selector(FileManagerWindowController.refresh(_:)), size: 28, pointSize: 12.5)
+                                    action: #selector(FileManagerWindowController.refresh(_:)), size: 30, pointSize: 14)
         search = PanelSearch(tone: .left, width: 200)
         super.init(frame: .zero)
         // Same material as the toolbar: toolbar, tabs and path read as one header.
@@ -26,7 +26,7 @@ final class BreadcrumbBar: NSVisualEffectView {
         search.onChange = { [weak fm] q in fm?.setQuery(q) }
 
         let home = HoverButton(symbol: "house", tooltip: "Home (⇧⌘H)", target: fm,
-                               action: #selector(FileManagerWindowController.goHome(_:)), size: 28, pointSize: 12.5)
+                               action: #selector(FileManagerWindowController.goHome(_:)), size: 30, pointSize: 14)
         crumbs.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let crumbsClip = NSView()
         crumbsClip.translatesAutoresizingMaskIntoConstraints = false
@@ -42,7 +42,9 @@ final class BreadcrumbBar: NSVisualEffectView {
         crumbsClip.layer?.masksToBounds = true
 
         let nav = NavCapsule(backButton, forwardButton)
-        let row = UI.hstack([nav, refreshButton, home, crumbsClip, search], spacing: 6)
+        // Find for the whole Mac, where Finder keeps its search field; the folder filter sits beside it.
+        let find = SearchPill { [weak fm] in fm?.showSearch(nil) }
+        let row = UI.hstack([nav, refreshButton, home, crumbsClip, find, search], spacing: 6)
         row.setCustomSpacing(10, after: nav)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -72,7 +74,7 @@ final class BreadcrumbBar: NSVisualEffectView {
                     crumbs.addArrangedSubview(chevron)
                 }
                 let last = i == pseudo.count - 1
-                crumbs.addArrangedSubview(UI.label(text, size: 12, weight: last ? .medium : .regular,
+                crumbs.addArrangedSubview(UI.label(text, size: 13, weight: last ? .medium : .regular,
                                                    color: last ? .labelColor : .secondaryLabelColor))
             }
             return
@@ -107,11 +109,11 @@ private final class CrumbButton: NSButton {
         super.init(frame: .zero)
         self.title = title
         isBordered = false
-        font = .systemFont(ofSize: 12, weight: last ? .medium : .regular)
+        font = .systemFont(ofSize: 13, weight: last ? .medium : .regular)
         contentTintColor = last ? .labelColor : .secondaryLabelColor
         attributedTitle = NSAttributedString(string: title, attributes: [
             .foregroundColor: last ? NSColor.labelColor : NSColor.secondaryLabelColor,
-            .font: NSFont.systemFont(ofSize: 12, weight: last ? .medium : .regular),
+            .font: NSFont.systemFont(ofSize: 13, weight: last ? .medium : .regular),
         ])
         toolTip = path
         target = self
@@ -139,8 +141,8 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
     init(tone: Tone, width: CGFloat) {
         self.tone = tone
         expandedWidth = width
-        button = HoverButton(symbol: "magnifyingglass", tooltip: "Search / filter this panel", target: nil, action: nil,
-                             size: 28, pointSize: 12.5)
+        button = HoverButton(symbol: "line.3.horizontal.decrease", tooltip: "Filter this folder", target: nil, action: nil,
+                             size: 30, pointSize: 14)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         button.target = self

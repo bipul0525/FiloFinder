@@ -110,7 +110,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private(set) lazy var quickLook = QuickLookController(fm: self)
     private var activity: String?
     private let split = TintSplitView()
-    private static let toolbarHeight: CGFloat = 40
+    private static let toolbarHeight: CGFloat = 48
     private var trafficLights: TrafficLights?
     private let frameMonitor = FrameMonitor()
     private var frameText = ""
@@ -156,6 +156,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tabBar = TabBarView(fm: self)
         breadcrumbs = Perf.measure("build breadcrumbs") { BreadcrumbBar(fm: self) }
         tree = Perf.measure("build tree") { TreeSidebar(fm: self) }
+        tree.onColumnsChanged = { [weak self] in self?.sidebarColumnsChanged() }
         leftPane = Perf.measure("build file pane") { PaneView(fm: self, side: .left) }
         panes.isVertical = true
         panes.dividerStyle = .thick
@@ -188,8 +189,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
         let line = NSBox()
         line.boxType = .separator
-        tabBar.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        breadcrumbs.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        tabBar.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        breadcrumbs.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         let column = NSStackView(views: [top, tabBar, breadcrumbs, line, body])
         column.orientation = .vertical
@@ -268,9 +269,30 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width < 200 || abs(preview.frame.width - previewWidth) > 1 {
             split.setPosition(split.bounds.width - min(max(previewWidth, 200), 700) - split.dividerThickness, ofDividerAt: 1)
         }
-        if !tree.isHidden, tree.frame.width < 80 || abs(tree.frame.width - treeWidth) > 1 {
-            split.setPosition(min(max(treeWidth, 80), 540), ofDividerAt: 0)
+        if !tree.isHidden, tree.frame.width < 80 || abs(tree.frame.width - sidebarWidth) > 1 {
+            split.setPosition(sidebarWidth, ofDividerAt: 0)
+            tree.firstColumnResized(to: min(max(treeWidth, 80), 540))
         }
+    }
+
+    /// The sidebar's whole width: the places, and the folders column beside them when it is open
+    /// (narrower if the window has no room, so the files keep at least 320 points).
+    private var sidebarWidth: CGFloat {
+        let first = min(max(treeWidth, 80), 540)
+        guard tree.branchIsOpen else { return first }
+        let preview = previewIfBuilt.map { $0.isHidden ? 0 : $0.frame.width } ?? 0
+        let room = split.bounds.width - preview - 320 - first
+        return first + max(160, min(tree.branchWidth, room))
+    }
+
+    /// The folders column opened or closed: the divider moves so the files keep their place.
+    private func sidebarColumnsChanged() {
+        guard !tree.isHidden, !splitMode else { return }
+        restoringWidths = true
+        defer { restoringWidths = false }
+        split.setPosition(sidebarWidth, ofDividerAt: 0)
+        tree.firstColumnResized(to: min(max(treeWidth, 80), 540))
+        toolbar?.positionCluster(animated: false)
     }
 
     /// A page takes the whole file area: under the tabs and the path bar,
@@ -419,12 +441,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     // Tree 80–540, preview 200–700; split panes at least 20% each (captools limits).
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
         if splitView === panes { return splitView.bounds.width * 0.2 }
-        return index == 0 ? 80 : max(proposed, splitView.bounds.width - 700)
+        return index == 0 ? (tree.firstColumnWidth.map { $0 + 160 } ?? 80) : max(proposed, splitView.bounds.width - 700)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
         if splitView === panes { return splitView.bounds.width * 0.8 }
-        return index == 0 ? 540 : min(proposed, splitView.bounds.width - 200)
+        return index == 0 ? (tree.branchIsOpen ? 540 + 500 : 540) : min(proposed, splitView.bounds.width - 200)
     }
 
     // MARK: Refresh
@@ -534,7 +556,14 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         for c in pageLeading where c.constant != inset { c.constant = inset }
         // Remember widths the user sets by dragging (visible panels only).
         guard (notification.object as? NSSplitView) === split, !restoringWidths else { return }
-        if let tree, !tree.isHidden, tree.frame.width >= 80 { treeWidth = tree.frame.width }
+        if let tree, !tree.isHidden, tree.frame.width >= 80 {
+            // With the folders column open the first column keeps its width; the second takes the rest.
+            if let first = tree.firstColumnWidth {
+                tree.branchWidth = max(160, tree.frame.width - first)
+            } else {
+                treeWidth = tree.frame.width
+            }
+        }
         if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
     }
 
@@ -1222,6 +1251,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func textSmaller(_ sender: Any?) { textSizeBy(-1) }
     @objc func treeTextSmaller(_ sender: Any?) { treeTextSizeBy(-1) }
     @objc func treeTextLarger(_ sender: Any?) { treeTextSizeBy(1) }
+    @objc func treeTextDefault(_ sender: Any?) {
+        TreeText.size = TreeText.usual
+        tree.textSizeChanged()
+        UI.hud("Sidebar text: usual size", in: window)
+    }
 
     /// The names in the sidebar, separately from the names of the files. Remembered.
     private func treeTextSizeBy(_ delta: CGFloat) {
@@ -1597,6 +1631,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case (51, [.command]), (117, [.command]): deletePermanently(nil); return true
         case (123, [.option]): goBack(nil); return true                             // ⌥←
         case (124, [.option]): goForward(nil); return true                          // ⌥→
+        case (24, [.command, .control]), (24, [.command, .control, .shift]): treeTextLarger(nil); return true   // ⌃⌘+ (and ⌃⌘=)
+        case (27, [.command, .control]): treeTextSmaller(nil); return true          // ⌃⌘-
+        case (29, [.command, .control]): treeTextDefault(nil); return true          // ⌃⌘0
         case (126, [.command]): goUp(nil); return true                              // ⌘↑
         case (125, [.command]): openSelection(); return true                        // ⌘↓
         case (96, []): refresh(nil); return true                                    // F5

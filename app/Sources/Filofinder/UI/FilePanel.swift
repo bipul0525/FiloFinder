@@ -17,11 +17,8 @@ final class FilePanel: NSView {
     private let emptyLabel = UI.label("", size: 13, color: .tertiaryLabelColor)
     private let spinner = NSProgressIndicator()
     private var syncingSelection = false
-    private let badge = SelectionBadge()
     private lazy var accessView = AccessNeededView(fm: fm)
     /// Items the selection box currently covers / uncovers (not yet committed).
-    private var pendingSelect = Set<Int>()
-    private var pendingDeselect = Set<Int>()
 
     init(fm: FileManagerWindowController, side: Side) {
         self.fm = fm
@@ -46,7 +43,6 @@ final class FilePanel: NSView {
         }
         addSubview(emptyLabel)
         addSubview(spinner)
-        addSubview(badge)
         accessView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(accessView)
         NSLayoutConstraint.activate([
@@ -355,16 +351,9 @@ final class FilePanel: NSView {
         scroll.reflectScrolledClipView(clip)
     }
 
-    /// Shows "N selected" next to the pointer while a selection box is drawn,
-    /// and keeps the status bar counting live.
+    /// While a selection box is drawn, the status bar counts live (nothing floats by the pointer).
     private func boxSelect(_ info: (Int, NSPoint)?, from view: NSView?) {
-        guard let (count, p) = info, let view else {
-            badge.isHidden = true
-            pendingSelect.removeAll()
-            pendingDeselect.removeAll()
-            return
-        }
-        badge.show(count: count, at: convert(p, from: view), in: bounds)
+        guard info != nil else { return }
         selectionChanged()
     }
 
@@ -464,26 +453,6 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
     // Deselecting (a click on empty space, ⌘-click on a selected tile) is a
     // selection change too; without this the "N selected" count went stale.
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { selectionChanged() }
-
-    /// Live selection-box feedback: AppKit reports which tiles the box covers
-    /// before the selection is committed; tiles light up from their
-    /// highlightState, and the count pill follows the pointer.
-    func collectionView(_ collectionView: NSCollectionView, didChangeItemsAt indexPaths: Set<IndexPath>,
-                        to highlightState: NSCollectionViewItem.HighlightState) {
-        for ip in indexPaths {
-            switch highlightState {
-            case .forSelection: pendingSelect.insert(ip.item); pendingDeselect.remove(ip.item)
-            case .forDeselection: pendingDeselect.insert(ip.item); pendingSelect.remove(ip.item)
-            default: pendingSelect.remove(ip.item); pendingDeselect.remove(ip.item)
-            }
-        }
-        guard NSEvent.pressedMouseButtons & 1 == 1, let window = grid.window,
-              !pendingSelect.isEmpty || !pendingDeselect.isEmpty else { return }
-        let committed = Set(grid.selectionIndexPaths.map(\.item))
-        let count = committed.union(pendingSelect).subtracting(pendingDeselect).count
-        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        badge.show(count: count, at: p, in: bounds)
-    }
 
     // Drag source: real file URLs, so drops work in Finder, Mail, Slack…
     func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool {
@@ -1254,43 +1223,6 @@ private let displayNames: NSCache<NSString, NSString> = {
     c.countLimit = 20000
     return c
 }()
-
-/// "12 selected" pill that follows the pointer during box selection.
-final class SelectionBadge: NSView {
-    private let label = NSTextField(labelWithString: "")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.shadowOpacity = 0.25
-        layer?.shadowRadius = 4
-        layer?.shadowOffset = CGSize(width: 0, height: -1)
-        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        label.textColor = .white
-        addSubview(label)
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func show(count: Int, at p: NSPoint, in bounds: NSRect) {
-        label.stringValue = count == 1 ? "1 selected" : "\(count.formatted()) selected"
-        label.sizeToFit()
-        let size = NSSize(width: label.frame.width + 18, height: 20)
-        // Just below-right of the pointer, kept inside the panel.
-        var origin = NSPoint(x: p.x + 14, y: p.y - size.height - 10)
-        origin.x = min(max(origin.x, bounds.minX + 4), bounds.maxX - size.width - 4)
-        origin.y = min(max(origin.y, bounds.minY + 4), bounds.maxY - size.height - 4)
-        frame = NSRect(origin: origin, size: size)
-        label.frame.origin = NSPoint(x: 9, y: (size.height - label.frame.height) / 2)
-        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        isHidden = false
-    }
-}
 
 /// Shown in place of a folder macOS won't let us read (Trash, Mail, other
 /// users' folders…): what's needed and a one-click way to allow it.
