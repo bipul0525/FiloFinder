@@ -850,8 +850,8 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.ticked = []
-                UI.hud("Moved \(Storage.text(result.bytes)) to the Trash. Empty the Trash to free the space.", in: window)
-                if !result.errors.isEmpty { self.fm.ops.showCloudErrors(result.errors) }
+                if result.bytes > 0 { UI.hud("Moved \(Storage.text(result.bytes)) to the Trash. Empty the Trash to free the space.", in: window) }
+                StuckSheet.show(result.stuck, in: window)
                 self.fm.operationFinished(select: [])
                 self.loadCleanup()
                 done?(result.bytes, result.trashed)
@@ -898,7 +898,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 guard let self else { return }
                 self.ticked = []
                 if result.bytes > 0 { UI.hud("Moved \(Storage.text(result.bytes)) to the Trash. Empty the Trash to free the space.", in: window) }
-                if !result.errors.isEmpty { self.fm.ops.showCloudErrors(result.errors) }
+                StuckSheet.show(result.stuck, in: window)
                 self.suggestions.removeAll { !FileManager.default.fileExists(atPath: $0.path) }
                 self.table.reloadData()
                 self.show(self.suggestions.isEmpty ? self.nothingNote : nil)

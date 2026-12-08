@@ -272,6 +272,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let name = env["FILOFINDER_ASK_DELETE"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { controller.ops.deletePermanently([controller.activeTab.fullPath(name)]) }
         }
+        // Snapshot hook: FILOFINDER_STUCK=<names in the open folder, comma-separated> shows them as
+        // items that couldn't go to the Trash.
+        if let names = env["FILOFINDER_STUCK"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let items = names.split(separator: ",").map {
+                    StuckItem(path: String($0).hasPrefix("/") ? String($0) : controller.activeTab.fullPath(String($0)),
+                              error: NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError))
+                }
+                StuckSheet.show(items, in: controller.window)
+            }
+        }
+        // Test hook: FILOFINDER_ASK_FINDER=<path> asks Finder directly to show it (the way
+        // used when FiloFinder is the default file browser) and prints the outcome.
+        if let path = env["FILOFINDER_ASK_FINDER"] {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
+                let error = Finder.askFinder([URL(fileURLWithPath: path)])
+                FileHandle.standardError.write(Data("[finder] \(error.map { "\($0)" } ?? "shown")\n".utf8))
+            }
+        }
         // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
         if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }

@@ -772,6 +772,7 @@ extension DebugTests {
         var preview: Int64 = 0, moved: Int64 = 0, trashed: [String] = [], freed: UInt64 = 0
         var before: Int64 = 0
         var appGone = false
+        var stuck: [StuckItem] = []
         debugOnTimeout = {
             log("freeup: shown \(page.debugSuggestions.map { "\($0.name)=\($0.bytes)" }) overview \(page.debugOverview.map { "\($0.title)=\($0.bytes)" })")
             log("freeup: cleanup \(page.debugCleanup.map { "\($0.title)=\($0.bytes)" }) dups \(page.debugDuplicates.map { "\($0.paths) \($0.reclaim)" }) status \(page.debugStatus) message \(page.debugMessage)")
@@ -817,6 +818,31 @@ extension DebugTests {
                     && (try? fmgr.contentsOfDirectory(atPath: root + "/Library/Caches"))?.isEmpty == true && fmgr.fileExists(atPath: root + "/Downloads/old-setup.dmg")
             }),
             ("freeup: (out of the Trash again)", { trashed.forEach { try? fmgr.removeItem(atPath: $0) } }, { trashed.allSatisfy { !fmgr.fileExists(atPath: $0) } }),
+            ("freeup: what can't go to the Trash is listed with its path and a Show in Finder button", {
+                let locked = root + "/Locked"
+                try? fmgr.createDirectory(atPath: locked, withIntermediateDirectories: true)
+                fmgr.createFile(atPath: locked + "/keep.log", contents: Data(repeating: 1, count: 4096))
+                chmod(locked, 0o555)
+                let result = Cleanup.clear([Cleanup.Item(id: "t", title: "t", detail: "", paths: [locked + "/keep.log"], bytes: 4096)])
+                stuck = result.stuck
+                chmod(locked, 0o755)
+                StuckSheet.show(stuck, in: fm.window)
+            }, {
+                guard let sheet = StuckSheet.current, stuck.count == 1 else { return false }
+                let ok = stuck[0].path == root + "/Locked/keep.log" && !stuck[0].partOfMacOS && stuck[0].reason.contains("password or Touch ID")
+                    && fmgr.fileExists(atPath: root + "/Locked/keep.log") && sheet.window.isVisible
+                    && sheet.messageText == "“keep.log” couldn’t be moved to the Trash" && sheet.buttons.map(\.title) == ["Show in Finder", "Done"]
+                if ok { fm.window?.endSheet(sheet.window) }
+                return ok
+            }),
+            ("freeup: something macOS keeps is said so, with no Show in Finder", {
+                StuckSheet.show([StuckItem(path: "/System/Applications/Chess.app", error: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM)))], in: fm.window)
+            }, {
+                guard let sheet = StuckSheet.current else { return false }
+                let ok = sheet.buttons.map(\.title) == ["Done"] && sheet.informativeText.hasPrefix("macOS keeps")
+                if ok { fm.window?.endSheet(sheet.window) }
+                return ok
+            }),
             ("freeup: Duplicates finds the same file kept three times, and not a near-copy or a code project's", { page.debugShow(.duplicates) }, {
                 !page.debugScanning && page.debugDuplicates.count == 1 && page.debugDuplicates[0].paths.map { String($0.dropFirst(root.count + 1)) }.sorted() == copies.sorted()
                     && page.debugDuplicates[0].reclaim == 2 * 6_000_000

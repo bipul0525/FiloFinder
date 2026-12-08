@@ -248,11 +248,11 @@ final class ContextMenuBuilder: NSObject {
     }
 
     @objc private func showInFinder() {
-        NSWorkspace.shared.activateFileViewerSelecting(urls)
+        Finder.reveal(urls.map(\.path))
     }
 
     @objc private func showFolderInFinder() {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fm.activeTab.path)])
+        Finder.reveal([fm.activeTab.path])
     }
 
     @objc private func openTerminal() {

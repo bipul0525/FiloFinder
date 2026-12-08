@@ -344,7 +344,7 @@ final class FileOps {
     private func performMoveToTrash(_ paths: [String]) {
         run("Moving to Trash", total: paths.count) { progress in
             var trashed: [(String, String)] = []
-            var errors: [String] = []
+            var stuck: [StuckItem] = []
             for (i, p) in paths.enumerated() {
                 progress(i)
                 do {
@@ -353,11 +353,11 @@ final class FileOps {
                     trashed.append((p, out?.path ?? ""))
                     TrashBook.record(trashed: out?.path ?? "", original: p)
                 } catch {
-                    errors.append("\((p as NSString).lastPathComponent): \(error.localizedDescription)")
+                    stuck.append(StuckItem(path: p, error: error))
                 }
             }
-            return Outcome(undo: trashed.isEmpty ? nil : ("Move to Trash", .trashed(trashed)), select: [], errors: errors,
-                           summary: "Moved \(count(trashed.count)) to the Trash")
+            return Outcome(undo: trashed.isEmpty ? nil : ("Move to Trash", .trashed(trashed)), select: [], errors: [],
+                           summary: trashed.isEmpty ? nil : "Moved \(count(trashed.count)) to the Trash", stuck: stuck)
         }
     }
 
@@ -544,6 +544,8 @@ final class FileOps {
         var errors: [String]
         var summary: String?
         var renameAfter: String? = nil
+        /// Items that could not go to the Trash: listed with their paths.
+        var stuck: [StuckItem] = []
     }
 
     private func run(_ verb: String, total: Int, work: @escaping (_ progress: @escaping (Int) -> Void) -> Outcome,
@@ -564,6 +566,7 @@ final class FileOps {
                 self.fm.operationFinished(select: outcome.select)
                 if let s = outcome.summary, outcome.errors.isEmpty { UI.hud(s, in: self.fm.window) }
                 if !outcome.errors.isEmpty { self.showErrors(outcome.errors) }
+                else if !outcome.stuck.isEmpty { StuckSheet.show(outcome.stuck, in: self.fm.window) }
                 if let r = outcome.renameAfter { self.rename(r) }
             }
         }

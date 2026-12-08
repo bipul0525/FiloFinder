@@ -57,10 +57,10 @@ enum Cleanup {
 
     /// Moves the items' files to the Trash. Returns the bytes that went
     /// (what emptying the Trash will then free) and what could not be moved.
-    static func clear(_ items: [Item]) -> (bytes: Int64, trashed: [String], errors: [String]) {
+    static func clear(_ items: [Item]) -> (bytes: Int64, trashed: [String], stuck: [StuckItem]) {
         var bytes: Int64 = 0
         var trashed: [String] = []
-        var errors: [String] = []
+        var stuck: [StuckItem] = []
         for item in items {
             for path in item.paths {
                 let before = size(path)
@@ -73,10 +73,10 @@ enum Cleanup {
                     }
                     bytes += before
                 } catch {
-                    errors.append("\((path as NSString).lastPathComponent): \(error.localizedDescription)")
+                    stuck.append(StuckItem(path: path, error: error))
                 }
             }
         }
-        return (bytes, trashed, errors)
+        return (bytes, trashed, stuck)
     }
 }

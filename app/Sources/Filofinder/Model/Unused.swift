@@ -55,10 +55,10 @@ enum Unused {
     }
 
     /// Moves the chosen apps or backups to the Trash.
-    static func trash(_ items: [Archive.Suggestion]) -> (bytes: Int64, trashed: [String], errors: [String]) {
+    static func trash(_ items: [Archive.Suggestion]) -> (bytes: Int64, trashed: [String], stuck: [StuckItem]) {
         var bytes: Int64 = 0
         var trashed: [String] = []
-        var errors: [String] = []
+        var stuck: [StuckItem] = []
         for item in items {
             do {
                 var out: NSURL?
@@ -69,9 +69,9 @@ enum Unused {
                 }
                 bytes += item.bytes
             } catch {
-                errors.append("\(item.name): \(error.localizedDescription)")
+                stuck.append(StuckItem(path: item.path, error: error))
             }
         }
-        return (bytes, trashed, errors)
+        return (bytes, trashed, stuck)
     }
 }

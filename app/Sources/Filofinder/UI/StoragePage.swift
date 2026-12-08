@@ -188,7 +188,7 @@ final class PlaceCard: NSView {
         if !segments.isEmpty {
             // What the three colours are, with their totals.
             var keys: [NSView] = groups.map { key($0.0.title, Storage.text(total($0.1)), $0.0.color) }
-            if place.capacity > 0 { keys.append(key("Free", Storage.text(place.available), NSColor.labelColor.withAlphaComponent(0.15))) }
+            if place.capacity > 0 { keys.append(key("Free", Storage.text(place.available), .secondaryLabelColor, hollow: true)) }
             let legend = UI.hstack(keys, spacing: 22)
             stack.addArrangedSubview(legend)
             stack.setCustomSpacing(8, after: bar)
@@ -300,8 +300,9 @@ final class PlaceCard: NSView {
     }
 
     /// "● Your files  90 GB"
-    private func key(_ title: String, _ amount: String, _ color: NSColor) -> NSView {
-        let text = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 9)])
+    /// A coloured dot, the name and the amount. Free space gets an empty ring.
+    private func key(_ title: String, _ amount: String, _ color: NSColor, hollow: Bool = false) -> NSView {
+        let text = NSMutableAttributedString(string: hollow ? "○ " : "● ", attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 9)])
         text.append(NSAttributedString(string: title + "  ", attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 11.5)]))
         text.append(NSAttributedString(string: amount, attributes: [
             .foregroundColor: NSColor.labelColor, .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
