@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FiloFinder — a free file manager for Mac</title>
+<meta name="description" content="FiloFinder is a free, open-source file manager for Mac. Find anything as you type, see what fills your disk, free up space safely, and cut and paste files.">
+<meta property="og:title" content="FiloFinder — a free file manager for Mac">
+<meta property="og:description" content="Find anything as you type, see what fills your disk, free space safely, and move files the way you expect. Free and open source.">
+<meta property="og:image" content="https://bipul0525.github.io/FiloFinder/img/social-preview.png">
+<meta property="og:url" content="https://bipul0525.github.io/FiloFinder/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="img/icon.png">
+<link rel="apple-touch-icon" href="img/icon.png">
+<style>
+:root {
+  --bg: #ffffff;
+  --bg-alt: #f5f5f7;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --line: #d2d2d7;
+  --accent: #2f6fed;
+  --accent-press: #2559c4;
+  --code-bg: #f5f5f7;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1c1e;
+    --bg-alt: #232325;
+    --text: #f5f5f7;
+    --muted: #a1a1a6;
+    --line: #3a3a3c;
+    --accent: #4c86f5;
+    --accent-press: #3a72e0;
+    --code-bg: #2c2c2e;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+.narrow { max-width: 760px; }
+
+nav { border-bottom: 1px solid var(--line); }
+nav .wrap { display: flex; align-items: center; gap: 24px; height: 52px; }
+nav .brand { display: flex; align-items: center; gap: 8px; color: var(--text); font-weight: 600; }
+nav .brand img { width: 24px; height: 24px; }
+nav .links { margin-left: auto; display: flex; gap: 22px; font-size: 14px; }
+nav .links a { color: var(--muted); }
+nav .links a:hover { color: var(--text); text-decoration: none; }
+
+header { text-align: center; padding: 72px 0 40px; }
+header .icon { width: 112px; height: 112px; }
+h1 { font-size: 52px; line-height: 1.08; letter-spacing: -0.02em; margin: 18px 0 12px; }
+.lede { font-size: 22px; color: var(--muted); max-width: 640px; margin: 0 auto; }
+.actions { margin-top: 30px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; align-items: center; }
+.button {
+  display: inline-block; background: var(--accent); color: #fff; font-weight: 600;
+  padding: 12px 26px; border-radius: 980px; font-size: 17px;
+}
+.button:hover { background: var(--accent-press); text-decoration: none; }
+.button.secondary { background: transparent; color: var(--accent); padding: 12px 8px; }
+.button.secondary:hover { text-decoration: underline; background: transparent; }
+.facts { margin-top: 14px; font-size: 14px; color: var(--muted); }
+
+.shot { display: block; width: 100%; max-width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+.feature > *, .grid > *, .steps > * { min-width: 0; }
+.shot.small { max-width: 420px; justify-self: center; }
+.hero-shot { margin: 8px auto 0; }
+
+section { padding: 72px 0; }
+section.alt { background: var(--bg-alt); }
+h2 { font-size: 36px; line-height: 1.15; letter-spacing: -0.015em; margin: 0 0 12px; }
+h3 { font-size: 21px; margin: 0 0 8px; }
+.sub { color: var(--muted); font-size: 19px; margin: 0 0 32px; max-width: 680px; }
+
+.feature { display: grid; grid-template-columns: 1fr; gap: 28px; align-items: center; }
+.feature ul { margin: 0; padding-left: 20px; }
+.feature li { margin: 6px 0; }
+.feature li b { font-weight: 600; }
+@media (min-width: 880px) {
+  .feature.side { grid-template-columns: 1fr 1fr; gap: 48px; }
+}
+
+.grid { display: grid; grid-template-columns: 1fr; gap: 28px 40px; }
+@media (min-width: 720px) { .grid { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 980px) { .grid.three { grid-template-columns: 1fr 1fr 1fr; } }
+.grid p { margin: 0; color: var(--muted); }
+
+table { width: 100%; border-collapse: collapse; font-size: 16px; }
+th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 14px; }
+td.c, th.c { text-align: center; white-space: nowrap; }
+.table-scroll { overflow-x: auto; }
+
+.steps { display: grid; gap: 28px; }
+.step h3 { display: flex; gap: 10px; align-items: baseline; }
+.step h3 span { color: var(--muted); font-weight: 500; }
+.step p { margin: 6px 0 10px; color: var(--muted); }
+.code {
+  position: relative; background: var(--code-bg); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 84px 12px 14px; font: 14px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: pre-wrap; word-break: break-all;
+}
+.copy {
+  position: absolute; top: 8px; right: 8px; font: 13px -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 10px; cursor: pointer;
+}
+.copy:hover { border-color: var(--muted); }
+.note { font-size: 15px; color: var(--muted); margin-top: 18px; }
+
+details { border-bottom: 1px solid var(--line); padding: 14px 0; }
+details summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+details summary::-webkit-details-marker { display: none; }
+details summary::after { content: "+"; color: var(--muted); font-weight: 400; }
+details[open] summary::after { content: "−"; }
+details p { margin: 10px 0 0; color: var(--muted); }
+
+footer { border-top: 1px solid var(--line); padding: 32px 0 48px; font-size: 14px; color: var(--muted); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+footer .links { display: flex; gap: 20px; flex-wrap: wrap; }
+
+@media (max-width: 600px) {
+  body { font-size: 16px; }
+  header { padding: 48px 0 28px; }
+  h1 { font-size: 38px; }
+  .lede { font-size: 19px; }
+  h2 { font-size: 28px; }
+  section { padding: 52px 0; }
+  nav .links a.optional { display: none; }
+}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="img/icon.png" alt="">FiloFinder</a>
+    <div class="links">
+      <a href="#features" class="optional">Features</a>
+      <a href="#install">Install</a>
+      <a href="#faq" class="optional">FAQ</a>
+      <a href="https://github.com/bipul0525/FiloFinder">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header>
+  <div class="wrap">
+    <img class="icon" src="img/icon.png" alt="FiloFinder icon">
+    <h1>FiloFinder</h1>
+    <p class="lede">The file manager your Mac should have come with. Find anything as you type, see what fills your disk, free space safely, and move files the way you expect.</p>
+    <div class="actions">
+      <a class="button" id="download" href="https://github.com/bipul0525/FiloFinder/releases/latest">Download for Mac</a>
+      <a class="button secondary" href="#install">Other ways to install</a>
+    </div>
+    <p class="facts"><span id="version">Free and open source</span> · macOS 13 or newer · Apple silicon and Intel · About 11 MB</p>
+  </div>
+</header>
+
+<div class="wrap">
+  <img class="shot hero-shot" src="img/screenshot.png" width="1900" height="1118"
+       alt="FiloFinder showing a folder of pictures, with tabs, a folder tree and a picture behind the files">
+</div>
+
+<section id="features">
+  <div class="wrap">
+    <h2>See what fills your disk</h2>
+    <p class="sub">Storage splits the disk into your files, apps and their data, and macOS, and says in plain words what each part is.</p>
+    <div class="feature">
+      <img class="shot" src="img/shot-storage.png" width="1900" height="1118" loading="lazy"
+           alt="The Storage page: your files, apps and their data, and macOS, each part explained">
+      <ul>
+        <li><b>Storage (⇧⌘S)</b> shows each part of the disk, and a click opens it.</li>
+        <li><b>Grew the most</b> names the folders that got bigger since last week.</li>
+        <li><b>Space view</b> shows what is inside any folder, biggest first.</li>
+        <li>Drives and cloud accounts appear on the same page, each with how full it is.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>Free up space without fear</h2>
+    <p class="sub">One number, split by what clearing it costs you. Nothing is deleted for you: what you tick goes to the Trash.</p>
+    <div class="feature">
+      <img class="shot" src="img/shot-freeup.png" width="1900" height="1118" loading="lazy"
+           alt="Free Up Space: one total, and a list that says what each kind of clearing costs">
+      <ul>
+        <li><b>Clean Up</b> moves caches, logs, build leftovers and old installers to the Trash after you tick them.</li>
+        <li><b>Duplicates</b> keeps every copy where it is and stores the bytes once.</li>
+        <li><b>Archive</b> moves big things you have not used for six months to another drive, and <b>Bring Back</b> returns them.</li>
+        <li>Apps you have not opened for six months, and old iPhone and iPad backups.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="feature side">
+      <div>
+        <h2>Know a file at a glance</h2>
+        <p class="sub">The inspector puts the useful things one click away.</p>
+        <ul>
+          <li><b>Copy</b> the file, its name or its path; share, rename, zip or upload.</li>
+          <li><b>Pictures:</b> convert, resize, make lighter, rotate, or remove where it was taken.</li>
+          <li><b>Smart Rename</b> suggests real names for files called <code>IMG_7731</code> or <code>scan0003</code>, from what is inside them.</li>
+          <li><b>Copy Text</b> from pictures and PDFs, a SHA-256 checksum, and Quick Look with Space.</li>
+        </ul>
+      </div>
+      <img class="shot small" src="img/shot-inspector.png" width="794" height="815" loading="lazy"
+           alt="The inspector: one-click tiles for the selected file">
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>And the everyday things, done right</h2>
+    <p class="sub">The parts of a file manager you use a hundred times a day.</p>
+    <div class="grid three">
+      <div><h3>Find as you type</h3><p>Search the whole Mac in milliseconds, including drives that are unplugged. Plain words work as filters: <i>pdfs in downloads this month</i>.</p></div>
+      <div><h3>Real Cut and Paste</h3><p>⌘X then ⌘V moves files. Undo with ⌘Z, and see every step in Undo History.</p></div>
+      <div><h3>Copies you can watch</h3><p>Progress in bytes, pause and cancel. A move to another drive removes the original only after the copy is checked.</p></div>
+      <div><h3>Tabs and split view</h3><p>Tabs, pinned tabs, workspaces, and two folders side by side (⌘M).</p></div>
+      <div><h3>A folder tree</h3><p>Your places in one column, the folders of the place you are in beside it.</p></div>
+      <div><h3>Cloud as folders</h3><p>Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, WebDAV and more. Keys stay in your Keychain.</p></div>
+      <div><h3>Nothing overwritten silently</h3><p>A name clash asks: Keep Both, Replace or Skip.</p></div>
+      <div><h3>Clean ZIP extraction</h3><p>Fast, and without <code>__MACOSX</code> and <code>.DS_Store</code> junk.</p></div>
+      <div><h3>Fast and small</h3><p>A native Mac app on a Rust core. 100,000 items list in about a tenth of a second.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap narrow">
+    <h2>FiloFinder and Finder</h2>
+    <p class="sub">FiloFinder runs alongside Finder. It is a free alternative to paid Finder replacements.</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th></th><th class="c">Finder</th><th class="c">FiloFinder</th></tr></thead>
+        <tbody>
+          <tr><td>Cut and Paste files (⌘X, ⌘V)</td><td class="c">Hidden</td><td class="c">✓</td></tr>
+          <tr><td>Search the whole Mac as you type, and unplugged drives</td><td class="c">Slow, no</td><td class="c">✓</td></tr>
+          <tr><td>See what fills the disk, folder by folder</td><td class="c">—</td><td class="c">✓</td></tr>
+          <tr><td>Review and clear caches, duplicates and old files</td><td class="c">—</td><td class="c">✓</td></tr>
+          <tr><td>Pause and cancel a copy</td><td class="c">—</td><td class="c">✓</td></tr>
+          <tr><td>Cloud buckets as folders</td><td class="c">—</td><td class="c">✓</td></tr>
+          <tr><td>Folder tree and split view</td><td class="c">—</td><td class="c">✓</td></tr>
+          <tr><td>Tabs, Quick Look, tags, Trash</td><td class="c">✓</td><td class="c">✓</td></tr>
+          <tr><td>Open source</td><td class="c">—</td><td class="c">✓</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="install">
+  <div class="wrap narrow">
+    <h2>Install</h2>
+    <p class="sub">Needs macOS 13 or newer. Works on Apple silicon and Intel. Pick one.</p>
+    <div class="steps">
+      <div class="step">
+        <h3><span>1</span> One line in Terminal</h3>
+        <p>Downloads the latest release, checks its checksum and signature, puts it in Applications and opens it. <a href="https://github.com/bipul0525/FiloFinder/blob/main/install.sh">Read the script first</a>.</p>
+        <div class="code">curl -fsSL https://raw.githubusercontent.com/bipul0525/FiloFinder/main/install.sh | bash</div>
+      </div>
+      <div class="step">
+        <h3><span>2</span> Homebrew</h3>
+        <div class="code">brew install --cask bipul0525/tap/filofinder</div>
+      </div>
+      <div class="step">
+        <h3><span>3</span> Download the disk image</h3>
+        <p><a id="download2" href="https://github.com/bipul0525/FiloFinder/releases/latest">Download FiloFinder</a>, drag it to Applications, then run this once:</p>
+        <div class="code">xattr -dr com.apple.quarantine /Applications/Filofinder.app && open /Applications/Filofinder.app</div>
+      </div>
+    </div>
+    <p class="note">Why the last step: FiloFinder is free and not notarised by Apple (that needs a paid developer account), so macOS may say the app “is damaged” the first time. It isn’t. The command only removes the “downloaded from the internet” mark. Without Terminal: open the app once, then go to System Settings › Privacy &amp; Security and click Open Anyway.</p>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap narrow">
+    <h2>Questions</h2>
+    <details><summary>Is FiloFinder free?</summary><p>Yes. It is free and open source under the MIT license.</p></details>
+    <details><summary>Does it replace Finder?</summary><p>It runs alongside Finder, and you can use it as your everyday file browser. Finder stays installed, as macOS needs it. Turn on “default file browser” in Settings and “Show in Finder” in other apps opens FiloFinder.</p></details>
+    <details><summary>Can it show up when a website asks me to choose a file?</summary><p>No app can replace that window; it is part of macOS. Drag files from FiloFinder onto the upload area instead, or copy a path (⌥⌘C) and paste it there with ⇧⌘G.</p></details>
+    <details><summary>Does anything get deleted automatically?</summary><p>No. Free Up Space only suggests. What you tick goes to the Trash, and duplicates stay in place and share storage.</p></details>
+    <details><summary>Does search run in the background?</summary><p>There is no background service. The index is built the first time you use Find and kept up to date while the app runs, from the changes macOS records.</p></details>
+    <details><summary>What about privacy?</summary><p>No account and no telemetry. The network is used only for update checks against GitHub Releases and for cloud accounts you connect yourself.</p></details>
+    <details><summary>Why does macOS say the app “is damaged”?</summary><p>Because it isn’t notarised by Apple. See <a href="#install">Install</a> for the one-time fix.</p></details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>FiloFinder · MIT license</span>
+    <div class="links">
+      <a href="https://github.com/bipul0525/FiloFinder">Source code</a>
+      <a href="https://github.com/bipul0525/FiloFinder/releases">Releases</a>
+      <a href="https://github.com/bipul0525/FiloFinder/issues">Report a problem</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+// Copy buttons on the install commands.
+document.querySelectorAll('.code').forEach(function (box) {
+  var b = document.createElement('button');
+  b.className = 'copy';
+  b.type = 'button';
+  b.textContent = 'Copy';
+  b.addEventListener('click', function () {
+    var text = box.firstChild.textContent.trim();
+    var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
+  });
+  box.appendChild(b);
+});
+
+// Point the download buttons straight at the newest disk image.
+fetch('https://api.github.com/repos/bipul0525/FiloFinder/releases/latest')
+  .then(function (r) { return r.ok ? r.json() : null; })
+  .then(function (release) {
+    if (!release) return;
+    var dmg = (release.assets || []).find(function (a) { return /\.dmg$/.test(a.name); });
+    if (dmg) {
+      document.getElementById('download').href = dmg.browser_download_url;
+      document.getElementById('download2').href = dmg.browser_download_url;
+    }
+    var v = (release.tag_name || '').replace(/^v/, '');
+    if (v) document.getElementById('version').textContent = 'Version ' + v + ' · Free and open source';
+  })
+  .catch(function () {});
+</script>
+</body>
+</html>
