@@ -40,6 +40,9 @@ enum MainMenu {
         file.addItem(withTitle: "Rename…", action: #selector(FM.renameItems(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Smart Rename…", action: #selector(FM.smartRename(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Copy Text", action: #selector(FM.copyText(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Mark Up…", action: #selector(FM.markUp(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Mark Up Picture on Clipboard…", action: #selector(FM.markUpClipboard(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Transcribe…", action: #selector(FM.transcribe(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Share…", action: #selector(FM.shareSelection(_:)), keyEquivalent: "")
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -60,6 +63,12 @@ enum MainMenu {
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        let copyAs = NSMenuItem(title: "Copy Picture As", action: nil, keyEquivalent: "")
+        copyAs.submenu = NSMenu(title: "Copy Picture As")
+        for (title, format) in [("PNG", "png"), ("JPEG", "jpeg")] {
+            copyAs.submenu?.addItem(withTitle: title, action: #selector(FM.copyPictureAs(_:)), keyEquivalent: "").representedObject = format
+        }
+        edit.addItem(copyAs)
         let copyPath = NSMenuItem(title: "Copy Path", action: #selector(FM.copyPathAction(_:)), keyEquivalent: "c")
         copyPath.keyEquivalentModifierMask = [.command, .option]
         edit.addItem(copyPath)
@@ -154,7 +163,98 @@ enum MainMenu {
         add(window, titled: "Window", to: main)
         NSApp.windowsMenu = window
 
+        explain(main)
+        // Checked now: macOS adds items of its own later (Dictation, Emoji & Symbols, Writing Tools).
+        unexplainedAtBuild = unexplained(main, top: true)
         return main
+    }
+
+    /// What each item does, shown when the pointer rests on it.
+    static let tips: [String: String] = [
+        "About Filofinder": "Shows the version of FiloFinder you are using",
+        "Check for Updates…": "Looks for a newer version of FiloFinder",
+        "Settings…": "Opens FiloFinder’s settings",
+        "Default File Browser…": "Makes FiloFinder, or Finder again, the app that opens when another app shows a file",
+        "Hide Filofinder": "Hides FiloFinder’s windows without quitting",
+        "Quit Filofinder": "Closes FiloFinder",
+        "New Window": "Opens another FiloFinder window",
+        "New Tab": "Opens another tab in this window",
+        "Open Directory…": "Chooses a folder to open",
+        "New Folder": "Makes an empty folder in the folder that is open",
+        "New File": "Makes an empty text file in the folder that is open",
+        "Duplicate": "Makes a copy of the selected items beside them",
+        "Compress": "Puts the selected items into one zip file",
+        "Get Info": "Shows details of the selected items: size, dates, where they are",
+        "Rename…": "Renames the selected item, or several items together",
+        "Smart Rename…": "Suggests names from what is inside the files: a title, a headline, the date taken",
+        "Copy Text": "Copies the text found in the selected pictures and PDFs",
+        "Mark Up…": "Draw arrows, circles and text on the selected picture, hide private details, then copy it",
+        "Mark Up Picture on Clipboard…": "Does the same for a picture you copied, such as a screenshot that was never saved",
+        "Transcribe…": "Writes out what is said in the selected video or recording, to copy or save as subtitles",
+        "Share…": "Sends the selected items with AirDrop, Mail, Messages and more",
+        "Close Window": "Closes this window",
+        "Undo": "Takes back the last thing you did to your files",
+        "Undo History…": "Lists what can be undone; choose one to undo back to it",
+        "Cut": "Marks the selected items to be moved; Paste moves them",
+        "Copy": "Copies the selected items; Paste puts copies somewhere else",
+        "Paste": "Puts what you copied into this folder. A copied picture, link or text becomes a new file.",
+        "Copy Picture As": "Copies the selected picture itself, not the file, to paste into chats and websites",
+        "Copy Path": "Copies where the selected items are on the disk, as text",
+        "Select All": "Selects everything in this folder",
+        "Invert Selection": "Selects what is not selected, and deselects what is",
+        "Find…": "Searches the whole Mac by name",
+        "Find in This Folder…": "Searches only the folder that is open",
+        "List View": "Shows the files as a list with columns",
+        "Grid View": "Shows the files as a grid of icons and previews",
+        "Zoom In": "Makes the icons bigger",
+        "Zoom Out": "Makes the icons smaller",
+        "Bigger Name Text": "Makes file names bigger",
+        "Smaller Name Text": "Makes file names smaller",
+        "Bigger Sidebar Text and Icons": "Makes the sidebar on the left bigger",
+        "Smaller Sidebar Text and Icons": "Makes the sidebar on the left smaller",
+        "Folder Tree": "Shows or hides the sidebar on the left",
+        "Preview Pane": "Shows or hides the pane on the right, with a preview and what can be done with the file",
+        "Split View": "Shows two folders side by side",
+        "Show Hidden Files": "Shows or hides files whose names start with a dot",
+        "Refresh": "Reads this folder from the disk again",
+        "Background…": "Puts a picture or a colour behind your files",
+        "Show Frame Monitor": "Shows how smoothly FiloFinder is drawing (for troubleshooting)",
+        "Back": "Goes to the folder you were in before",
+        "Forward": "Goes forward again after going back",
+        "Enclosing Folder": "Opens the folder that holds this one",
+        "Home": "Opens your home folder",
+        "Go to Folder…": "Type or paste a path to open it",
+        "Jump to Folder…": "Finds a folder anywhere on the Mac by name and opens it",
+        "Storage": "Shows what is using the space on your disks",
+        "Open in Terminal": "Opens Terminal in this folder",
+        "Free Up Space…": "Finds things that are safe to remove; nothing is deleted without your review",
+        "Archived Items": "Lists what you moved to another drive, and where it went",
+        "Add Cloud Storage…": "Connects an S3 or WebDAV account to browse and upload",
+        "Downloaded From": "Lists the websites your downloads came from",
+        "Minimize": "Sends this window to the Dock",
+        "Workspaces": "Saves the open tabs as a set, to open them together later",
+        "PNG": "Sharp, keeps see-through areas; best for screenshots",
+        "JPEG": "Smaller; best for photos, and taken by almost every website",
+        "HEIC": "Smallest; some websites and older devices do not take it",
+    ]
+
+    private static func explain(_ menu: NSMenu) {
+        for item in menu.items {
+            if let tip = tips[item.title] { item.toolTip = tip }
+            if let sub = item.submenu { explain(sub) }
+        }
+    }
+
+    /// FiloFinder's own menu items that have no explanation (tests).
+    private(set) static var unexplainedAtBuild: [String] = []
+
+    private static func unexplained(_ menu: NSMenu, top: Bool = false) -> [String] {
+        menu.items.flatMap { item -> [String] in
+            let own = item.isSeparatorItem || item.toolTip != nil || top ? [] : [item.title]
+            // Menus filled in when they open (Workspaces, Downloaded From) name their own items.
+            let inside = item.submenu.map { $0.delegate == nil ? unexplained($0) : [] } ?? []
+            return own + inside
+        }
     }
 
     /// Edit → Undo. It has its own target because macOS switches off every
@@ -167,15 +267,21 @@ enum MainMenu {
             (NSApp.mainWindow ?? NSApp.keyWindow)?.windowController as? FM
         }
 
+        private var markup: MarkupWindowController? { NSApp.keyWindow?.windowController as? MarkupWindowController }
+
         /// Typing while a text field is being edited, else the last file operation.
         @objc func undo(_ sender: Any?) {
-            if let editor = FM.textBeingEdited { editor.undoManager?.undo() } else { controller?.ops.undo() }
+            if let editor = FM.textBeingEdited { editor.undoManager?.undo() } else if let markup { markup.undoMark() } else { controller?.ops.undo() }
         }
 
         func validateMenuItem(_ item: NSMenuItem) -> Bool {
             if let editor = FM.textBeingEdited {
                 item.title = "Undo"
                 return editor.undoManager?.canUndo ?? false
+            }
+            if let markup {
+                item.title = "Undo"
+                return markup.canvas.canUndo
             }
             item.title = controller?.ops.undoTitle.map { "Undo \($0)" } ?? "Undo"
             return controller?.ops.canUndo ?? false

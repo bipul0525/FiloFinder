@@ -15,6 +15,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private let treeValue = UI.label("", size: 12, color: .labelColor)
     private let hidden = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
     private let photos = NSButton(checkboxWithTitle: "Search inside pictures", target: nil, action: nil)
+    private let autoPreview = NSButton(checkboxWithTitle: "Open the preview when a picture or video is clicked", target: nil, action: nil)
     private let network = NSButton(checkboxWithTitle: "Thumbnails for files on network drives", target: nil, action: nil)
 
     private var controllers: [FileManagerWindowController] {
@@ -90,6 +91,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             head("Files"),
             check(photos, #selector(togglePhotos)),
             note("Finds pictures by what is in them (“dog”, “receipt”). Pictures are read on this Mac only; turning it off forgets what was read."),
+            check(autoPreview, #selector(toggleAutoPreview)),
+            note("One click on a picture or video opens the preview pane beside it. Close the pane and it stays closed until FiloFinder is opened again; close it three times and this switches itself off."),
             check(network, #selector(toggleNetwork)),
             note("Off keeps browsing a network drive fast: each thumbnail is a read over the network."),
         ]
@@ -129,20 +132,21 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         hidden.state = fm?.hiddenShown == true ? .on : .off
         hidden.isEnabled = fm != nil
         photos.state = PhotoIndex.shared.isEnabled ? .on : .off
+        autoPreview.state = AutoPreview.enabled ? .on : .off
         network.state = fm?.networkThumbnails == true ? .on : .off
         network.isEnabled = fm != nil
     }
 
     var debugRows: [String: Bool] {
         ["default": defaultBrowser.state == .on, "updates": autoUpdates.state == .on, "hidden": hidden.state == .on,
-         "photos": photos.state == .on, "network": network.state == .on, "install": autoInstall.state == .on]
+         "photos": photos.state == .on, "network": network.state == .on, "preview": autoPreview.state == .on, "install": autoInstall.state == .on]
     }
     var debugTextSize: String { textValue.stringValue }
     func debugSync() { sync() }
     func debugEnabled(_ name: String) -> Bool { ["install": autoInstall, "updates": autoUpdates][name]?.isEnabled ?? false }
     var debugVisible: Bool { window?.isVisible == true }
     func debugClick(_ name: String) {
-        let b: NSButton? = ["hidden": hidden, "network": network, "updates": autoUpdates, "install": autoInstall][name]
+        let b: NSButton? = ["hidden": hidden, "network": network, "preview": autoPreview, "updates": autoUpdates, "install": autoInstall][name]
         b?.performClick(nil)
     }
     func debugText(larger: Bool) { if larger { textLarger() } else { textSmaller() } }
@@ -162,5 +166,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     @objc private func background() { BackdropPanel.shared.show(near: window) }
     @objc private func toggleHidden() { controllers.forEach { if $0.hiddenShown != (hidden.state == .on) { $0.toggleHidden(nil) } }; sync() }
     @objc private func togglePhotos() { PhotoIndex.shared.setEnabled(photos.state == .on) }
+    @objc private func toggleAutoPreview() {
+        AutoPreview.enabled = autoPreview.state == .on
+        // Asked for again: it starts afresh.
+        if AutoPreview.enabled { AutoPreview.dismissals = 0; AutoPreview.closedByHand = false }
+        sync()
+    }
     @objc private func toggleNetwork() { controllers.forEach { if $0.networkThumbnails != (network.state == .on) { $0.toggleNetworkThumbnails(nil) } }; sync() }
 }

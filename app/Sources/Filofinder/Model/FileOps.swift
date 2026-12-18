@@ -41,13 +41,33 @@ final class FileOps {
 
     var canPaste: Bool {
         if let c = clipboard, c.changeCount == NSPasteboard.general.changeCount { return true }
-        return !pasteboardFiles().isEmpty
+        return !pasteboardFiles().isEmpty || looseKind != nil
+    }
+
+    /// What a paste would make when the clipboard holds no files: a picture
+    /// copied in a browser or a screenshot, a web link, or some text.
+    enum Loose { case picture, link, text }
+
+    var looseKind: Loose? {
+        let pb = NSPasteboard.general
+        if !pasteboardFiles().isEmpty { return nil }
+        if ImageClipboard.hasImage { return .picture }
+        guard let text = pb.availableType(from: [.string]).flatMap({ _ in pb.string(forType: .string) })?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+        return Self.webLink(text) != nil ? .link : .text
+    }
+
+    private static func webLink(_ text: String) -> URL? {
+        guard !text.contains(where: \.isWhitespace), let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host != nil else { return nil }
+        return url
     }
 
     /// Items a paste would bring in (for "Paste Item" vs "Paste Items").
     var pendingCount: Int {
         if let c = clipboard, c.changeCount == NSPasteboard.general.changeCount { return c.paths.count }
-        return pasteboardFiles().count
+        let files = pasteboardFiles().count
+        return files == 0 && looseKind != nil ? 1 : files
     }
 
     var canUndo: Bool { !undoStack.isEmpty && !busy }
@@ -85,9 +105,53 @@ final class FileOps {
             sources = pasteboardFiles() // copied in Finder or another app
             mode = .copy
         }
-        guard !sources.isEmpty else { return }
+        guard !sources.isEmpty else { pasteLoose(into: dest); return }
         transfer(sources, mode: mode, into: dest) { [weak self] in
             if mode == .cut { self?.clipboard = nil }
+        }
+    }
+
+    /// The clipboard holds no files: its picture, link or text becomes a new file in `dest`.
+    /// `format` is "png", "jpeg" or "heic" for a picture (PNG when not said).
+    func pasteLoose(into dest: String, format: String? = nil) {
+        guard let kind = looseKind else { NSSound.beep(); return }
+        let pb = NSPasteboard.general
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let when = f.string(from: Date())
+        // The clipboard is read here, on the main thread, and only because Paste was chosen.
+        var name: String
+        var make: (String) -> Bool
+        switch kind {
+        case .picture:
+            guard let found = ImageClipboard.read() else { UI.hud("The picture on the clipboard could not be read", in: fm.window); return }
+            let format = format ?? "png"
+            name = "Pasted Image \(when).\(ImageClipboard.fileExtension(format))"
+            make = { path in
+                // A PNG is written as it was copied; anything else is made from the picture.
+                guard let data = format == "png" ? (found.png ?? ImageClipboard.data(found.image, format: "png")) : ImageClipboard.data(found.image, format: format) else { return false }
+                return FileManager.default.createFile(atPath: path, contents: data)
+            }
+        case .link:
+            guard let text = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), let url = Self.webLink(text) else { return }
+            name = (url.host ?? "Link").replacingOccurrences(of: "www.", with: "") + ".webloc"
+            make = { path in
+                guard let data = try? PropertyListSerialization.data(fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0) else { return false }
+                return FileManager.default.createFile(atPath: path, contents: data)
+            }
+        case .text:
+            guard let text = pb.string(forType: .string) else { return }
+            name = "Pasted Text \(when).txt"
+            make = { path in FileManager.default.createFile(atPath: path, contents: Data(text.utf8)) }
+        }
+        let said = kind == .picture ? "Picture saved as" : kind == .link ? "Link saved as" : "Text saved as"
+        run("Pasting", total: 1) { _ in
+            name = uniqueName(dir: dest, name: name)
+            let path = (dest as NSString).appendingPathComponent(name)
+            guard make(path) else {
+                return Outcome(undo: nil, select: [], errors: ["“\(name)” could not be written here."], summary: nil)
+            }
+            return Outcome(undo: ("Paste", .created([path])), select: [name], errors: [], summary: "\(said) “\(name)”")
         }
     }
 

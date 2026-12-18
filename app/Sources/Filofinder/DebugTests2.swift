@@ -35,7 +35,7 @@ extension DebugTests {
         case "settings": after(1.0) { settings(fm) }
         case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
-        default: break
+        default: installNew(fm, env: env)
         }
     }
 
@@ -295,6 +295,8 @@ extension DebugTests {
     /// Polls until `condition` holds (or `seconds` pass), reports, and carries on.
     static func wait(_ label: String, seconds: Double = 8, _ condition: @escaping () -> Bool, then: @escaping () -> Void) {
         var waited = 0.0
+        // FILOFINDER_WAIT=90 gives every step longer: the first text reading of a new build is slow.
+        let seconds = max(seconds, Double(ProcessInfo.processInfo.environment["FILOFINDER_WAIT"] ?? "") ?? 0)
         func poll() {
             if condition() { check(label, true); then(); return }
             waited += 0.1
@@ -637,7 +639,7 @@ extension DebugTests {
             }),
             ("inspector: the text in it follows a moment later", {}, { i.text == ["Think different."] && pane.debugHeadings.contains("TEXT") }),
             ("inspector: a name that says nothing gets a suggestion", {}, { i.suggestedName == "Think different.png" && pane.debugSuggestionCard }),
-            ("inspector: a click on a row copies its value; Where copies the whole path", { pane.debugRow("Where")?.copyValue() },
+            ("inspector: where it is has its own line, and the button beside it copies the whole path", { pane.copyPaths() },
              { NSPasteboard.general.string(forType: .string) == pic }),
             ("inspector: one click copies the name, with or without its extension", { pane.copyStem() }, { NSPasteboard.general.string(forType: .string) == "IMG_7731" }),
             ("inspector: Copy Text", { pane.copyText() }, { NSPasteboard.general.string(forType: .string) == "Think different." }),
@@ -674,7 +676,7 @@ extension DebugTests {
                     CGImageDestinationFinalize(out)
                 }
                 pane.show(paths: [geo])
-            }, { i.hasLocation && rows("Media")["Location"] != nil && rows("Media")["Camera"] == "TestCam One" && pane.debugButtons.contains("No Place") }),
+            }, { i.hasLocation && rows("Media")["Location"] != nil && rows("Media")["Camera"] == "TestCam One" && pane.debugMore.contains("Make a Copy Without Location") }),
             ("inspector: No Place makes a copy without the place, keeping the camera, and leaves the original", { made = ""; pane.picture(.removeLocation) { made = $0 ?? "" } }, {
                 func props(_ p: String) -> [CFString: Any] {
                     CGImageSourceCreateWithURL(URL(fileURLWithPath: p) as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] } ?? [:]

@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Perf.mark("didFinishLaunching")
         NSApp.mainMenu = MainMenu.build()
+        BuildInfo.markDock()
         Updater.shared.start()
         IndexService.shared.start()
         Backdrop.shared.load()
@@ -242,6 +243,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Snapshot hook: FILOFINDER_BACKDROP=<picture> puts it behind the files.
         if let picture = env["FILOFINDER_BACKDROP"] { Backdrop.shared.set(file: picture) }
+        // Snapshot hook: FILOFINDER_SELECT=<file name in the open folder> selects it, with the preview pane closed.
+        if let name = env["FILOFINDER_SELECT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if controller.showPreview { controller.togglePreview(nil) }
+                controller.activeTab.selection = [name]
+                controller.debugPanel.applySelection()
+                controller.selectionDidChange()
+            }
+        }
         // Snapshot hook: FILOFINDER_INSPECT=<file name in the open folder> selects it with the inspector pane open.
         if let name = env["FILOFINDER_INSPECT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -310,6 +320,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // Snapshot hook: FILOFINDER_MARKUP=<picture in the open folder> opens it in Mark Up with a few marks on it;
+        // FILOFINDER_TRANSCRIBE=<recording in the open folder> opens its Transcript window and transcribes it as English.
+        // Their windows are written beside the main window's picture, as <snapshot>.extra.png.
+        if let name = env["FILOFINDER_MARKUP"] {
+            MarkupWindowController.show(path: controller.activeTab.fullPath(name), from: controller)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                guard let canvas = MarkupWindowController.open.first?.canvas else { return }
+                let (w, h) = (CGFloat(canvas.base.width), CGFloat(canvas.base.height))
+                canvas.debugDraw(.rect, from: CGPoint(x: w * 0.08, y: h * 0.12), to: CGPoint(x: w * 0.42, y: h * 0.36))
+                canvas.debugDraw(.arrow, from: CGPoint(x: w * 0.7, y: h * 0.8), to: CGPoint(x: w * 0.46, y: h * 0.4))
+                canvas.debugDraw(.number, from: CGPoint(x: w * 0.06, y: h * 0.1), to: .zero)
+                canvas.debugDraw(.text, from: CGPoint(x: w * 0.6, y: h * 0.82), to: .zero, text: "Change this")
+                canvas.debugDraw(.ellipse, from: CGPoint(x: w * 0.6, y: h * 0.1), to: CGPoint(x: w * 0.9, y: h * 0.4))
+                canvas.debugDraw(.blur, from: CGPoint(x: w * 0.05, y: h * 0.45), to: CGPoint(x: w * 0.5, y: h * 0.6))
+            }
+        }
+        if let name = env["FILOFINDER_TRANSCRIBE"] {
+            TranscriptWindowController.show(path: controller.activeTab.fullPath(name), from: controller)
+            Task { @MainActor in
+                if let english = await Transcription.languages().first(where: { $0.id == "en_US" }) { TranscriptWindowController.open.first?.start(english) }
+            }
+        }
         // Test hook: FILOFINDER_SNAPSHOT=/path.png renders this window to a
         // PNG (no screen-recording permission needed), then quits.
         if let out = env["FILOFINDER_SNAPSHOT"] {
@@ -323,6 +355,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".sheet.png"))
                 }
+                let extra: NSWindow? = MarkupWindowController.open.first?.window ?? TranscriptWindowController.open.first?.window ?? FullTextPopover.current?.view.window
+                if let view = extra?.contentView?.superview ?? extra?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".extra.png"))
+                }
+                MarkupWindowController.open.forEach { $0.canvas.dirty = false }
                 NSApp.terminate(nil)
             }
         }

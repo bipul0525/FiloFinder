@@ -1,0 +1,21 @@
+#!/bin/zsh
+# Builds what is in your working folder right now (committed or not) and opens it.
+#
+#   ./try              build and open
+#   ./try ~/Downloads  build and open in that folder
+#
+# It opens beside an installed FiloFinder and never replaces it. A copy that an
+# earlier ./try left open is closed first, so you always look at the new build.
+set -euo pipefail
+ROOT="${0:A:h}"
+APP="$ROOT/build/Filofinder.app"
+
+"$ROOT/scripts/build.sh" --debug
+
+pkill -f "$APP/Contents/MacOS/Filofinder" 2>/dev/null && sleep 0.5 || true
+if [[ $# -gt 0 ]]; then
+  open -n "$APP" --args "${1:A}"
+else
+  open -n "$APP"
+fi
+print -P "%F{green}✓ Opened your build:%f $(git -C "$ROOT" rev-parse --short HEAD)$([[ -n "$(git -C "$ROOT" status --porcelain)" ]] && echo ' + uncommitted changes')"

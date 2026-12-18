@@ -82,16 +82,24 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Know a file at a glance
 
-<img src="docs/shot-inspector.png" alt="The inspector: one-click tiles for the selected file" width="300" align="right">
+<img src="docs/shot-inspector.png" alt="The preview pane: the selected file, what there is to know about it, and what can be done with it" width="300" align="right">
 
-- **One click each:** copy the file, its name or its path, share, rename, zip, archive or upload.
-- **Facts you can copy:** dates, where it is kept, where it was downloaded from, dimensions, camera, an app's version, lines and words of a text file.
-- **Pictures:** convert, resize, make lighter, rotate, or make a copy without the place it was taken. Each makes a new file.
+- **The preview pane** opens with one click on a picture or video. Buttons sit beside what they act on: Rename next to the name, Copy next to the path.
+- **A few named buttons** for the kind of file, the rest under More: copy the file, its name or its path, share, zip, archive or upload.
+- **Facts you can copy:** dates, where it was downloaded from, dimensions, camera, an app's version, lines and words of a text file.
+- **Pictures:** convert, resize, make lighter, rotate, or make a copy without the place it was taken.
 - **Checksum** works out a file's SHA-256, to check a download.
 - **Smart Rename** suggests a real name for files called `IMG_7731` or `scan0003`, from what is inside them, and says where each name came from. Untick any you would rather keep.
-- **Copy Text** from pictures and PDFs. **Quick Look** with Space.
+- **Copy Text** from pictures and PDFs, all of it or a part. **Quick Look** with Space.
 
 <br clear="right">
+
+### Pictures, screenshots and video
+
+- **Mark Up:** draw arrows, boxes, text and numbered steps on a picture, crop it, or let **Hide Private Info** cover e-mail addresses and phone numbers. Copy the result or save a copy; the original stays.
+- **Copied pictures become files:** copy a screenshot or a picture in a browser and paste it in a folder as PNG, JPEG or HEIC. A copied link or text becomes a file too.
+- **Video:** a play button on each video's thumbnail plays it in the preview pane, with a ring that fills as it goes.
+- **Transcribe** writes out what is said in a video or sound file, on your Mac, and saves subtitles (macOS 26 or newer). **Save Sound** keeps a video's sound as its own file.
 
 ### Move files the way you expect
 
@@ -172,7 +180,7 @@ Requirements:
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-scripts/build.sh --debug --run    # fast native build, then launch
+./try                             # build what is in your folder now and open it
 scripts/build.sh                  # universal release build → build/Filofinder.app
 cd core && cargo test             # core test suite
 ```

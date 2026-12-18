@@ -521,6 +521,14 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             rightPane.footer.update(tab: r, timing: (focused == .right ? activity : nil) ?? r.timing, tone: .right)
         }
         breadcrumbs.search.setMatchCount(leftTab.listing.map { Int($0.count()) })
+        // With something selected and the preview pane closed, a tab at the edge offers it.
+        leftPane.showPreviewTab(!showPreview && !splitMode && leftTab.page == nil && !leftTab.selection.isEmpty)
+    }
+
+    /// The Preview tab at the edge of the files.
+    func openPreview() {
+        guard !showPreview else { return }
+        togglePreview(nil)
     }
 
     func debugTreeClick(row: Int) { tree.debugClick(row: row) }
@@ -530,6 +538,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     var debugPanel: FilePanel { panel }
     var debugSelectedText: String? { leftPane.footer.debugSelectedText }
     var debugInspector: PreviewPaneView { preview }
+    var debugPreviewTab: Bool { leftPane.previewTabShown }
     var debugSelectedSize: String { leftPane.footer.debugSelectedSize }
     func debugRefreshStatus() { updateStatus() }
     var debugToolbar: ToolbarView { toolbar }
@@ -585,7 +594,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     var focusTarget: NSView { panel.focusTarget }
 
     func selectionDidChange() {
-        if showPreview { syncPreviewToSelection() }
+        if showPreview { syncPreviewToSelection() } else { considerAutoPreview(clicked: AutoPreview.isPlainClick(NSApp.currentEvent)) }
         quickLook.selectionChanged()
         toolbar.update()
         updateStatus()
@@ -711,10 +720,13 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                     tab.resetRows()
                     pane(showing: tab)?.panel.reloadRows(rows)
                     updateStatus()
+                    // A file that changed keeps its name: the preview draws it again.
+                    if showPreview && !splitMode { preview.update() }
                     return
                 case .structure:
                     tab.listing = listing
                     tab.resetRows()
+                    dropGone(tab)
                     Tags.clearCache()
                     if let pane = pane(showing: tab) {
                         pane.panel.reload()
@@ -738,6 +750,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             tab.listing = listing
             tab.path = listing.path()
             tab.resetRows()
+            dropGone(tab)
             let s = listing.stats()
             tab.timing = String(format: "list %.0f ms · sort %.0f ms · %.0f ms total",
                                  Double(s.listMicros) / 1000, Double(s.sortMicros) / 1000,
@@ -765,6 +778,13 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             }
             refreshAll()
         }
+    }
+
+    /// Names that are no longer in the folder (trashed, moved, renamed elsewhere)
+    /// leave the selection, so nothing says "1 selected" for a file that is gone.
+    private func dropGone(_ tab: Tab) {
+        guard !tab.selection.isEmpty, let listing = tab.listing else { return }
+        tab.selection = tab.selection.filter { listing.indexOf(name: $0) != nil }
     }
 
     /// The pane currently displaying `tab`, if any.
@@ -1020,6 +1040,63 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func copyItems(_ sender: Any?) { if let p = requireSelection() { ops.copy(p); panel.reloadVisible(); toolbar.update() } }
     @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPaneIfBuilt?.panel.reloadVisible(); toolbar.update() } }
     @objc func pasteItems(_ sender: Any?) { if requireRealFolder() { ops.paste(into: activeTab.path) } }
+    /// Edit → Paste Picture As: the copied picture becomes a file of the chosen kind.
+    @objc func pastePictureAs(_ sender: NSMenuItem) {
+        guard requireRealFolder(), let format = sender.representedObject as? String else { return }
+        ops.pasteLoose(into: activeTab.path, format: format)
+    }
+    /// Copies the selected picture itself (not the file), as PNG or JPEG, to paste where files are not taken.
+    @objc func copyPictureAs(_ sender: NSMenuItem) {
+        guard let format = sender.representedObject as? String, let path = selectedPaths().first else { return }
+        copyPicture(path, format: format)
+    }
+    /// Draw on the selected picture (arrows, circles, text), then copy it.
+    @objc func markUp(_ sender: Any?) {
+        guard let path = selectedPaths().first, Inspector.isImage(path) else { UI.hud("Select a picture to mark up", in: window); return }
+        MarkupWindowController.show(path: path, from: self)
+    }
+    /// What is said in the selected video or recording, as text.
+    @objc func transcribe(_ sender: Any?) {
+        guard let path = selectedPaths().first, Transcription.canTranscribe(path) else { UI.hud("Select a video or a recording to transcribe", in: window); return }
+        TranscriptWindowController.show(path: path, from: self)
+    }
+    /// The sound of a video as a file of its own, beside it.
+    func extractAudio(_ path: String, done: ((String?) -> Void)? = nil) {
+        let folder = (path as NSString).deletingLastPathComponent
+        let name = uniqueName(dir: folder, name: (((path as NSString).lastPathComponent as NSString).deletingPathExtension) + " sound.m4a")
+        let dest = (folder as NSString).appendingPathComponent(name)
+        setActivity("Taking out the sound…")
+        Task { @MainActor [weak self] in
+            var failure: String?
+            do { try await Transcription.extractAudio(from: path, to: dest) } catch { failure = error.localizedDescription }
+            guard let self else { return }
+            self.setActivity(nil)
+            if let failure {
+                UI.hud(failure, in: self.window)
+            } else {
+                UI.hud("Made “\(name)”", in: self.window)
+                self.operationFinished(select: self.activeTab.path == folder ? [name] : [])
+            }
+            done?(failure == nil ? dest : nil)
+        }
+    }
+    /// The same for a picture that is only on the clipboard, such as a screenshot.
+    @objc func markUpClipboard(_ sender: Any?) { MarkupWindowController.showClipboard(from: self) }
+    func copyPicture(_ path: String, format: String, done: (() -> Void)? = nil) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image = ImageClipboard.image(at: path)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let image {
+                    ImageClipboard.put(image, format: format)
+                    UI.hud("Picture copied as \(format == "jpeg" ? "JPEG" : "PNG")", in: self.window)
+                } else {
+                    UI.hud("This picture could not be read", in: self.window)
+                }
+                done?()
+            }
+        }
+    }
     /// The toolbar's Undo button. (Edit → Undo goes through `MainMenu.UndoRouter`.)
     @objc func undoAction(_ sender: Any?) { ops.undo() }
 
@@ -1282,7 +1359,32 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func pageUpAction(_ sender: Any?) { panel.page(-1) }
     @objc func pageDownAction(_ sender: Any?) { panel.page(1) }
 
+    /// One plain click on a picture or video opens the preview pane, when it is closed.
+    /// It waits out the double-click time first, so the files do not move under a second
+    /// click, and it does nothing for several items, in split view, or once the pane has
+    /// been closed by hand (until the app is opened again).
+    func considerAutoPreview(clicked: Bool, after delay: TimeInterval = NSEvent.doubleClickInterval + 0.05) {
+        autoPreviewWork?.cancel()
+        autoPreviewWork = nil
+        let tab = activeTab
+        guard clicked, AutoPreview.enabled, !AutoPreview.closedByHand, !showPreview, !splitMode, tab.page == nil,
+              tab.selection.count == 1, let name = tab.selection.first, AutoPreview.wants(name) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.showPreview, !self.splitMode, self.activeTab === tab, tab.selection == [name] else { return }
+            self.showPreview = true
+            AutoPreview.openedByItself = true
+            self.syncPreviewToSelection()
+            self.refreshAll()
+        }
+        autoPreviewWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+    private var autoPreviewWork: DispatchWorkItem?
+
     @objc func togglePreview(_ sender: Any?) {
+        // Closed by hand: it is not opened again without being asked.
+        if showPreview, let say = AutoPreview.noteClosedByHand() { UI.hud(say, in: window) }
+        if !showPreview { AutoPreview.openedByItself = false }
         showPreview.toggle()
         if showPreview { syncPreviewToSelection() } else { previewName = nil; previewIfBuilt?.stop() }
         refreshAll()
@@ -1596,6 +1698,38 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         preview.update()
     }
 
+    /// The play mark on a video's thumbnail: the preview pane opens on it and it starts playing.
+    /// In split view there is no preview pane: the video opens in its own app.
+    func playVideo(_ name: String, in source: FilePanel) {
+        let tab = self.tab(for: source.side)
+        let path = tab.fullPath(name)
+        tab.selection = [name]
+        source.applySelection()
+        guard !splitMode else {
+            selectionDidChange()
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            return
+        }
+        if !showPreview {
+            showPreview = true
+            refreshAll()
+        }
+        previewName = name
+        preview.play(path)
+        selectionDidChange()
+    }
+
+    /// How far the video in the preview pane has got, for the play mark on its thumbnail.
+    func playback(for path: String) -> (fraction: Double, playing: Bool)? {
+        guard showPreview, !splitMode else { return nil }
+        return previewIfBuilt?.playback(for: path)
+    }
+
+    /// The video in the preview pane started, stopped or moved on.
+    func playbackChanged() {
+        leftPane.panel.updatePlayback()
+    }
+
     func stepPreview(_ delta: Int) {
         let tab = activeTab
         guard !tab.rows.isEmpty else { return }
@@ -1708,6 +1842,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(setListView(_:)): item.state = viewMode == .list ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off
         case #selector(pasteItems(_:)), #selector(pasteStandard(_:)): return ops.canPaste && !ops.busy
+        case #selector(pastePictureAs(_:)): return ops.looseKind == .picture && !ops.busy && !activeTab.isVirtual
+        case #selector(markUp(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Inspector.isImage) == true
+        case #selector(transcribe(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Transcription.canTranscribe) == true
+        case #selector(markUpClipboard(_:)): return ImageClipboard.hasImage
+        case #selector(copyPictureAs(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Inspector.isImage) == true
         case #selector(undoAction(_:)): return ops.canUndo
         case #selector(redoAction(_:)): return false
         case #selector(copyItems(_:)), #selector(cutItems(_:)), #selector(copyStandard(_:)), #selector(cutStandard(_:)),

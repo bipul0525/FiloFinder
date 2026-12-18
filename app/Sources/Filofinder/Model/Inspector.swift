@@ -225,17 +225,21 @@ enum Inspector {
             }
         } else {
             out.copies = KnownDuplicates.others(of: first)
-            let stem = ((info.name as NSString).deletingPathExtension)
-            if SmartRename.isMeaningless(stem), let found = SmartRename.suggest(first) {
-                let ext = (info.name as NSString).pathExtension
-                let name = found.name + (ext.isEmpty ? "" : "." + ext)
-                if name != info.name, !FileManager.default.fileExists(atPath: folder + "/" + name) {
-                    out.suggestedName = name
-                    out.suggestedWhy = "From " + found.reason
-                }
-            }
         }
         return out
+    }
+
+    /// A better name for a file whose name says nothing, from what is inside it. This can
+    /// read the words in a picture, which takes a moment: asked for after the rest is shown.
+    static func suggestion(for path: String) -> (name: String, why: String)? {
+        let file = (path as NSString).lastPathComponent, folder = (path as NSString).deletingLastPathComponent
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { return nil }
+        guard SmartRename.isMeaningless((file as NSString).deletingPathExtension), let found = SmartRename.suggest(path) else { return nil }
+        let ext = (file as NSString).pathExtension
+        let name = found.name + (ext.isEmpty ? "" : "." + ext)
+        guard name != file, !FileManager.default.fileExists(atPath: folder + "/" + name) else { return nil }
+        return (name, "From " + found.reason)
     }
 
     /// The text in a picture or PDF (slower: asked for once the selection rests).

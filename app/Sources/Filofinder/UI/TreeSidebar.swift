@@ -35,6 +35,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     private unowned let fm: FileManagerWindowController
+    /// A copied picture, while there is one: save it here or mark it up.
+    private(set) lazy var clipboardCard = ClipboardCard(fm: fm)
     /// The first column: the places (Favorites, Locations, Cloud, Smart Folders, Tags).
     private let outline = TreeOutlineView()
     private let firstScroll = NSScrollView()
@@ -153,14 +155,39 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         addSubview(header)
         addSubview(scroll)
         addSubview(branchPanel)
+        // Which FiloFinder this is, at the very bottom: its version, and "Local build" when it was built from source.
+        let build = UI.label(BuildInfo.label, size: 10.5, color: BuildInfo.localBuild == nil ? .tertiaryLabelColor : .secondaryLabelColor)
+        build.lineBreakMode = .byTruncatingTail
+        build.toolTip = BuildInfo.tip
+        build.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        build.translatesAutoresizingMaskIntoConstraints = false
+        build.setAccessibilityIdentifier("buildLabel")
+        addSubview(build)
+        addSubview(clipboardCard)
+        // The list keeps its place when the card appears under it.
+        var top = NSPoint.zero
+        clipboardCard.resizing = { [weak self] before in
+            guard let self else { return }
+            let list = self.firstScroll
+            if before { top = list.contentView.bounds.origin } else {
+                list.contentView.scroll(to: top)
+                list.reflectScrolledClipView(list.contentView)
+            }
+        }
         NSLayoutConstraint.activate([
+            clipboardCard.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clipboardCard.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            clipboardCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -26),
+            build.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            build.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -8),
+            build.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
             header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             header.heightAnchor.constraint(equalToConstant: 24),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: clipboardCard.topAnchor),
             branchPanel.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
             branchPanel.leadingAnchor.constraint(equalTo: scroll.trailingAnchor),
             branchPanel.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -694,6 +721,22 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     private var trashNode: Node? {
         groups.lazy.flatMap { $0.children ?? [] }.first { $0.symbol == "trash" }
+    }
+
+    private var settled = false
+
+    /// The list starts at its top the first time it has a size (it could come up
+    /// scrolled to its end when it is taller than the sidebar), with the open place in view.
+    override func layout() {
+        super.layout()
+        guard !settled, window != nil, firstScroll.frame.height > 50 else { return }
+        settled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.firstScroll.contentView.scroll(to: .zero)
+            self.firstScroll.reflectScrolledClipView(self.firstScroll.contentView)
+            if self.outline.selectedRow >= 0 { self.outline.scrollRowToVisible(self.outline.selectedRow) }
+        }
     }
 
     /// Highlights a row of the first column.

@@ -96,6 +96,14 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources" "$BUNDLE/Contents/Frameworks"
 lipo -create "${BINS[@]}" -output "$BUNDLE/Contents/MacOS/Filofinder"
 cp "$APP_PKG/Info.plist" "$BUNDLE/Contents/Info.plist"
+# A build made here says so in its window and on its Dock icon, with the commit it
+# was built from ("+" when there were uncommitted changes), so it is never mistaken
+# for the installed app. Only scripts/release.sh makes an official build.
+if [[ -z "${FILOFINDER_OFFICIAL:-}" ]]; then
+  STAMP="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo source)"
+  [[ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]] && STAMP+="+"
+  /usr/libexec/PlistBuddy -c "Add :FFLocalBuild string $STAMP" "$BUNDLE/Contents/Info.plist"
+fi
 [[ -f "$APP_PKG/Resources/AppIcon.icns" ]] && cp "$APP_PKG/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/"
 # Sparkle (auto-updates), when the package has been resolved.
 SPARKLE="$(find "$APP_PKG/.build/${ARCHS[1]}" -path '*macos-arm64_x86_64/Sparkle.framework' -maxdepth 8 -type d 2>/dev/null | head -1)"

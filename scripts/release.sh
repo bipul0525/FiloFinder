@@ -19,7 +19,7 @@ GENERATE_APPCAST="$(find "$ROOT/app/.build" -path '*Sparkle/bin/generate_appcast
 step() { print -P "%F{cyan}▸ $1%f" }
 
 step "Build $TAG (universal, signed)"
-"$ROOT/scripts/build.sh"
+FILOFINDER_OFFICIAL=1 "$ROOT/scripts/build.sh"
 APP="$ROOT/build/Filofinder.app"
 if ! codesign -dr - "$APP" 2>&1 | grep -q 'certificate root = H"08266a7fc7a922901867bebe310216a1eb4e42eb"'; then
   echo "✗ The app is not signed with the Filofinder Dev certificate — refusing to package it." >&2

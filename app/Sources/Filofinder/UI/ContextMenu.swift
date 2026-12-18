@@ -55,10 +55,15 @@ final class ContextMenuBuilder: NSObject {
 
         add(menu, "Copy \(label)", #selector(copyAction))
         add(menu, "Cut \(label)", #selector(cut))
-        if fm.ops.canPaste {
-            add(menu, fm.ops.cutPaths.isEmpty ? "Paste Item" + (fm.ops.pendingCount == 1 ? "" : "s") : "Move Items Here",
-                #selector(paste))
+        if single, Inspector.isImage(paths[0]) {
+            let copyAs = NSMenuItem(title: "Copy Picture As", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            add(sub, "PNG", #selector(copyPictureAs(_:))).representedObject = "png"
+            add(sub, "JPEG", #selector(copyPictureAs(_:))).representedObject = "jpeg"
+            copyAs.submenu = sub
+            menu.addItem(copyAs)
         }
+        if fm.ops.canPaste { add(menu, pasteTitle, #selector(paste)) }
         let copyPathItem = add(menu, "Copy Path", #selector(copyPath))
         copyPathItem.keyEquivalent = "c"
         copyPathItem.keyEquivalentModifierMask = [.command, .option]
@@ -98,7 +103,11 @@ final class ContextMenuBuilder: NSObject {
         menu.addItem(.separator())
 
         if paths.contains(where: TextReader.canRead) { add(menu, "Copy Text", #selector(copyText)) }
-        if paths.count == 1, Inspector.isImage(paths[0]) { add(menu, "Use as Background", #selector(useAsBackdrop)) }
+        if paths.count == 1, Inspector.isImage(paths[0]) {
+            add(menu, "Mark Up…", #selector(markUp))
+            add(menu, "Use as Background", #selector(useAsBackdrop))
+        }
+        if paths.count == 1, Transcription.canTranscribe(paths[0]) { add(menu, "Transcribe…", #selector(transcribe)) }
         add(menu, "Share…", #selector(share))
         // Files kept in iCloud Drive can be fetched, or their local copy let go.
         if paths.contains(where: { $0.contains("/Library/Mobile Documents/") }) {
@@ -128,8 +137,17 @@ final class ContextMenuBuilder: NSObject {
             menu.addItem(.separator())
         }
         if fm.ops.canPaste {
-            add(menu, fm.ops.cutPaths.isEmpty ? "Paste Item" + (fm.ops.pendingCount == 1 ? "" : "s") : "Move Items Here",
-                #selector(paste))
+            add(menu, pasteTitle, #selector(paste))
+            // A copied picture: the kind of file to make of it.
+            if fm.ops.looseKind == .picture, !fm.activeTab.isVirtual {
+                let pasteAs = NSMenuItem(title: "Paste Picture As", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for (title, format) in [("PNG", "png"), ("JPEG", "jpeg"), ("HEIC", "heic")] {
+                    add(sub, title, #selector(pastePictureAs(_:))).representedObject = format
+                }
+                pasteAs.submenu = sub
+                menu.addItem(pasteAs)
+            }
             menu.addItem(.separator())
         }
         if !fm.activeTab.isVirtual { add(menu, "Copy Folder Path", #selector(copyFolderPath)) }
@@ -162,6 +180,27 @@ final class ContextMenuBuilder: NSObject {
     }
 
     // MARK: Helpers
+
+    /// "Paste Picture" when a copied picture would become a file here.
+    private var pasteTitle: String {
+        switch fm.ops.looseKind {
+        case .picture: return "Paste Picture"
+        case .link: return "Paste Link as File"
+        case .text: return "Paste Text as File"
+        case nil: return fm.ops.cutPaths.isEmpty ? "Paste Item" + (fm.ops.pendingCount == 1 ? "" : "s") : "Move Items Here"
+        }
+    }
+
+    @objc private func transcribe() { if let path = paths.first { TranscriptWindowController.show(path: path, from: fm) } }
+    @objc private func markUp() { if let path = paths.first { MarkupWindowController.show(path: path, from: fm) } }
+
+    @objc private func pastePictureAs(_ sender: NSMenuItem) {
+        if let format = sender.representedObject as? String { fm.ops.pasteLoose(into: fm.activeTab.path, format: format) }
+    }
+
+    @objc private func copyPictureAs(_ sender: NSMenuItem) {
+        if let format = sender.representedObject as? String, let path = paths.first { fm.copyPicture(path, format: format) }
+    }
 
     @discardableResult
     private func add(_ menu: NSMenu, _ title: String, _ action: Selector) -> NSMenuItem {

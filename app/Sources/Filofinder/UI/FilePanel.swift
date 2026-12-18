@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import Quartz
 import QuickLookThumbnailing
 
@@ -430,6 +431,16 @@ final class FilePanel: NSView {
 
 // MARK: - Grid
 
+extension FilePanel {
+    /// The play mark of the video in the preview pane follows it.
+    func updatePlayback() {
+        guard !gridScroll.isHidden else { return }
+        for case let tile as GridTile in grid.visibleItems() where tile.showsPlayMark || tile.hasPlayback {
+            tile.setPlayback(fm.playback(for: tile.path))
+        }
+    }
+}
+
 extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
         tab.rows.count
@@ -443,6 +454,12 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
             tile.configure(entry: entry, path: tab.fullPath(entry.name), cell: layout.cellWidth,
                            previewing: fm.previewName == entry.name, readsDisk: fm.loadsThumbnails(for: tab))
             if fm.isCut(tab.fullPath(entry.name)) { tile.view.alphaValue = 0.45 }
+            let name = entry.name
+            tile.onPlay = { [weak self] in
+                guard let self else { return }
+                self.fm.playVideo(name, in: self)
+            }
+            tile.setPlayback(fm.playback(for: tile.path))
         }
         tile.setHovered(grid.hoveredItem == indexPath.item)
         return tile
@@ -856,6 +873,11 @@ final class GridTile: NSCollectionViewItem {
     private let name = NSTextField(labelWithString: "")
     private let thumbBox = NSView()
     private let backdrop = NSView()
+    /// A small play mark on a video's thumbnail, which otherwise looks like a picture.
+    private let playMark = PlayMark()
+    /// Called when the play mark is clicked.
+    var onPlay: () -> Void = {}
+    private var isVideo = false
     private var op: Operation?
     private var qlRequest: QLThumbnailGenerator.Request?
     private(set) var path = ""
@@ -903,6 +925,10 @@ final class GridTile: NSCollectionViewItem {
         root.addSubview(thumbBox)
         thumbBox.addSubview(backdrop)
         thumbBox.addSubview(thumb)
+        playMark.isHidden = true
+        playMark.toolTip = "Play in the preview pane"
+        playMark.onClick = { [weak self] in self?.onPlay() }
+        thumbBox.addSubview(playMark)
         root.addSubview(name)
         view = root
         // AppKit builds the drag image (the "ghost") from these outlets.
@@ -922,10 +948,51 @@ final class GridTile: NSCollectionViewItem {
         thumb.frame = NSRect(x: ((b.width - size.width) / 2).rounded(), y: ((thumbAreaHeight - size.height) / 2).rounded(),
                              width: size.width, height: size.height)
         backdrop.frame = thumb.frame.insetBy(dx: -6, dy: -6).intersection(thumbBox.bounds)
+        placePlayMark()
         let maxWidth = max(b.width - 12, 20), maxHeight = Self.labelHeight(labelSize)
         let fit = name.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxWidth, height: maxHeight)) ?? .zero
         let w = min(ceil(fit.width), maxWidth), h = min(ceil(fit.height), maxHeight)
         name.frame = NSRect(x: ((b.width - w) / 2).rounded(), y: thumbBox.frame.minY - 4 - h, width: w, height: h)
+    }
+
+    /// The play mark sits in the middle of the frame that is drawn, and only once a frame of the video is there (not on a plain file icon).
+    private func placePlayMark() {
+        guard isVideo, thumbSide == nil, thumb.image != nil else {
+            playMark.isHidden = true
+            return
+        }
+        let box = thumb.frame
+        let side = min(max((thumbAreaHeight * 0.34).rounded(), 20), 44)
+        playMark.frame = NSRect(x: (box.midX - side / 2).rounded(), y: (box.midY - side / 2).rounded(), width: side, height: side)
+        playMark.isHidden = false
+    }
+
+    var showsPlayMark: Bool { !playMark.isHidden }
+    var hasPlayback: Bool { playMark.playing || playMark.fraction > 0 }
+
+    /// nil = this is not the video in the preview pane.
+    func setPlayback(_ state: (fraction: Double, playing: Bool)?) {
+        playMark.fraction = state?.fraction ?? 0
+        playMark.playing = state?.playing ?? false
+        playMark.toolTip = playMark.playing ? "Pause" : "Play in the preview pane"
+    }
+
+    #if DEBUG
+    var debugPlayback: (Double, Bool) { (playMark.fraction, playMark.playing) }
+    var debugPlayMark: Bool { !playMark.isHidden }
+    var debugPlayMarkCentred: Bool { abs(playMark.frame.midX - thumb.frame.midX) <= 1 && abs(playMark.frame.midY - thumb.frame.midY) <= 1 }
+    func debugClickPlay() { playMark.onClick() }
+    #endif
+
+    /// Whether a name is a video's, by its extension (looked up once each).
+    private static var videoKinds: [String: Bool] = [:]
+    static func isVideoName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return false }
+        if let known = videoKinds[ext] { return known }
+        let video = UTType(filenameExtension: ext)?.conforms(to: .movie) ?? false
+        videoKinds[ext] = video
+        return video
     }
 
     /// The tile shows the item's own icon (folders, apps, links), which is
@@ -946,6 +1013,7 @@ final class GridTile: NSCollectionViewItem {
         qlRequest = nil
         self.path = path
         self.previewing = previewing
+        isVideo = entry.kind == .file && Self.isVideoName(entry.name)
         thumbAreaHeight = (cell * 0.75).rounded()
         // Narrow no-break spaces pad the pill (Finder) without creating a line break.
         displayText = "\u{202F}" + displayName(entry, path: path) + "\u{202F}"
@@ -959,6 +1027,7 @@ final class GridTile: NSCollectionViewItem {
                 guard let self, self.path == path, let image else { return }
                 self.thumb.image = image
                 self.setThumbSize(nil)
+                self.placePlayMark()
             }
         }
         if !readsDisk {
@@ -1054,7 +1123,79 @@ final class GridTile: NSCollectionViewItem {
         ThumbnailLoader.shared.cancel(qlRequest)
         qlRequest = nil
         thumb.image = nil
+        isVideo = false
+        playMark.isHidden = true
+        setPlayback(nil)
     }
+}
+
+/// The play mark on a video's thumbnail: a click on it plays or pauses the
+/// video, and does not start a drag or a selection box. The ring around it
+/// fills as the video goes on.
+final class PlayMark: NSView {
+    var onClick: () -> Void = {}
+    /// Redrawn when it has moved on visibly since it was last drawn. (Compared with the last
+    /// drawing, not the last value: a long video moves by very little each time.)
+    var fraction: Double = 0 { didSet { if abs(fraction - drawnFraction) > 0.003 || (fraction == 0) != (drawnFraction == 0) { needsDisplay = true } } }
+    private var drawnFraction: Double = 0
+    var playing = false { didSet { if playing != oldValue { needsDisplay = true } } }
+    private var pressed = false { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawnFraction = fraction
+        let side = min(bounds.width, bounds.height)
+        let line = max((side * 0.075).rounded(), 2)
+        let centre = NSPoint(x: bounds.midX, y: bounds.midY)
+        let radius = side / 2 - line / 2 - 0.5
+        NSColor.black.withAlphaComponent(pressed ? 0.78 : 0.58).setFill()
+        NSBezierPath(ovalIn: NSRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)).fill()
+        // The ring: faint all the way round, white for the part that has played.
+        let track = NSBezierPath()
+        track.appendArc(withCenter: centre, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = line
+        NSColor.white.withAlphaComponent(0.38).setStroke()
+        track.stroke()
+        if fraction > 0 {
+            let done = NSBezierPath()
+            done.appendArc(withCenter: centre, radius: radius, startAngle: 90, endAngle: 90 - CGFloat(min(fraction, 1)) * 360, clockwise: true)
+            done.lineWidth = line
+            done.lineCapStyle = .round
+            NSColor.white.setStroke()
+            done.stroke()
+        }
+        NSColor.white.setFill()
+        let g = side * 0.17
+        if playing {
+            let w = g * 0.62
+            for x in [centre.x - g * 0.85, centre.x + g * 0.85 - w] {
+                NSBezierPath(roundedRect: NSRect(x: x, y: centre.y - g, width: w, height: g * 2), xRadius: 1, yRadius: 1).fill()
+            }
+        } else {
+            let play = NSBezierPath()
+            play.move(to: NSPoint(x: centre.x - g * 0.72, y: centre.y + g))
+            play.line(to: NSPoint(x: centre.x - g * 0.72, y: centre.y - g))
+            play.line(to: NSPoint(x: centre.x + g * 1.08, y: centre.y))
+            play.close()
+            play.fill()
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        pressed = true
+        // Wait for the button to come up; the click counts when it ends on the mark.
+        while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            guard next.type == .leftMouseUp else { continue }
+            pressed = false
+            if bounds.contains(convert(next.locationInWindow, from: nil)) { onClick() }
+            break
+        }
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { playing ? "Pause" : "Play" }
+    override func accessibilityPerformPress() -> Bool { onClick(); return true }
 }
 
 /// Root view of a grid tile: tells the tile when to place its subviews.

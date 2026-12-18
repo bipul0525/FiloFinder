@@ -56,6 +56,27 @@ final class PaneView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Built the first time it is wanted: a tab at the right edge that opens the preview pane.
+    private var previewTab: PreviewTab?
+    var previewTabShown: Bool { previewTab?.isHidden == false }
+
+    func showPreviewTab(_ show: Bool) {
+        guard show || previewTab != nil else { return }
+        let tab = previewTab ?? {
+            let t = PreviewTab { [weak self] in self?.fm.openPreview() }
+            addSubview(t, positioned: .above, relativeTo: column)
+            // Beside a scroll bar that is always there, not on top of it.
+            let inset: CGFloat = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+            NSLayoutConstraint.activate([
+                t.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+                t.centerYAnchor.constraint(equalTo: panel.centerYAnchor),
+            ])
+            previewTab = t
+            return t
+        }()
+        tab.isHidden = !show
+    }
+
     func update() {
         updateFocus()
         panel.reload()
@@ -263,5 +284,85 @@ extension NSLayoutConstraint {
     func withPriority(_ p: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
         priority = p
         return self
+    }
+}
+
+/// A small tab at the right edge of the files, shown while something is selected and the
+/// preview pane is closed. It says what it opens, and a click opens it.
+final class PreviewTab: NSView {
+    private let onClick: () -> Void
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var pressed = false { didSet { needsDisplay = true } }
+
+    init(onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 24).isActive = true
+        heightAnchor.constraint(equalToConstant: 96).isActive = true
+        toolTip = "Show the preview pane: a larger view of the selected file, what there is to know about it, and what can be done with it"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Show Preview Pane")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed = true
+        while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
+            guard next.type == .leftMouseUp else { continue }
+            pressed = false
+            if bounds.contains(convert(next.locationInWindow, from: nil)) { onClick() }
+            break
+        }
+    }
+    override func accessibilityPerformPress() -> Bool { onClick(); return true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Rounded on the side that faces the files, flat against the edge.
+        let r: CGFloat = 8, b = bounds
+        let plate = NSBezierPath()
+        plate.move(to: NSPoint(x: b.maxX, y: b.minY))
+        plate.line(to: NSPoint(x: b.minX + r, y: b.minY))
+        plate.appendArc(withCenter: NSPoint(x: b.minX + r, y: b.minY + r), radius: r, startAngle: 270, endAngle: 180, clockwise: true)
+        plate.line(to: NSPoint(x: b.minX, y: b.maxY - r))
+        plate.appendArc(withCenter: NSPoint(x: b.minX + r, y: b.maxY - r), radius: r, startAngle: 180, endAngle: 90, clockwise: true)
+        plate.line(to: NSPoint(x: b.maxX, y: b.maxY))
+        plate.close()
+        NSColor.windowBackgroundColor.setFill()
+        plate.fill()
+        let accent = NSColor.controlAccentColor
+        (pressed ? accent.withAlphaComponent(0.34) : hovered ? accent.withAlphaComponent(0.22) : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
+        plate.fill()
+        (hovered ? accent.withAlphaComponent(0.5) : NSColor.labelColor.withAlphaComponent(0.16)).setStroke()
+        plate.lineWidth = 1
+        plate.stroke()
+        let tint: NSColor = hovered ? accent : .secondaryLabelColor
+        // The word reads from bottom to top, with an arrow above it that points the way the pane opens.
+        let text = NSAttributedString(string: "Preview", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: hovered ? accent : NSColor.labelColor])
+        let size = text.size()
+        NSGraphicsContext.saveGraphicsState()
+        let turn = NSAffineTransform()
+        turn.translateX(by: b.midX, yBy: b.midY - 7)
+        turn.rotate(byDegrees: 90)
+        turn.concat()
+        text.draw(at: NSPoint(x: -size.width / 2, y: -size.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        if let arrow = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [tint]))) {
+            arrow.draw(in: NSRect(x: (b.midX - arrow.size.width / 2).rounded(), y: b.maxY - 10 - arrow.size.height, width: arrow.size.width, height: arrow.size.height),
+                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
     }
 }

@@ -2,8 +2,8 @@ import AppKit
 
 /// FiloFinder's mark in a small form, for places where the Dock icon is
 /// not in sight (each tab carries it). Drawn, not scaled down from the
-/// app icon: the same blue and white split and folder, with only what
-/// still reads at 16 points.
+/// app icon: the same pink square and white folder with two eyes, with only
+/// what still reads at 16 points.
 enum Brand {
     private static var cache: [Int: NSImage] = [:]
 
@@ -14,31 +14,33 @@ enum Brand {
             let u = rect.width / 100
             let body = rect.insetBy(dx: 3 * u, dy: 3 * u)
             let shape = NSBezierPath(roundedRect: body, xRadius: 23 * u, yRadius: 23 * u)
-            // Left of the slanted line is blue, right is near-white.
-            let split = NSBezierPath()
-            split.move(to: NSPoint(x: 0, y: 0)); split.line(to: NSPoint(x: 45 * u, y: 0))
-            split.line(to: NSPoint(x: 55 * u, y: 100 * u)); split.line(to: NSPoint(x: 0, y: 100 * u)); split.close()
-            NSGradient(colors: [c(244, 247, 255), c(214, 224, 250)])?.draw(in: shape, angle: -90)
-            NSGraphicsContext.saveGraphicsState()
-            shape.addClip(); split.addClip()
-            NSGradient(colors: [c(78, 150, 255), c(32, 86, 232)])?.draw(in: body, angle: -70)
-            NSGraphicsContext.restoreGraphicsState()
-            // The folder: a tab and a body, light blue on the blue side, white on the other.
-            let box = NSRect(x: 21 * u, y: 27 * u, width: 58 * u, height: 38 * u)
-            let folder = NSBezierPath(roundedRect: box, xRadius: 7 * u, yRadius: 7 * u)
-            folder.append(NSBezierPath(roundedRect: NSRect(x: 21 * u, y: 56 * u, width: 26 * u, height: 17 * u), xRadius: 6 * u, yRadius: 6 * u))
+            NSGradient(colors: [c(255, 88, 118), c(246, 52, 92)])?.draw(in: shape, angle: -90)
+            // The folder leans a little, as in the icon: a tab and a body, white with a dark edge.
             NSGraphicsContext.saveGraphicsState()
             shape.addClip()
-            let shadow = NSShadow()
-            shadow.shadowColor = c(20, 50, 140, 0.45)
-            shadow.shadowBlurRadius = 7 * u
-            shadow.shadowOffset = NSSize(width: 0, height: -2 * u)
-            shadow.set()
-            NSColor.white.setFill(); folder.fill()
-            NSGraphicsContext.restoreGraphicsState()
-            NSGraphicsContext.saveGraphicsState()
-            folder.addClip(); split.addClip()
-            NSGradient(colors: [c(196, 228, 255), c(120, 178, 255)])?.draw(in: box.insetBy(dx: 0, dy: -10 * u), angle: -90)
+            let lean = NSAffineTransform()
+            lean.translateX(by: 50 * u, yBy: 50 * u)
+            lean.rotate(byDegrees: 7)
+            lean.translateX(by: -50 * u, yBy: -50 * u)
+            lean.concat()
+            let folder = NSBezierPath(roundedRect: NSRect(x: 21 * u, y: 25 * u, width: 60 * u, height: 40 * u), xRadius: 10 * u, yRadius: 10 * u)
+            folder.append(NSBezierPath(roundedRect: NSRect(x: 21 * u, y: 50 * u, width: 30 * u, height: 26 * u), xRadius: 9 * u, yRadius: 9 * u))
+            folder.windingRule = .nonZero
+            c(22, 14, 18).setStroke()
+            folder.lineWidth = 9 * u
+            folder.lineJoinStyle = .round
+            folder.stroke()
+            c(252, 246, 247).setFill()
+            folder.fill()
+            // The two eyes, looking the same way.
+            c(22, 14, 18).setFill()
+            for x in [52.0, 68.0] as [CGFloat] {
+                NSBezierPath(ovalIn: NSRect(x: (x - 5.5) * u, y: 36 * u, width: 11 * u, height: 14 * u)).fill()
+            }
+            if rect.width >= 24 {
+                NSColor.white.setFill()
+                for x in [50.0, 66.0] as [CGFloat] { NSBezierPath(ovalIn: NSRect(x: (x - 2) * u, y: 42 * u, width: 5 * u, height: 5 * u)).fill() }
+            }
             NSGraphicsContext.restoreGraphicsState()
             return true
         }

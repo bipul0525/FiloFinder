@@ -6,9 +6,12 @@ Thanks for helping! Bug reports, ideas and pull requests are all welcome.
 See [Build from source](README.md#build-from-source). In short:
 
 ```sh
-scripts/build.sh --debug --run
+./try                # build what is in your folder now and open it
 cd core && cargo test
 ```
+
+`./try` builds your working folder as it is, committed or not, and opens that build beside any FiloFinder you
+have installed (it never replaces it). Run it again after each change. `./try ~/Downloads` opens it in that folder.
 
 ## Checks that run inside the app
 A debug build can test itself. Start it with `FILOFINDER_TEST` set; it prints `[test] …` lines and quits.
@@ -25,8 +28,8 @@ FILOFINDER_TEST=fileops $B /tmp/scratch  # ⌘C ⌘V ⌘Z ⌘D through the menu 
 Add `-viewMode list` or `-viewMode grid` after the folder to pick the view without changing your own setting.
 
 More checks, by name: `selection`, `sort`, `zip`, `paste`, `update`, `index`, `sizes`, `search`, `storage`, `drives`, `eject`,
-`transfer`, `archive`, `freeup`, `cloud`, `keychain`, `basics`, `photos`. Each says at its top in
-`app/Sources/Filofinder/DebugTests2.swift` what it needs. The ones about the disk index run on a scratch folder that
+`transfer`, `archive`, `freeup`, `cloud`, `keychain`, `basics`, `photos`, `preview`, `clipboard`, `markup`,
+`transcribe`, `text`, `gone`, `video`, `autopreview`. Each says at its top in `app/Sources/Filofinder/DebugTests2.swift` or `DebugTests3.swift` what it needs. The ones about the disk index run on a scratch folder that
 stands in for the Mac's disk (`FILOFINDER_INDEX_ROOT=<folder>`), with their files kept apart from yours
 (`FILOFINDER_INDEX_DIR=<empty folder>`). Drive tests use a small disk image; cloud tests use `scripts/mock_cloud.py`,
 a tiny S3 and WebDAV server that checks every request's signature itself.
