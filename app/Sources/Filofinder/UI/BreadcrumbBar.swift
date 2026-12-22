@@ -20,8 +20,7 @@ final class BreadcrumbBar: NSVisualEffectView {
         search = PanelSearch(tone: .left, width: 200)
         super.init(frame: .zero)
         // Same material as the toolbar: toolbar, tabs and path read as one header.
-        material = .titlebar
-        blendingMode = .withinWindow
+        AppTheme.surface(self, material: .titlebar)
         state = .followsWindowActiveState
         search.onChange = { [weak fm] q in fm?.setQuery(q) }
 

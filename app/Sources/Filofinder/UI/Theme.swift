@@ -96,8 +96,7 @@ enum UI {
     /// Fixed-height bar with a background material.
     static func bar(material: NSVisualEffectView.Material, height: CGFloat) -> NSVisualEffectView {
         let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = .withinWindow
+        AppTheme.surface(v, material: material)
         v.state = .followsWindowActiveState
         v.translatesAutoresizingMaskIntoConstraints = false
         v.heightAnchor.constraint(equalToConstant: height).isActive = true
@@ -406,7 +405,7 @@ final class PillButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let base = NSColor.controlAccentColor.usingColorSpace(.deviceRGB) ?? .controlAccentColor
+        let base = AppTheme.accent.usingColorSpace(.deviceRGB) ?? AppTheme.accent
         let fill = !isEnabled ? base.withAlphaComponent(0.45)
             : isHighlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base)
             : hovering ? (base.blended(withFraction: 0.1, of: .white) ?? base) : base

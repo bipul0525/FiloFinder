@@ -9,8 +9,7 @@ final class TabBarView: NSVisualEffectView {
         self.fm = fm
         super.init(frame: .zero)
         // Same material as the toolbar, so the header reads as one surface.
-        material = .titlebar
-        blendingMode = .withinWindow
+        AppTheme.surface(self, material: .titlebar)
         state = .followsWindowActiveState
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -122,7 +121,7 @@ private final class TabChip: NSView {
     override func updateLayer() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         if active {
-            layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlBackgroundColor).cgColor
+            layer?.backgroundColor = (AppTheme.isGlass ? AppTheme.raised : dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlBackgroundColor).cgColor
             layer?.borderWidth = 0.5
             layer?.borderColor = NSColor.separatorColor.cgColor
             layer?.shadowOpacity = dark ? 0 : 0.12

@@ -50,7 +50,7 @@ final class DiskAccessSheet: NSWindowController {
         guard let content = window?.contentView else { return }
         let icon = NSImageView(image: NSImage(systemSymbolName: "externaldrive.badge.checkmark", accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 40, weight: .light)
-        icon.contentTintColor = .controlAccentColor
+        icon.contentTintColor = AppTheme.accent
         let title = UI.label("Let Filofinder work with your whole disk", size: 17, weight: .semibold, color: .labelColor)
         let body = UI.label("""
             Filofinder is a file manager, so it needs Full Disk Access to show every folder — including the \

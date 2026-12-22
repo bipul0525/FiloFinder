@@ -623,7 +623,7 @@ final class SearchRowView: NSTableRowView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+        AppTheme.accent.withAlphaComponent(0.22).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 7, yRadius: 7).fill()
     }
 

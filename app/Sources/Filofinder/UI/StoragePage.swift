@@ -167,7 +167,7 @@ final class PlaceCard: NSView {
         let groups = Storage.Group.allCases.map { g in (g, segments.filter { $0.group == g }) }.filter { !$0.1.isEmpty }
         func total(_ list: [Storage.Segment]) -> Int64 { list.reduce(0) { $0 + $1.bytes } }
         if segments.isEmpty {
-            bar.parts = [(CGFloat(place.used) / capacity, place.online ? .controlAccentColor : .systemGray)]
+            bar.parts = [(CGFloat(place.used) / capacity, place.online ? AppTheme.accent : .systemGray)]
         } else {
             // A stand-in root has no capacity of its own: the bar is then what is in it.
             let whole = place.capacity > 0 ? capacity : CGFloat(max(total(segments), 1))
@@ -445,7 +445,7 @@ final class CloudCard: NSView {
         if let u = usage, let total, total > 0 {
             let bar = UsageBar()
             bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.parts = [(CGFloat(u.used) / CGFloat(total), u.used > total ? .systemOrange : .controlAccentColor)]
+            bar.parts = [(CGFloat(u.used) / CGFloat(total), u.used > total ? .systemOrange : AppTheme.accent)]
             stack.addArrangedSubview(bar)
             bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             bar.heightAnchor.constraint(equalToConstant: 10).isActive = true
@@ -543,7 +543,7 @@ final class SpaceCell: NSTableCellView {
         place.stringValue = row.place
         size.stringValue = ByteCountFormatter.string(fromByteCount: Int64(row.bytes), countStyle: .file)
         count.stringValue = row.isFolder ? "\(row.files.formatted()) \(row.files == 1 ? "item" : "items")" : ""
-        bar.parts = [(largest > 0 ? CGFloat(row.bytes) / CGFloat(largest) : 0, NSColor.controlAccentColor.withAlphaComponent(0.75))]
+        bar.parts = [(largest > 0 ? CGFloat(row.bytes) / CGFloat(largest) : 0, AppTheme.accent.withAlphaComponent(0.75))]
         chevron.isHidden = !(row.isFolder && !row.isPackage)
         alphaValue = row.hidden ? 0.75 : 1
         needsLayout = true
@@ -647,8 +647,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     // MARK: Layout
 
     private func build() {
-        card.material = .windowBackground
-        card.blendingMode = .withinWindow
+        AppTheme.surface(card, material: .windowBackground)
         card.state = .active
         card.wantsLayer = true
         card.layer?.masksToBounds = true

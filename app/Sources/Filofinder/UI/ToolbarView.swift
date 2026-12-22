@@ -128,7 +128,7 @@ final class ToolbarView: DraggableBackgroundView {
         optionsButton = Self.barButton("slider.horizontal.3", "View Options", target: self, action: #selector(showViewOptions(_:)))
         updateButton = Self.barButton("arrow.down.circle.fill", "Update available", target: Updater.shared,
                                       action: #selector(Updater.showUpdate(_:)))
-        (updateButton as? HoverButton)?.tint = .controlAccentColor
+        (updateButton as? HoverButton)?.tint = AppTheme.accent
         updateButton.isHidden = true
         trashButton = b("trash.circle", "Open Trash", #selector(FileManagerWindowController.openTrash(_:)))
         transfersButton = TransfersButton(target: self, action: #selector(showTransfers(_:)))
@@ -219,7 +219,7 @@ final class ToolbarView: DraggableBackgroundView {
         splitButton.isEnabled = true
         splitButton.state = fm.splitMode ? .on : .off
         splitButton.toolTip = fm.splitMode ? "Exit Split View (⌘M)" : "Split View (⌘M)"
-        (optionsButton as? HoverButton)?.tint = fm.showsHidden ? .controlAccentColor : nil
+        (optionsButton as? HoverButton)?.tint = fm.showsHidden ? AppTheme.accent : nil
 
         cluster.tone = fm.splitMode ? fm.focused.tone : .left
         cluster.marked = fm.splitMode
@@ -250,7 +250,7 @@ final class ToolbarView: DraggableBackgroundView {
         previewGroup.isHidden = fm.splitMode
         previewCapsule.isHidden = fm.splitMode
         previewButton.state = fm.showPreview ? .on : .off
-        (previewButton as? HoverButton)?.tint = fm.showPreview ? .controlAccentColor : nil
+        (previewButton as? HoverButton)?.tint = fm.showPreview ? AppTheme.accent : nil
         previewButton.image = NSImage(systemSymbolName: "sidebar.right",
                                       accessibilityDescription: "Preview")
         previewButton.toolTip = fm.showPreview ? "Hide Preview Pane" : "Show Preview Pane"

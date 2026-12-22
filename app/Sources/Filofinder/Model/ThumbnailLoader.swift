@@ -136,6 +136,52 @@ enum Icons {
         return c
     }()
     private static var requested = Set<String>()
+
+    /// Night Glass folders with their pictures peeking out, by path.
+    private static let glassByPath: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 1500
+        return c
+    }()
+    /// Folders looked at that hold no pictures (they keep the plain glass folder).
+    private static var noPictures = Set<String>()
+    private static var glassRequested = Set<String>()
+    private static var counts: [String: Int] = [:]
+
+    /// How many items a folder holds (Night Glass), once looked up; asks for it if not.
+    static func itemCount(_ path: String) -> Int? {
+        if let hit = counts[path] { return hit }
+        if AppTheme.isGlass { requestGlass(path) }
+        return nil
+    }
+
+    /// "12 items", "1 item", "Empty".
+    static func countText(_ n: Int) -> String { n == 0 ? "Empty" : n == 1 ? "1 item" : "\(n) items" }
+
+    /// The folder's pictures are looked up in the background; the folder is drawn again with them.
+    /// Not on network drives: it lists the whole folder.
+    private static func requestGlass(_ path: String) {
+        guard counts[path] == nil || !noPictures.contains(path), !Volumes.isNetwork(path), queue.operationCount < 400,
+              glassRequested.insert(path).inserted else { return }
+        let tint = GlassFolder.tint(for: path)
+        queue.addOperation {
+            let image = GlassFolder.withPreviews(path: path, tint: tint, dark: true)
+            let count = (try? listDir(path: path, showHidden: false, backend: .bulk)).map { Int($0.count()) }
+            DispatchQueue.main.async {
+                glassRequested.remove(path)
+                if let count { counts[path] = count }
+                if let image { glassByPath.setObject(image, forKey: path as NSString) } else { noPictures.insert(path) }
+                if arrived.isEmpty {
+                    DispatchQueue.main.async {
+                        let paths = arrived
+                        arrived = []
+                        NotificationCenter.default.post(name: loaded, object: paths)
+                    }
+                }
+                arrived.insert(path)
+            }
+        }
+    }
     private static var arrived = Set<String>()
     private static let queue: OperationQueue = {
         let q = OperationQueue()
@@ -155,6 +201,10 @@ enum Icons {
     /// `pixels` size and announced with `loaded`.
     static func icon(for entry: EntryRow, path: String, pixels: Int) -> NSImage {
         switch entry.kind {
+        case .folder where AppTheme.isGlass:
+            if let hit = glassByPath.object(forKey: path as NSString) { return hit }
+            requestGlass(path)
+            return GlassFolder.image(for: path)
         case .folder, .package, .symlink:
             if let hit = byPath.object(forKey: path as NSString) { return hit }
             request(path, pixels: pixels)
@@ -166,7 +216,8 @@ enum Icons {
 
     /// The item's own icon if it has been read already.
     static func loadedIcon(_ path: String) -> NSImage? {
-        byPath.object(forKey: path as NSString)
+        if AppTheme.isGlass, let glass = glassByPath.object(forKey: path as NSString) { return glass }
+        return byPath.object(forKey: path as NSString)
     }
 
     private static func request(_ path: String, pixels: Int) {
@@ -210,7 +261,7 @@ enum Icons {
     static func icon(for entry: EntryRow) -> NSImage {
         let ext = (entry.name as NSString).pathExtension.lowercased()
         let key = (entry.kind == .package ? "pkg." : "") + ext
-        if entry.kind == .folder { return NSWorkspace.shared.icon(for: .folder) }
+        if entry.kind == .folder { return AppTheme.isGlass ? GlassFolder.plain : NSWorkspace.shared.icon(for: .folder) }
         if let hit = byType[key] { return hit }
         let image = NSWorkspace.shared.icon(for: .init(filenameExtension: ext) ?? .data)
         byType[key] = image

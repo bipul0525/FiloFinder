@@ -112,6 +112,12 @@ enum MainMenu {
         view.addItem(hidden)
         view.addItem(withTitle: "Refresh", action: #selector(FM.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
+        let theme = NSMenu(title: "Theme")
+        theme.addItem(withTitle: "Default", action: #selector(FM.useDefaultTheme(_:)), keyEquivalent: "")
+        theme.addItem(withTitle: "Night Glass", action: #selector(FM.useGlassTheme(_:)), keyEquivalent: "")
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        themeItem.submenu = theme
+        view.addItem(themeItem)
         view.addItem(withTitle: "Background…", action: #selector(FM.showBackdropPanel(_:)), keyEquivalent: "")
         view.addItem(.separator())
         let fps = NSMenuItem(title: "Show Frame Monitor", action: #selector(FM.toggleFrameMonitor(_:)), keyEquivalent: "f")
