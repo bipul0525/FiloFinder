@@ -10,6 +10,7 @@ final class ToolbarView: DraggableBackgroundView {
     private var zipButton: NSButton!
     private var splitButton: NSButton!
     private var optionsButton: NSButton!
+    private var themeButton: NSButton!
     private var trashButton: NSButton!
     // Action cluster
     private let cluster = ActionCluster()
@@ -70,6 +71,7 @@ final class ToolbarView: DraggableBackgroundView {
         button.imagePosition = .imageOnly
         button.isToggle = toggle
         button.cornerRadius = 13
+        button.glassRadius = 15
         return button
     }
 
@@ -120,12 +122,19 @@ final class ToolbarView: DraggableBackgroundView {
         viewControls = UI.hstack([listButton, gridButton, UI.separator(), zoomOutButton, zoomInButton,
                                   textGroup, pageGroup, zipGroup])
 
+        fitWidth()
+
         // Mac app, not a browser tool: no "Clear storage" button and no private
         // recycle bin — deletes go to the real macOS Trash (with Put Back).
         // View settings live in one menu (Finder-style "View Options"); the
         // preview pane is a panel toggle at the far right, mirroring the
         // folder-tree toggle at the far left.
         optionsButton = Self.barButton("slider.horizontal.3", "View Options", target: self, action: #selector(showViewOptions(_:)))
+        themeButton = Self.barButton("paintpalette", "Theme", target: self, action: #selector(showThemes(_:)))
+        // In colour and on its own, so it is found at a glance among the plain buttons.
+        themeButton.image = NSImage(systemSymbolName: "paintpalette.fill", accessibilityDescription: "Theme")
+        themeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            .applying(.preferringMulticolor())
         updateButton = Self.barButton("arrow.down.circle.fill", "Update available", target: Updater.shared,
                                       action: #selector(Updater.showUpdate(_:)))
         (updateButton as? HoverButton)?.tint = AppTheme.accent
@@ -137,7 +146,7 @@ final class ToolbarView: DraggableBackgroundView {
             self?.updateTransfers()
         }
         previewCapsule = Capsule([previewGroup])
-        let trailing = UI.hstack([transfersButton, updateButton, Capsule([viewControls]), Capsule([optionsButton, trashButton]), previewCapsule], spacing: 8)
+        let trailing = UI.hstack([transfersButton, updateButton, Capsule([viewControls]), Capsule([optionsButton, trashButton]), Capsule([themeButton]), previewCapsule], spacing: 8)
         trailingZone = trailing
         addSubview(left)
         addSubview(trailing)
@@ -168,8 +177,9 @@ final class ToolbarView: DraggableBackgroundView {
     private func fitWidth() {
         guard let textGroup, let pageGroup else { return }
         let width = bounds.width
-        let hideText = width > 0 && width < 1120
-        let hidePage = fm.viewMode != .grid || fm.splitMode || (width > 0 && width < 1010)
+        // Hidden until the width is known: shown, they would push a small window wider as it opens.
+        let hideText = width < 1170
+        let hidePage = fm.viewMode != .grid || fm.splitMode || width < 1060
         if textGroup.isHidden != hideText { textGroup.isHidden = hideText }
         if pageGroup.isHidden != hidePage { pageGroup.isHidden = hidePage }
     }
@@ -296,6 +306,32 @@ final class ToolbarView: DraggableBackgroundView {
     }
     #endif
 
+    /// The themes, each with a folder as it draws them; one click changes the look at once.
+    private var themeMenu: NSMenu {
+        let menu = NSMenu()
+        for (i, theme) in AppTheme.all.enumerated() {
+            let item = NSMenuItem(title: theme.title, action: #selector(pickTheme(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.image = theme.sample
+            item.toolTip = theme.about
+            item.state = AppTheme.chosen == theme ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func showThemes(_ sender: NSButton) {
+        themeMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 6), in: sender)
+    }
+
+    @objc private func pickTheme(_ sender: NSMenuItem) { AppTheme.chosen = AppTheme.all[sender.tag] }
+
+    #if DEBUG
+    var debugThemes: [String] { themeMenu.items.map { ($0.state == .on ? "✓" : "") + $0.title } }
+    func debugPickTheme(_ i: Int) { pickTheme(themeMenu.items[i]) }
+    #endif
+
     /// Finder-style View Options menu: every display setting in one place.
     @objc private func showViewOptions(_ sender: NSButton) {
         typealias FM = FileManagerWindowController
@@ -374,6 +410,7 @@ final class ActionCluster: NSView {
         layer?.borderWidth = 1
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
+        GlassPane.add(to: self)
         strip.wantsLayer = true
         strip.translatesAutoresizingMaskIntoConstraints = false
         addSubview(strip)
@@ -399,7 +436,8 @@ final class ActionCluster: NSView {
 
     override func updateLayer() {
         layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(AppTheme.isStyled ? 0 : 0.06).cgColor
+        layer?.borderWidth = AppTheme.isStyled && !marked ? 0 : 1
         layer?.borderColor = (marked ? tone.color.withAlphaComponent(0.55) : NSColor.labelColor.withAlphaComponent(0.07)).cgColor
         strip.layer?.backgroundColor = tone.color.cgColor
         strip.isHidden = !marked

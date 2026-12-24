@@ -35,7 +35,16 @@ final class TabBarView: NSVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// What the tabs show now. They are only made again when it changes: this is asked for on
+    /// every refresh, and glass that is made anew each time would flicker.
+    private var shown: [String] = []
+
     func update() {
+        let now = ["\(AppTheme.chosen) \(AppTheme.isStyled) \(effectiveAppearance.name.rawValue)"] + fm.tabs.map {
+            "\(ObjectIdentifier($0)) \($0 === fm.activeTab) \($0.name)\n\($0.path)\n\($0.pinnedPath ?? "-")"
+        }
+        guard now != shown else { return }
+        shown = now
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (i, tab) in fm.tabs.enumerated() {
             // A hairline between the pinned group and ordinary tabs.
@@ -45,7 +54,8 @@ final class TabBarView: NSVisualEffectView {
         }
         let plus = HoverButton(symbol: "plus", tooltip: "New Tab (⌘T)", target: fm,
                                action: #selector(FileManagerWindowController.newTab(_:)), size: 26, pointSize: 12)
-        stack.addArrangedSubview(plus)
+        (plus as HoverButton).glassRadius = 12
+        stack.addArrangedSubview(GlassPane.group([plus]))
     }
 }
 
@@ -59,6 +69,8 @@ private final class TabChip: NSView {
     private let active: Bool
     private let close: NSButton
     private var tracking: NSTrackingArea?
+    /// Room after the name: a glass pill's end is round, so a name needs more of it than the close button does.
+    private var trailing: NSLayoutConstraint!
 
     init(tab: Tab, fm: FileManagerWindowController, active: Bool, canClose: Bool) {
         self.tab = tab
@@ -69,7 +81,8 @@ private final class TabChip: NSView {
         (close as? HoverButton)?.cornerRadius = 4
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = AppTheme.isStyled ? 14 : 7
+        if active, AppTheme.isStyled { GlassPane.add(to: self) }
         layer?.shadowOffset = CGSize(width: 0, height: -0.5)
         layer?.shadowRadius = 1.5
         translatesAutoresizingMaskIntoConstraints = false
@@ -89,9 +102,10 @@ private final class TabChip: NSView {
         close.isEnabled = canClose
         let row = UI.hstack([icon, name, close], spacing: 6)
         addSubview(row)
+        trailing = row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: AppTheme.isStyled ? -13 : -5)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            trailing,
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: 28),
             widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
@@ -120,8 +134,13 @@ private final class TabChip: NSView {
     /// Inactive: flat, with a faint wash on hover.
     override func updateLayer() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        if active {
-            layer?.backgroundColor = (AppTheme.isGlass ? AppTheme.raised : dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlBackgroundColor).cgColor
+        if active, AppTheme.isStyled {
+            // The glass under it is the card.
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(AppTheme.isGlass ? 0.05 : 0).cgColor
+            layer?.borderWidth = 0
+            layer?.shadowOpacity = 0
+        } else if active {
+            layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.controlBackgroundColor).cgColor
             layer?.borderWidth = 0.5
             layer?.borderColor = NSColor.separatorColor.cgColor
             layer?.shadowOpacity = dark ? 0 : 0.12
@@ -139,8 +158,14 @@ private final class TabChip: NSView {
         tracking = t
     }
 
-    override func mouseEntered(with event: NSEvent) { close.isHidden = false; hovering = true }
-    override func mouseExited(with event: NSEvent) { close.isHidden = true; hovering = false }
+    override func mouseEntered(with event: NSEvent) { showClose(true) }
+    override func mouseExited(with event: NSEvent) { showClose(false) }
+
+    private func showClose(_ show: Bool) {
+        close.isHidden = !show
+        hovering = show
+        if AppTheme.isStyled, close.superview != nil { trailing.constant = show ? -5 : -13 }
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {

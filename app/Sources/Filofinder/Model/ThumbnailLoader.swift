@@ -143,6 +143,8 @@ enum Icons {
         c.countLimit = 1500
         return c
     }()
+    /// Each theme draws its own.
+    private static func key(_ path: String, _ style: AppTheme) -> NSString { "\(style.rawValue):\(path)" as NSString }
     /// Folders looked at that hold no pictures (they keep the plain glass folder).
     private static var noPictures = Set<String>()
     private static var glassRequested = Set<String>()
@@ -151,7 +153,7 @@ enum Icons {
     /// How many items a folder holds (Night Glass), once looked up; asks for it if not.
     static func itemCount(_ path: String) -> Int? {
         if let hit = counts[path] { return hit }
-        if AppTheme.isGlass { requestGlass(path) }
+        if AppTheme.isStyled { requestGlass(path) }
         return nil
     }
 
@@ -163,14 +165,14 @@ enum Icons {
     private static func requestGlass(_ path: String) {
         guard counts[path] == nil || !noPictures.contains(path), !Volumes.isNetwork(path), queue.operationCount < 400,
               glassRequested.insert(path).inserted else { return }
-        let tint = GlassFolder.tint(for: path)
+        let tint = GlassFolder.tint(for: path), style = AppTheme.chosen
         queue.addOperation {
-            let image = GlassFolder.withPreviews(path: path, tint: tint, dark: true)
+            let image = GlassFolder.withPreviews(path: path, tint: tint, style: style)
             let count = (try? listDir(path: path, showHidden: false, backend: .bulk)).map { Int($0.count()) }
             DispatchQueue.main.async {
                 glassRequested.remove(path)
                 if let count { counts[path] = count }
-                if let image { glassByPath.setObject(image, forKey: path as NSString) } else { noPictures.insert(path) }
+                if let image { glassByPath.setObject(image, forKey: key(path, style)) } else { noPictures.insert(path) }
                 if arrived.isEmpty {
                     DispatchQueue.main.async {
                         let paths = arrived
@@ -201,8 +203,8 @@ enum Icons {
     /// `pixels` size and announced with `loaded`.
     static func icon(for entry: EntryRow, path: String, pixels: Int) -> NSImage {
         switch entry.kind {
-        case .folder where AppTheme.isGlass:
-            if let hit = glassByPath.object(forKey: path as NSString) { return hit }
+        case .folder where AppTheme.isStyled:
+            if let hit = glassByPath.object(forKey: key(path, AppTheme.chosen)) { return hit }
             requestGlass(path)
             return GlassFolder.image(for: path)
         case .folder, .package, .symlink:
@@ -216,7 +218,11 @@ enum Icons {
 
     /// The item's own icon if it has been read already.
     static func loadedIcon(_ path: String) -> NSImage? {
-        if AppTheme.isGlass, let glass = glassByPath.object(forKey: path as NSString) { return glass }
+        if AppTheme.isStyled {
+            if let glass = glassByPath.object(forKey: key(path, AppTheme.chosen)) { return glass }
+            // A folder: the theme draws it, whatever icon the plain look read for it before.
+            if counts[path] != nil || glassRequested.contains(path) { return GlassFolder.image(for: path) }
+        }
         return byPath.object(forKey: path as NSString)
     }
 
@@ -261,7 +267,7 @@ enum Icons {
     static func icon(for entry: EntryRow) -> NSImage {
         let ext = (entry.name as NSString).pathExtension.lowercased()
         let key = (entry.kind == .package ? "pkg." : "") + ext
-        if entry.kind == .folder { return AppTheme.isGlass ? GlassFolder.plain : NSWorkspace.shared.icon(for: .folder) }
+        if entry.kind == .folder { return AppTheme.isStyled ? GlassFolder.plain : NSWorkspace.shared.icon(for: .folder) }
         if let hit = byType[key] { return hit }
         let image = NSWorkspace.shared.icon(for: .init(filenameExtension: ext) ?? .data)
         byType[key] = image

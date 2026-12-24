@@ -79,6 +79,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private let nightSky = NightSky()
     var debugGlassOn: Bool { !glassBase.isHidden && leftPane.panel.debugGlassOn }
     var debugTree: TreeSidebar { tree }
+    /// A copied picture, while there is one: save it here or mark it up.
+    private(set) lazy var clipboardCard = ClipboardCard(fm: self)
     private var leftPane: PaneView!
     // The right pane and the preview pane are built the first time they are
     // shown. Most launches never show them, and every view built before the
@@ -213,20 +215,30 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         content.addSubview(glassBase)
         pin(glassBase, to: content)
         nightSky.translatesAutoresizingMaskIntoConstraints = false
-        nightSky.isHidden = glassBase.isHidden
+        nightSky.isHidden = !AppTheme.isStyled
         content.addSubview(nightSky)
         pin(nightSky, to: content)
         window?.appearance = AppTheme.appearance
         NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.glassBase.isHidden = !AppTheme.isGlass
-            self.nightSky.isHidden = !AppTheme.isGlass
+            self.nightSky.isHidden = !AppTheme.isStyled
             self.nightSky.needsDisplay = true
             self.window?.appearance = AppTheme.appearance
             self.appearanceChanged()
         }
         content.addSubview(column)
         pin(column, to: content)
+
+        // A copied picture, while there is one: offered over the foot of the file area.
+        content.addSubview(clipboardCard)
+        let middle = clipboardCard.centerXAnchor.constraint(equalTo: panes.centerXAnchor)
+        let corner = clipboardCard.trailingAnchor.constraint(equalTo: panes.trailingAnchor, constant: -18)
+        let fits = clipboardCard.widthAnchor.constraint(lessThanOrEqualTo: panes.widthAnchor, constant: -24)
+        fits.priority = .defaultHigh
+        clipboardCard.middle = middle
+        clipboardCard.corner = corner
+        NSLayoutConstraint.activate([middle, fits, clipboardCard.bottomAnchor.constraint(equalTo: panes.bottomAnchor, constant: -40)])
 
         // Light/Dark switch: colours baked into layers and labels must be
         // rebuilt right away, not on the next relaunch.
@@ -568,7 +580,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let inset = pageInset
         for c in pageLeading where c.constant != inset { c.constant = inset }
         // Remember widths the user sets by dragging (visible panels only).
-        guard (notification.object as? NSSplitView) === split, !restoringWidths else { return }
+        // Not before they have been given back once either: until then the panels only share the window equally.
+        guard (notification.object as? NSSplitView) === split, !restoringWidths, panelsLaidOutFor != nil else { return }
         if let tree, !tree.isHidden, tree.frame.width >= 80 {
             treeWidth = tree.frame.width
         }
@@ -1585,6 +1598,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     /// The picture behind the files: choose, paste, blur, strength.
     @objc func useDefaultTheme(_ sender: Any?) { AppTheme.chosen = .standard }
     @objc func useGlassTheme(_ sender: Any?) { AppTheme.chosen = .glass }
+    @objc func useFiloTheme(_ sender: Any?) { AppTheme.chosen = .filo }
 
     @objc func showBackdropPanel(_ sender: Any?) { BackdropPanel.shared.show(near: window) }
 
@@ -1838,6 +1852,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(toggleHidden(_:)): item.state = showHidden ? .on : .off
         case #selector(useDefaultTheme(_:)): item.state = AppTheme.chosen == .standard ? .on : .off
         case #selector(useGlassTheme(_:)): item.state = AppTheme.chosen == .glass ? .on : .off
+        case #selector(useFiloTheme(_:)): item.state = AppTheme.chosen == .filo ? .on : .off
         case #selector(toggleFrameMonitor(_:)): item.state = frameText.isEmpty ? .off : .on
         case #selector(toggleNetworkThumbnails(_:)): item.state = networkThumbnails ? .on : .off
         case #selector(toggleTree(_:)): item.state = showTree ? .on : .off; return !splitMode

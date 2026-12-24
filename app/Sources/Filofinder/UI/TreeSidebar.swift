@@ -38,8 +38,6 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     private unowned let fm: FileManagerWindowController
-    /// A copied picture, while there is one: save it here or mark it up.
-    private(set) lazy var clipboardCard = ClipboardCard(fm: fm)
     private let outline = TreeOutlineView()
     private let firstScroll = NSScrollView()
     /// The place (a row of Favorites or Locations) the open folder is shown under.
@@ -128,6 +126,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.dataSource = self
         outline.delegate = self
         outline.onSelectAll = { [weak fm] in fm?.selectAllItems(nil) }
+        outline.target = self
+        outline.action = #selector(rowClicked)
+        outline.selectionHighlightStyle = AppTheme.isStyled ? .none : .sourceList
         outline.backgroundColor = .clear
         outline.registerForDraggedTypes([.fileURL])
         outline.draggingDestinationFeedbackStyle = .sourceList
@@ -140,10 +141,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
         // Night Glass: the sidebar is as dark as the rest of the window, whatever is behind it.
         shade.wantsLayer = true
-        shade.layer?.backgroundColor = NSColor(srgbRed: 0.045, green: 0.045, blue: 0.055, alpha: 0.72).cgColor
+        shade.layer?.backgroundColor = Self.shadeColour.cgColor
         shade.autoresizingMask = [.width, .height]
         shade.frame = bounds
-        shade.isHidden = !AppTheme.isGlass
+        shade.isHidden = !AppTheme.isStyled
         addSubview(shade)
         // The user's picture, if it runs behind the tree too.
         addSubview(backdrop)
@@ -183,21 +184,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         build.translatesAutoresizingMaskIntoConstraints = false
         build.setAccessibilityIdentifier("buildLabel")
         addSubview(build)
-        addSubview(clipboardCard)
-        // The list keeps its place when the card appears under it.
-        var top = NSPoint.zero
-        clipboardCard.resizing = { [weak self] before in
-            guard let self else { return }
-            let list = self.firstScroll
-            if before { top = list.contentView.bounds.origin } else {
-                list.contentView.scroll(to: top)
-                list.reflectScrolledClipView(list.contentView)
-            }
-        }
         NSLayoutConstraint.activate([
-            clipboardCard.leadingAnchor.constraint(equalTo: leadingAnchor),
-            clipboardCard.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            clipboardCard.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -26),
             build.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             build.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -8),
             build.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
@@ -208,7 +195,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 2),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: clipboardCard.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -26),
         ])
 
         for (b, sel) in [(previewsButton, #selector(togglePreviews)), (smallerButton, #selector(smallerPreviews)),
@@ -226,14 +213,18 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         for name in [Icons.loaded, AppTheme.changed] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self else { return }
-                if note.name == AppTheme.changed { self.shade.isHidden = !AppTheme.isGlass; self.isSyncing = true; self.outline.reloadData(); self.isSyncing = false; self.update() }
-                else if AppTheme.isGlass { self.reloadVisibleRows() }
+                if note.name == AppTheme.changed { self.shade.isHidden = !AppTheme.isStyled; self.shade.layer?.backgroundColor = Self.shadeColour.cgColor; self.isSyncing = true
+                    self.outline.selectionHighlightStyle = AppTheme.isStyled ? .none : .sourceList; self.outline.reloadData(); self.isSyncing = false; self.update() }
+                else if AppTheme.isStyled { self.reloadVisibleRows() }
             }
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Night Glass keeps the sidebar dark, Filo paints it a step warmer than the files.
+    private static var shadeColour: NSColor { AppTheme.isFilo ? Filo.blush : NSColor(srgbRed: 0.045, green: 0.045, blue: 0.055, alpha: 0.72) }
 
     private func buildGroups() {
         let home = Tab.home
@@ -306,6 +297,36 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         groups.filter { !closed.contains($0.name) }.forEach { outline.expandItem($0) }
     }
 
+    // MARK: A second click closes
+
+    /// The click that last changed the highlighted row (it opened that folder; it does not also close it).
+    private var pickingClick: Int?
+
+    /// A click on the folder that is already highlighted closes it if it is open, and opens it
+    /// if it is closed: one click to see what is inside, another to put it away.
+    @objc private func rowClicked() {
+        let row = outline.clickedRow
+        guard row >= 0, row == outline.selectedRow, let node = outline.item(atRow: row) as? Node, !node.isGroup,
+              let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown else { return }
+        // Not the click that just went to it, and not one on its arrow (the arrow does its own work).
+        guard event.eventNumber != pickingClick else { return }
+        guard !outline.arrowFrame(atRow: row).insetBy(dx: -4, dy: 0).contains(outline.convert(event.locationInWindow, from: nil)) else { return }
+        toggle(node)
+    }
+
+    private func toggle(_ node: Node) {
+        guard outlineView(outline, isItemExpandable: node) else { return }
+        if outline.isItemExpanded(node) { outline.animator().collapseItem(node) } else { outline.expandItem(node) }
+    }
+
+    /// Whether the highlighted row's folder is open in the tree.
+    var debugSelectedOpen: Bool { outline.item(atRow: outline.selectedRow).map { outline.isItemExpanded($0) } ?? false }
+    /// A click on the row for `path` while it is the highlighted one.
+    func debugClickAgain(_ path: String) {
+        guard let node = outline.item(atRow: outline.selectedRow) as? Node, node.path == path else { return }
+        toggle(node)
+    }
+
     // MARK: The open place stays in sight
 
     /// While the rows at the top of the list are folders of a place whose own row has scrolled
@@ -321,8 +342,9 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         pinnedNode = place
         pinned.isHidden = place == nil
         guard let place else { return }
-        pinned.show(name: place.name, icon: PlaceColor.sidebarIcon(place.symbol, path: place.path, strength: 0.8, size: TreeText.size),
-                    count: AppTheme.isGlass && !isDisk(place) ? Icons.itemCount(place.path) : nil, glass: AppTheme.isGlass)
+        pinned.show(name: place.name, icon: (AppTheme.isStyled ? GlassIcon.image(symbol: place.symbol, path: place.path, side: (TreeText.size * 1.5).rounded()) : nil)
+                        ?? PlaceColor.sidebarIcon(place.symbol, path: place.path, strength: 0.8, size: TreeText.size),
+                    count: AppTheme.isStyled && !isDisk(place) ? Icons.itemCount(place.path) : nil, glass: AppTheme.isStyled)
     }
 
     var debugPinned: String? { pinned.isHidden ? nil : pinnedNode?.path }
@@ -921,7 +943,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        AppTheme.isGlass ? GlassRowView() : nil
+        AppTheme.isStyled ? GlassRowView() : nil
     }
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
@@ -956,7 +978,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
             // Each place has its own colour; subfolders inherit it (Downloads → green…).
             // Muted: top-level places get a soft tint; subfolders an even softer outline.
             let sub = node.symbol == "folder"
-            cell.imageView?.image = PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8, size: TreeText.size)
+            let glassIcon = AppTheme.isStyled ? GlassIcon.image(symbol: node.symbol, path: node.path, side: (TreeText.size * 1.5).rounded()) : nil
+            cell.imageView?.image = glassIcon ?? PlaceColor.sidebarIcon(node.symbol, path: node.path, strength: sub ? 0.65 : 0.8, size: TreeText.size)
             cell.imageView?.contentTintColor = nil
         }
         // New Folder only where one can be made and makes sense: not on Storage, a drive's own
@@ -965,7 +988,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         cell.offerNewFolder(in: node.isVirtual || inLocations || node.symbol == "trash" ? nil : node.path,
                             writable: node.writable) { [weak node] in node?.writable = $0 }
         // Night Glass: a folder's item count beside it (not drives, places with no folder, or the Trash).
-        cell.count = AppTheme.isGlass && !node.isVirtual && node.symbol != "trash" && !inLocations ? Icons.itemCount(node.path) : nil
+        cell.count = AppTheme.isStyled && !node.isVirtual && node.symbol != "trash" && !inLocations ? Icons.itemCount(node.path) : nil
         let offline = node.path.hasPrefix("drive:")
         cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : isMore ? "Show every folder here" : node.path
         if let account = node.cloudID.flatMap({ CloudAccounts.shared.account($0) }) {
@@ -1059,6 +1082,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         #endif
         guard !isSyncing, let view = notification.object as? NSOutlineView,
               let node = view.item(atRow: view.selectedRow) as? Node, !node.isGroup else { return }
+        pickingClick = NSApp.currentEvent.flatMap { $0.type == .leftMouseUp || $0.type == .leftMouseDown ? $0.eventNumber : nil }
         if node.path.hasPrefix("more:") {
             // "Show all": the rest of the branch, and the highlight back on the open folder.
             if let parent = view.parent(forItem: node) as? Node {
@@ -1111,30 +1135,55 @@ final class TreeOutlineView: NSOutlineView {
     var menuProvider: (Int) -> NSMenu? = { _ in nil }
     override func selectAll(_ sender: Any?) { onSelectAll() }
 
-    /// A hairline runs down from each open folder to its last subfolder, under its arrow, so
-    /// where a branch starts and ends can be seen at a glance.
+    /// Only places have an arrow. A folder inside one hangs on its branch line, and a click on
+    /// it opens it.
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
+        guard let node = item(atRow: row) as? TreeSidebar.Node, !node.isGroup, level(forRow: row) >= 2 else { return super.frameOfOutlineCell(atRow: row) }
+        return .zero
+    }
+
+    /// Where a row's arrow is, also for a row that does not show one.
+    func arrowFrame(atRow row: Int) -> NSRect { frameOfOutlineCell(atRow: row) }
+
+    /// Branches: a line runs down from each open folder, and curves off to each folder inside it,
+    /// so what belongs to what can be seen at a glance.
     override func drawBackground(inClipRect clipRect: NSRect) {
         super.drawBackground(inClipRect: clipRect)
         guard numberOfRows > 0 else { return }
-        var open: [(row: Int, level: Int)] = []
-        var lines: [(from: Int, to: Int)] = []
+        // Each open folder, with the rows of the folders directly inside it.
+        var open: [(row: Int, level: Int, twigs: [Int])] = []
+        var branches: [(from: Int, twigs: [Int])] = []
         for row in 0..<numberOfRows {
             let level = self.level(forRow: row)
             while let last = open.last, level <= last.level {
                 open.removeLast()
-                if row - 1 > last.row { lines.append((last.row, row - 1)) }
+                if !last.twigs.isEmpty { branches.append((last.row, last.twigs)) }
             }
-            if let node = item(atRow: row) as? TreeSidebar.Node, !node.isGroup, isItemExpanded(node) { open.append((row, level)) }
+            if !open.isEmpty, level == open[open.count - 1].level + 1 { open[open.count - 1].twigs.append(row) }
+            if let node = item(atRow: row) as? TreeSidebar.Node, !node.isGroup, isItemExpanded(node) { open.append((row, level, [])) }
         }
-        for last in open.reversed() where numberOfRows - 1 > last.row { lines.append((last.row, numberOfRows - 1)) }
-        NSColor.labelColor.withAlphaComponent(0.14).setFill()
-        for line in lines {
-            let arrow = frameOfOutlineCell(atRow: line.from)
-            guard arrow.width > 0 else { continue }
-            let x = (arrow.midX - 0.5).rounded()
-            let top = rect(ofRow: line.from).maxY + 1, bottom = rect(ofRow: line.to).midY + 6
-            let r = NSRect(x: x, y: top, width: 1, height: max(0, bottom - top))
-            if r.intersects(clipRect) { r.fill() }
+        for last in open where !last.twigs.isEmpty { branches.append((last.row, last.twigs)) }
+        (AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.8) : NSColor.labelColor.withAlphaComponent(0.22)).setStroke()
+        let bend: CGFloat = 6
+        for branch in branches {
+            let arrow = super.frameOfOutlineCell(atRow: branch.from)
+            guard arrow.width > 0, let lastTwig = branch.twigs.last else { continue }
+            let x = (arrow.midX - 0.5).rounded() + 0.5
+            let top = rect(ofRow: branch.from).maxY - 2, bottom = rect(ofRow: lastTwig).midY
+            guard NSRect(x: x - 1, y: top, width: bounds.width, height: bottom - top + 1).intersects(clipRect) else { continue }
+            let path = NSBezierPath()
+            path.lineWidth = AppTheme.isFilo ? 1.6 : 1.2
+            path.lineCapStyle = .round
+            path.move(to: NSPoint(x: x, y: top))
+            path.line(to: NSPoint(x: x, y: bottom - bend))
+            for twig in branch.twigs {
+                let y = (rect(ofRow: twig).midY).rounded() + 0.5
+                path.move(to: NSPoint(x: x, y: y - bend))
+                path.curve(to: NSPoint(x: x + bend, y: y), controlPoint1: NSPoint(x: x, y: y - bend * 0.4), controlPoint2: NSPoint(x: x + bend * 0.4, y: y))
+                // Up to the folder's icon, where its name begins.
+                path.line(to: NSPoint(x: max(frameOfCell(atColumn: 0, row: twig).minX - 3, x + bend), y: y))
+            }
+            path.stroke()
         }
     }
 
@@ -1302,13 +1351,13 @@ final class TreeCell: NSTableCellView {
         }
         // A drive's name sits a little higher, above its bar.
         let x = 5 + side
-        label.frame = NSRect(x: x, y: centred(labelHeight) + (usage == nil ? 0 : 2), width: max(0, right - x), height: labelHeight)
+        label.frame = NSRect(x: x, y: centred(labelHeight) + (usage == nil ? 0 : AppTheme.isFilo ? 3 : 2), width: max(0, right - x), height: labelHeight)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let usage else { return }
-        let track = NSRect(x: label.frame.minX + 1, y: 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
+        let track = NSRect(x: label.frame.minX + 1, y: AppTheme.isFilo ? 4 : 2, width: min(96, max(20, bounds.width - 24 - 30)), height: 2.5)
         NSColor.labelColor.withAlphaComponent(0.13).setFill()
         NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
         var fill = track
@@ -1458,11 +1507,26 @@ enum TreeText {
     static var rowHeight: CGFloat { ceil(size * 1.92) }
 }
 
-/// Night Glass: the highlighted row is a soft rounded piece of glass, not the accent colour.
+/// The highlighted row in a theme of its own: a soft rounded piece of glass, or in Filo a white plate with the black outline.
 final class GlassRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
+    override var isSelected: Bool { didSet { if isSelected != oldValue { needsDisplay = true } } }
+    override var isEmphasized: Bool { get { false } set {} }
+
+    // Drawn here, as part of the row's background: the system's own highlight is turned off in
+    // Night Glass, since with the sidebar in use it paints the accent colour over the glass.
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard isSelected else { return }
         let r = bounds.insetBy(dx: 6, dy: 1)
-        NSColor.white.withAlphaComponent(isEmphasized ? 0.1 : 0.07).setFill()
+        if AppTheme.isFilo {
+            let plate = NSBezierPath(roundedRect: r.insetBy(dx: Filo.line / 2, dy: Filo.line / 2), xRadius: 9, yRadius: 9)
+            Filo.white.setFill()
+            plate.fill()
+            Filo.ink.setStroke()
+            plate.lineWidth = Filo.line
+            plate.stroke()
+            return
+        }
+        NSColor.white.withAlphaComponent(0.1).setFill()
         let path = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
         path.fill()
         NSColor.white.withAlphaComponent(0.08).setStroke()
@@ -1520,7 +1584,7 @@ final class PinnedPlace: NSVisualEffectView {
         label.font = .systemFont(ofSize: TreeText.size, weight: .semibold)
         icon.image = image
         count.stringValue = items.map { $0 > 999 ? "999+" : "\($0)" } ?? ""
-        shade.layer?.backgroundColor = glass ? NSColor(srgbRed: 0.07, green: 0.07, blue: 0.085, alpha: 0.9).cgColor : nil
+        shade.layer?.backgroundColor = glass ? (AppTheme.isFilo ? Filo.blush : NSColor(srgbRed: 0.07, green: 0.07, blue: 0.085, alpha: 0.9)).cgColor : nil
     }
 
     @objc private func close() { onClose() }
