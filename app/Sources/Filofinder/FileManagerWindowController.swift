@@ -77,7 +77,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private var tree: TreeSidebar!
     private let glassBase = NSVisualEffectView()
     private let nightSky = NightSky()
+    #if DEBUG
     var debugGlassOn: Bool { !glassBase.isHidden && leftPane.panel.debugGlassOn }
+    #endif
     var debugTree: TreeSidebar { tree }
     /// A copied picture, while there is one: save it here or mark it up.
     private(set) lazy var clipboardCard = ClipboardCard(fm: self)
@@ -253,6 +255,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         // Something changed deeper down: the sizes of the folders on screen follow.
         NotificationCenter.default.addObserver(forName: IndexService.changed, object: nil, queue: .main) { [weak self] note in
             self?.indexChanged(paths: note.userInfo?["paths"] as? [String])
+            Icons.recheckFolders()
         }
 
         // Tags changed (context menu): refresh dots everywhere.
@@ -736,6 +739,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                     if showPreview && !splitMode { preview.update() }
                     return
                 case .structure:
+                    Icons.recheckFolders()
                     tab.listing = listing
                     tab.resetRows()
                     dropGone(tab)
@@ -751,6 +755,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
             Tags.clearCache()
+            Icons.recheckFolders()
             tab.accessDenied = false
             tab.isNetwork = isNetwork
             if !keepSelection { tab.selection = [] }

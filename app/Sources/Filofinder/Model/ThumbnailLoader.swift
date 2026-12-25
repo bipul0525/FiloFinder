@@ -149,6 +149,44 @@ enum Icons {
     private static var noPictures = Set<String>()
     private static var glassRequested = Set<String>()
     private static var counts: [String: Int] = [:]
+    /// When each of those folders last changed, as it was looked at.
+    private static var stamps: [String: timespec] = [:]
+    private static var rechecking = false, recheckAgain = false
+
+    private static func stamp(_ path: String) -> timespec? {
+        var info = stat()
+        return stat(path, &info) == 0 ? info.st_mtimespec : nil
+    }
+
+    /// Something may have changed on disk: the folders looked at before are compared with what they
+    /// were, in the background, and those that differ are looked at again. What is shown stays until then.
+    static func recheckFolders() {
+        guard AppTheme.isStyled, !stamps.isEmpty else { return }
+        if rechecking { recheckAgain = true; return }
+        rechecking = true
+        let known = stamps
+        queue.addOperation {
+            var changed: [String] = [], gone = Set<String>()
+            for (path, was) in known {
+                guard let now = stamp(path) else { gone.insert(path); changed.append(path); continue }
+                if now.tv_sec != was.tv_sec || now.tv_nsec != was.tv_nsec { changed.append(path) }
+            }
+            DispatchQueue.main.async {
+                rechecking = false
+                for path in changed {
+                    stamps[path] = nil
+                    noPictures.remove(path)
+                    // The other themes' drawings of it are as old.
+                    for style in AppTheme.all where style != AppTheme.chosen { glassByPath.removeObject(forKey: key(path, style)) }
+                    if !gone.contains(path) { requestGlass(path) } else {
+                        counts[path] = nil
+                        glassByPath.removeObject(forKey: key(path, AppTheme.chosen))
+                    }
+                }
+                if recheckAgain { recheckAgain = false; recheckFolders() }
+            }
+        }
+    }
 
     /// How many items a folder holds (Night Glass), once looked up; asks for it if not.
     static func itemCount(_ path: String) -> Int? {
@@ -167,12 +205,18 @@ enum Icons {
               glassRequested.insert(path).inserted else { return }
         let tint = GlassFolder.tint(for: path), style = AppTheme.chosen
         queue.addOperation {
+            // Read first: a change while the folder is being listed is then seen next time.
+            let seen = stamp(path)
             let image = GlassFolder.withPreviews(path: path, tint: tint, style: style)
             let count = (try? listDir(path: path, showHidden: false, backend: .bulk)).map { Int($0.count()) }
             DispatchQueue.main.async {
                 glassRequested.remove(path)
                 if let count { counts[path] = count }
-                if let image { glassByPath.setObject(image, forKey: key(path, style)) } else { noPictures.insert(path) }
+                stamps[path] = seen
+                if let image { glassByPath.setObject(image, forKey: key(path, style)) } else {
+                    noPictures.insert(path)
+                    glassByPath.removeObject(forKey: key(path, style))
+                }
                 if arrived.isEmpty {
                     DispatchQueue.main.async {
                         let paths = arrived

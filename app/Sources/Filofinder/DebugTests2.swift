@@ -552,6 +552,7 @@ extension DebugTests {
         let homeFolders = ((try? listSubfolders(path: Tab.home, showHidden: false)) ?? []).count
         var themeWas = AppTheme.standard
         var plainIcon: NSImage?
+        var countWas: Int?
         let folder = EntryRow(name: "folder", kind: .folder, size: 0, modifiedMs: 0, createdMs: 0, addedMs: 0, hidden: false, sizeKnown: true)
         let treeSize = TreeText.size, treeSaved = UserDefaults.standard.object(forKey: "treeTextSize")
         func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
@@ -578,6 +579,15 @@ extension DebugTests {
              { plainIcon = Icons.loadedIcon(dir); return plainIcon != nil }),
             ("settings: and Filo draws that folder itself, also once its count is in", { s.debugPickTheme(2); _ = Icons.icon(for: folder, path: dir, pixels: 64) },
              { Icons.itemCount(dir) != nil && Icons.loadedIcon(dir) != nil && Icons.loadedIcon(dir) !== plainIcon }),
+            ("settings: a folder that gains a file is counted again", {
+                countWas = Icons.itemCount(dir)
+                FileManager.default.createFile(atPath: (dir as NSString).appendingPathComponent("counted.txt"), contents: Data("x".utf8))
+                Icons.recheckFolders()
+            }, { countWas != nil && Icons.itemCount(dir) == countWas.map { $0 + 1 } }),
+            ("settings: and again when it is gone", {
+                try? FileManager.default.removeItem(atPath: (dir as NSString).appendingPathComponent("counted.txt"))
+                Icons.recheckFolders()
+            }, { Icons.itemCount(dir) == countWas }),
             ("settings: (theme as it was)", { AppTheme.chosen = themeWas; s.debugSync() }, { AppTheme.all[s.debugTheme] == themeWas }),
             ("settings: name text grows, and the window says the size", { s.debugText(larger: true) }, { fm.textSize == size + 1 && s.debugTextSize == "\(Int(size + 1)) pt" }),
             ("settings: with no automatic checks, installing by itself cannot be chosen", { updater.automaticallyChecksForUpdates = false; s.debugSync() },

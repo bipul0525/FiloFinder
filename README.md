@@ -119,6 +119,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Make it yours
 
+- **Themes:** Default, Night Glass (dark, frosted glass) or Filo (light, drawn like the icon). In the last two, folders show the pictures inside them and how many items they hold.
 - **Background:** put any picture behind your files. Choose one, drop one in, or paste from the clipboard, then set how blurred and how strong it is.
 - **Settings (⌘,):** default file browser, updates, text size, hidden files and more in one window.
 - Grid and list views, icon and text size, date columns, and a sort order remembered per folder.

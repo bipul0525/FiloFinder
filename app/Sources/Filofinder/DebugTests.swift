@@ -181,7 +181,7 @@ enum DebugTests {
         after(2.5) {
             let pasted = names()
             log("fileops: ⌘V added \(pasted.filter { !start.contains($0) }) → \(pasted.count == start.count + 1 ? "OK" : "WRONG")")
-            log("fileops: Undo enabled=\(enabled("Edit", key: "z")) → \(enabled("Edit", key: "z") ? "OK" : "WRONG")")
+            log("fileops: (frontmost \(NSApp.isActive), main window \(NSApp.mainWindow != nil)) Undo enabled=\(enabled("Edit", key: "z")) → \(enabled("Edit", key: "z") ? "OK" : "WRONG")")
             key("z", code: 6, in: window)
             after(2.5) {
                 // Undoing a paste asks before it removes the copy; confirm it.

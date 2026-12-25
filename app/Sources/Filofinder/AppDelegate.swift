@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func watchDiskAccess() {
         hadDiskAccess = DiskAccess.isGranted
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Icons.recheckFolders()
             guard let self, !self.hadDiskAccess, DiskAccess.isGranted else { return }
             self.hadDiskAccess = true
             // The welcome sheet, when it is up, says so itself.
