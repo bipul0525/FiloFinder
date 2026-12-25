@@ -108,7 +108,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **When something can’t go to the Trash**, FiloFinder lists it with its full path and a Show in Finder button: Finder can ask for your password or Touch ID and remove it there.
 - **Nothing is overwritten silently.** A name clash asks: Keep Both, Replace or Skip. A move to another drive removes the original only after the copy has been compared with it.
 - **Tabs**, pinned tabs, workspaces of tabs, and a **split view** (⌘M) with two folders side by side.
-- **A folder tree** in the sidebar: your places in one column, the folders of the place you are in beside it. Drag and drop between folders, panes and other apps.
+- **A folder tree** in the sidebar: folders open under their parent, and one branch stays open at a time. Drag and drop between folders, panes and other apps.
 - **Clean ZIP extraction:** fast, and without `__MACOSX` and `.DS_Store` junk.
 - **New File** (⌥⌘N), **Open in Terminal** (⌥⌘T), **Copy Path** (⌥⌘C), colour tags, and a Trash with Put Back.
 

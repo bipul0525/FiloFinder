@@ -104,7 +104,7 @@ final class ActionTile: NSButton {
         let pressed = isHighlighted
         NSColor.labelColor.withAlphaComponent(pressed ? 0.16 : hovered ? 0.1 : 0.045).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-        let tint: NSColor = hovered ? .controlAccentColor : .labelColor
+        let tint: NSColor = hovered ? AppTheme.accent : .labelColor
         if let image = symbol?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular).applying(.init(paletteColors: [tint]))) {
             let size = image.size
             image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: 17 - size.height / 2, width: size.width, height: size.height),
@@ -598,7 +598,7 @@ final class PreviewPaneView: NSView {
             let spacer = NSView()
             spacer.setContentHuggingPriority(.init(1), for: .horizontal)
             let open = link("Open Page", #selector(openSource))
-            open.contentTintColor = .controlAccentColor
+            open.contentTintColor = AppTheme.accent
             group("Downloaded From", [UI.hstack([site, spacer, open], spacing: 6)]
                 + facts(i.sections.first(where: { $0.title == "Downloaded From" })?.rows ?? []))
         }
@@ -607,7 +607,7 @@ final class PreviewPaneView: NSView {
             let top = CGFloat(max(i.biggest.first?.bytes ?? 1, 1))
             var views: [NSView] = i.biggest.enumerated().map { n, item in
                 let row = ShareRow(title: item.name, about: "", bytes: item.bytes, fraction: CGFloat(item.bytes) / top,
-                                   color: NSColor.controlAccentColor.withAlphaComponent(0.8), clickable: true, compact: true)
+                                   color: AppTheme.accent.withAlphaComponent(0.8), clickable: true, compact: true)
                 row.onClick = { [weak self] in
                     guard let self, self.inspection.biggest.indices.contains(n) else { return }
                     let item = self.inspection.biggest[n]
@@ -616,7 +616,7 @@ final class PreviewPaneView: NSView {
                 return row
             }
             let more = link("See what’s using space", #selector(showSpace))
-            more.contentTintColor = .controlAccentColor
+            more.contentTintColor = AppTheme.accent
             views.append(more)
             group("Biggest Inside", views, spacing: 0)
         }
@@ -636,11 +636,11 @@ final class PreviewPaneView: NSView {
             text.preferredMaxLayoutWidth = 220
             text.isSelectable = true
             let copy = link("Copy Text", #selector(copyText))
-            copy.contentTintColor = .controlAccentColor
+            copy.contentTintColor = AppTheme.accent
             // More than fits here: the rest opens beside the pane.
             if i.text.count > 6 || i.text.reduce(0, { $0 + $1.count }) > 240 {
                 let all = link("Show All", #selector(showAllText(_:)), tip: "Shows all the text, to read it or copy a part of it")
-                all.contentTintColor = .controlAccentColor
+                all.contentTintColor = AppTheme.accent
                 let row = NSStackView(views: [copy, all, NSView()])
                 row.orientation = .horizontal
                 row.spacing = 14
@@ -900,7 +900,7 @@ final class ActionButton: NSButton {
         NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : hovered ? 0.1 : 0.055).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         let text = NSAttributedString(string: word, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.labelColor])
-        let image = symbol?.withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular).applying(.init(paletteColors: [hovered ? .controlAccentColor : .secondaryLabelColor])))
+        let image = symbol?.withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular).applying(.init(paletteColors: [hovered ? AppTheme.accent : .secondaryLabelColor])))
         let mark = opensMenu ? NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 7.5, weight: .semibold).applying(.init(paletteColors: [.tertiaryLabelColor]))) : nil
         let iconW = image?.size.width ?? 0, markW = mark.map { $0.size.width + 4 } ?? 0
@@ -958,7 +958,7 @@ final class ChipButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         // The accent colour says "this can be pressed"; under the pointer the plate takes it too.
-        let accent = NSColor.controlAccentColor
+        let accent = AppTheme.accent
         let plate = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
         (hovered || isHighlighted ? accent.withAlphaComponent(isHighlighted ? 0.34 : 0.22) : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
         plate.fill()
@@ -1000,8 +1000,8 @@ final class PathField: NSView {
         button.imagePosition = .imageLeading
         button.isBordered = false
         button.font = .systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = .controlAccentColor
-        button.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: NSColor.controlAccentColor])
+        button.contentTintColor = AppTheme.accent
+        button.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: AppTheme.accent])
         button.toolTip = copyTip
         button.setAccessibilityLabel(copyTip)
         button.translatesAutoresizingMaskIntoConstraints = false

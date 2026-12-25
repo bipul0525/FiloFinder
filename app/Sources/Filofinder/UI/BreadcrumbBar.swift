@@ -20,8 +20,7 @@ final class BreadcrumbBar: NSVisualEffectView {
         search = PanelSearch(tone: .left, width: 200)
         super.init(frame: .zero)
         // Same material as the toolbar: toolbar, tabs and path read as one header.
-        material = .titlebar
-        blendingMode = .withinWindow
+        AppTheme.surface(self, material: .titlebar)
         state = .followsWindowActiveState
         search.onChange = { [weak fm] q in fm?.setQuery(q) }
 
@@ -41,10 +40,11 @@ final class BreadcrumbBar: NSVisualEffectView {
         crumbsClip.wantsLayer = true
         crumbsClip.layer?.masksToBounds = true
 
+        for case let button as HoverButton in [refreshButton, home] { button.glassRadius = 14 }
         let nav = NavCapsule(backButton, forwardButton)
         // Find for the whole Mac, where Finder keeps its search field; the folder filter sits beside it.
         let find = SearchPill { [weak fm] in fm?.showSearch(nil) }
-        let row = UI.hstack([nav, refreshButton, home, crumbsClip, find, search], spacing: 6)
+        let row = UI.hstack([nav, GlassPane.group([refreshButton, home], spacing: 6, above: 1), crumbsClip, find, search], spacing: 6)
         row.setCustomSpacing(10, after: nav)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -132,6 +132,8 @@ private final class CrumbButton: NSButton {
 final class PanelSearch: NSView, NSSearchFieldDelegate {
     var onChange: ((String) -> Void)?
     private let button: NSButton
+    /// The button on its piece of glass; hidden while the field is open.
+    private let buttonBox: NSView
     private let field = NSSearchField()
     private let count = UI.label("", size: 10)
     private let tone: Tone
@@ -143,6 +145,8 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
         expandedWidth = width
         button = HoverButton(symbol: "line.3.horizontal.decrease", tooltip: "Filter this folder", target: nil, action: nil,
                              size: 30, pointSize: 14)
+        (button as? HoverButton)?.glassRadius = 14
+        buttonBox = GlassPane.group([button])
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         button.target = self
@@ -156,7 +160,7 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
         field.action = #selector(changed)
         field.translatesAutoresizingMaskIntoConstraints = false
         count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        let row = UI.hstack([button, field, count], spacing: 4)
+        let row = UI.hstack([buttonBox, field, count], spacing: 4)
         addSubview(row)
         widthConstraint = field.widthAnchor.constraint(equalToConstant: width)
         NSLayoutConstraint.activate([
@@ -175,7 +179,7 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
     var query: String { field.stringValue }
 
     @objc func expand() {
-        button.isHidden = true
+        buttonBox.isHidden = true
         field.isHidden = false
         window?.makeFirstResponder(field)
     }
@@ -183,14 +187,14 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
     private func collapse() {
         field.isHidden = true
         count.isHidden = true
-        button.isHidden = false
+        buttonBox.isHidden = false
     }
 
     /// Mirrors a tab's current filter (after switching tabs or navigating).
     func show(_ query: String) {
         guard field.stringValue != query else { return }
         field.stringValue = query
-        if query.isEmpty { collapse() } else { button.isHidden = true; field.isHidden = false }
+        if query.isEmpty { collapse() } else { buttonBox.isHidden = true; field.isHidden = false }
     }
 
     func clear() {

@@ -214,6 +214,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.searchPanel.setText(text) }
             }
         }
+        // Snapshot hook: FILOFINDER_SWITCH_THEME=<theme> changes the look after three seconds
+        // (FILOFINDER_SLOW=<times> slows it down); the saved choice stays.
+        if let theme = AppTheme(rawValue: env["FILOFINDER_SWITCH_THEME"] ?? "") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                AppTheme.debugSwitch(to: theme, slow: Double(env["FILOFINDER_SLOW"] ?? "") ?? 1)
+            }
+        }
         // Snapshot hook: FILOFINDER_OPEN_STORAGE=1 opens the Storage page;
         // =<folder> opens the Space view there.
         if let what = env["FILOFINDER_OPEN_STORAGE"] {

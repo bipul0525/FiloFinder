@@ -301,8 +301,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     private func build() {
-        card.material = .windowBackground
-        card.blendingMode = .withinWindow
+        AppTheme.surface(card, material: .windowBackground)
         card.state = .active
         card.wantsLayer = true
         card.layer?.masksToBounds = true

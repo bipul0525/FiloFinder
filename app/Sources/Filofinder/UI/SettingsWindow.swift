@@ -13,6 +13,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private let accessButton = NSButton(title: "Open System Settings…", target: nil, action: nil)
     private let textValue = UI.label("", size: 12, color: .labelColor)
     private let treeValue = UI.label("", size: 12, color: .labelColor)
+    private let theme = NSSegmentedControl(labels: AppTheme.all.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let hidden = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
     private let photos = NSButton(checkboxWithTitle: "Search inside pictures", target: nil, action: nil)
     private let autoPreview = NSButton(checkboxWithTitle: "Open the preview when a picture or video is clicked", target: nil, action: nil)
@@ -64,6 +65,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             return v
         }
 
+        theme.target = self
+        theme.action = #selector(pickTheme)
         accessButton.target = self
         accessButton.action = #selector(openAccess)
         accessButton.bezelStyle = .rounded
@@ -83,6 +86,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             UI.hstack([UI.label("Full Disk Access:", size: 13, color: .labelColor), accessState, spring(), accessButton], spacing: 6),
             note("Lets Filofinder list and measure every folder, such as Mail and Messages. Without it those show as not readable."),
             head("Look"),
+            UI.hstack([UI.label("Theme", size: 13, color: .labelColor), spring(), theme], spacing: 8),
+            note("Night Glass is always dark, with folders of glass; with “Reduce transparency” on in System Settings the default look is used instead. Filo is always light, drawn like FiloFinder’s logo."),
             UI.hstack([UI.label("Name text size", size: 13, color: .labelColor), spring(), smaller, textValue, larger], spacing: 8),
             UI.hstack([UI.label("Sidebar text size", size: 13, color: .labelColor), spring(), button("Smaller", #selector(treeSmaller)), treeValue,
                        button("Larger", #selector(treeLarger))], spacing: 8),
@@ -129,6 +134,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let fm = controllers.first
         textValue.stringValue = "\(Int(fm?.textSize ?? 10)) pt"
         treeValue.stringValue = TreeText.size == TreeText.size.rounded() ? "\(Int(TreeText.size)) pt" : "\(TreeText.size) pt"
+        theme.selectedSegment = AppTheme.all.firstIndex(of: AppTheme.chosen) ?? 0
         hidden.state = fm?.hiddenShown == true ? .on : .off
         hidden.isEnabled = fm != nil
         photos.state = PhotoIndex.shared.isEnabled ? .on : .off
@@ -163,6 +169,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     var debugTreeSize: String { treeValue.stringValue }
     func debugTree(larger: Bool) { if larger { treeLarger() } else { treeSmaller() } }
     @objc private func textLarger() { controllers.first?.textLarger(nil); sync() }
+    @objc private func pickTheme() { if AppTheme.all.indices.contains(theme.selectedSegment) { AppTheme.chosen = AppTheme.all[theme.selectedSegment] } }
+    var debugTheme: Int { theme.selectedSegment }
+    func debugPickTheme(_ segment: Int) { theme.selectedSegment = segment; pickTheme() }
     @objc private func background() { BackdropPanel.shared.show(near: window) }
     @objc private func toggleHidden() { controllers.forEach { if $0.hiddenShown != (hidden.state == .on) { $0.toggleHidden(nil) } }; sync() }
     @objc private func togglePhotos() { PhotoIndex.shared.setEnabled(photos.state == .on) }

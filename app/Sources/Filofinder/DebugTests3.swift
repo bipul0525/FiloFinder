@@ -263,14 +263,16 @@ extension DebugTests {
         let pb = NSPasteboard.general
         let before = pb.string(forType: .string)
         var idle: Bool { Transfers.shared.active.isEmpty && !fm.ops.busy }
-        debugOnTimeout = { log("clipboard: unexplained \(MainMenu.unexplainedAtBuild) files \(ls().map { "\($0) \(pixels(dir + "/" + $0))" }), kind \(String(describing: fm.ops.looseKind)), types \(pb.types ?? [])") }
+        debugOnTimeout = { log("clipboard: card shown \(fm.clipboardCard.isShown) hidden \(fm.clipboardCard.isHidden) chip \(fm.clipboardCard.isChip) frame \(fm.clipboardCard.frame), unexplained \(MainMenu.unexplainedAtBuild) files \(ls().map { "\($0) \(pixels(dir + "/" + $0))" }), kind \(String(describing: fm.ops.looseKind)), types \(pb.types ?? [])") }
         run([
             ("clipboard: a copied picture can be pasted", {
                 pb.clearContents()
                 pb.setData(ImageClipboard.data(testPicture(300, 200), format: "png"), forType: .png)
             }, { fm.ops.looseKind == .picture && fm.ops.canPaste }),
-            ("clipboard: the sidebar offers to save it or mark it up", { fm.debugTree.clipboardCard.check() },
-             { fm.debugTree.clipboardCard.isShown && !fm.debugTree.clipboardCard.isHidden && fm.debugTree.clipboardCard.frame.height > 60 }),
+            ("clipboard: it is offered over the file area, to save or mark up", { fm.clipboardCard.check() },
+             { fm.clipboardCard.isShown && !fm.clipboardCard.isHidden && !fm.clipboardCard.isChip && fm.clipboardCard.frame.height > 50 && fm.clipboardCard.frame.width > 250 }),
+            ("clipboard: left alone it draws back to a chip in the corner", { fm.clipboardCard.setChip(true, animated: false) },
+             { fm.clipboardCard.isChip && !fm.clipboardCard.isHidden && fm.clipboardCard.frame.width < 80 }),
             ("clipboard: every item in the menu bar says what it does", {}, { MainMenu.unexplainedAtBuild == [] && NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Paste")?.toolTip != nil }),
             ("clipboard: Paste makes a PNG file of it, and selects it", { fm.pasteItems(nil) },
              { idle && first("Pasted Image", ".png").map { pixels(dir + "/" + $0) == "300x200 public.png" && fm.activeTab.selection == [$0] } == true }),
@@ -284,11 +286,11 @@ extension DebugTests {
             }),
             ("clipboard: copied text becomes a text file", { pb.clearContents(); pb.setString("two words\nand a line", forType: .string); fm.pasteItems(nil) },
              { idle && first("Pasted Text", ".txt").flatMap { try? String(contentsOfFile: dir + "/" + $0, encoding: .utf8) } == "two words\nand a line" }),
-            ("clipboard: copied files are still pasted as files, and the sidebar offer goes away", {
+            ("clipboard: copied files are still pasted as files, and the offer goes away", {
                 guard let jpg = first("Pasted Image", ".jpg") else { return }
                 fm.ops.copy([dir + "/" + jpg])
-                fm.debugTree.clipboardCard.check()
-            }, { fm.ops.looseKind == nil && fm.ops.canPaste && !fm.debugTree.clipboardCard.isShown }),
+                fm.clipboardCard.check()
+            }, { fm.ops.looseKind == nil && fm.ops.canPaste && !fm.clipboardCard.isShown }),
             ("clipboard: Copy Picture As JPEG puts the picture itself on the clipboard", {
                 write(testPicture(640, 360), to: dir + "/photo.png")
                 fm.copyPicture(dir + "/photo.png", format: "jpeg")

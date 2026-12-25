@@ -6,7 +6,7 @@ enum Tone {
 
     var color: NSColor {
         switch self {
-        case .left: .systemBlue
+        case .left: AppTheme.isFilo ? Filo.ink : .systemBlue
         case .right: .systemOrange
         case .bin: .systemPink
         case .preview: .systemYellow
@@ -96,8 +96,7 @@ enum UI {
     /// Fixed-height bar with a background material.
     static func bar(material: NSVisualEffectView.Material, height: CGFloat) -> NSVisualEffectView {
         let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = .withinWindow
+        AppTheme.surface(v, material: material)
         v.state = .followsWindowActiveState
         v.translatesAutoresizingMaskIntoConstraints = false
         v.heightAnchor.constraint(equalToConstant: height).isActive = true
@@ -141,6 +140,8 @@ class DraggableBackgroundView: NSView {
 final class HoverButton: NSButton {
     private var hovering = false { didSet { updateLayer() } }
     var cornerRadius: CGFloat = 6
+    /// The corner in Night Glass, where a button's light follows the glass round it; nil = as usual.
+    var glassRadius: CGFloat?
     /// A colour of its own (an update waiting, a setting that is on); nil follows the hover.
     var tint: NSColor? { didSet { updateLayer() } }
     /// A faint round background even at rest (a page's close button).
@@ -169,16 +170,42 @@ final class HoverButton: NSButton {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        layer?.cornerRadius = cornerRadius
+        layer?.cornerRadius = AppTheme.isStyled ? glassRadius ?? cornerRadius : cornerRadius
         let on = state == .on && isToggle
         let fill: NSColor = !isEnabled ? .clear
             : isHighlighted ? NSColor.labelColor.withAlphaComponent(0.16)
             : on ? NSColor.labelColor.withAlphaComponent(0.13)
             : hovering ? NSColor.labelColor.withAlphaComponent(max(0.08, resting + 0.05))
             : resting > 0 ? NSColor.labelColor.withAlphaComponent(resting) : .clear
+        showLit(AppTheme.isFilo && on && isEnabled)
+        if AppTheme.isFilo {
+            // As the logo is coloured: lit is coral, and every symbol is drawn in ink.
+            layer?.backgroundColor = (on ? .clear : fill).cgColor
+            contentTintColor = !isEnabled ? Filo.ink.withAlphaComponent(0.28) : on ? .white : tint ?? Filo.ink
+            return
+        }
         layer?.backgroundColor = fill.cgColor
         contentTintColor = !isEnabled ? .tertiaryLabelColor : tint ?? (hovering || on ? .labelColor : .secondaryLabelColor)
     }
+
+    /// Filo's lit button: a coral pill a little smaller than the button, clear of the outline round its group.
+    private var lit: CALayer?
+    private func showLit(_ on: Bool) {
+        if on, lit == nil {
+            let l = CALayer()
+            l.backgroundColor = Filo.coral.cgColor
+            layer?.insertSublayer(l, at: 0)
+            lit = l
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lit?.isHidden = !on
+        let h = min(bounds.height, 26), w = min(bounds.width, 32)
+        lit?.frame = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+        lit?.cornerRadius = h / 2
+        CATransaction.commit()
+    }
+    override func layout() { super.layout(); if lit != nil { updateLayer() } }
 
     /// Stays lit while it is on (the sidebar, split view, the view mode).
     var isToggle = false { didSet { updateLayer() } }
@@ -201,6 +228,7 @@ final class NavCapsule: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        GlassPane.add(to: self)
         let divider = NSView()
         divider.wantsLayer = true
         divider.translatesAutoresizingMaskIntoConstraints = false
@@ -226,10 +254,10 @@ final class NavCapsule: NSView {
 
     override func updateLayer() {
         layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
-        layer?.borderWidth = 0.5
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(AppTheme.isStyled ? 0 : 0.06).cgColor
+        layer?.borderWidth = AppTheme.isStyled ? 0 : 0.5
         layer?.borderColor = NSColor.separatorColor.cgColor
-        divider.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        divider.layer?.backgroundColor = (AppTheme.isGlass ? NSColor.white.withAlphaComponent(0.16) : AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.25) : NSColor.separatorColor).cgColor
     }
 }
 
@@ -291,6 +319,7 @@ final class Capsule: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        GlassPane.add(to: self)
         let row = UI.hstack(views, spacing: spacing)
         row.detachesHiddenViews = true
         addSubview(row)
@@ -307,8 +336,8 @@ final class Capsule: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
-        layer?.borderWidth = 1
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(AppTheme.isStyled ? 0 : 0.06).cgColor
+        layer?.borderWidth = AppTheme.isStyled ? 0 : 1
         layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
     }
     override func layout() { super.layout(); layer?.cornerRadius = bounds.height / 2 }
@@ -325,6 +354,7 @@ final class SearchPill: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         toolTip = "Search the whole Mac (⌘F)"
+        GlassPane.add(to: self)
         let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         icon.contentTintColor = .secondaryLabelColor
@@ -351,8 +381,8 @@ final class SearchPill: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         layer?.cornerRadius = bounds.height / 2
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hot ? 0.11 : 0.07).cgColor
-        layer?.borderWidth = 1
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(AppTheme.isStyled ? (hot ? 0.06 : 0) : hot ? 0.11 : 0.07).cgColor
+        layer?.borderWidth = AppTheme.isStyled ? 0 : 1
         layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
     }
     override func updateTrackingAreas() {
@@ -406,7 +436,7 @@ final class PillButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let base = NSColor.controlAccentColor.usingColorSpace(.deviceRGB) ?? .controlAccentColor
+        let base = AppTheme.accent.usingColorSpace(.deviceRGB) ?? AppTheme.accent
         let fill = !isEnabled ? base.withAlphaComponent(0.45)
             : isHighlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base)
             : hovering ? (base.blended(withFraction: 0.1, of: .white) ?? base) : base

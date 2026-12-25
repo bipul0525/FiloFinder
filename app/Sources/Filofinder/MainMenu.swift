@@ -112,6 +112,13 @@ enum MainMenu {
         view.addItem(hidden)
         view.addItem(withTitle: "Refresh", action: #selector(FM.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
+        let theme = NSMenu(title: "Theme")
+        theme.addItem(withTitle: "Default", action: #selector(FM.useDefaultTheme(_:)), keyEquivalent: "")
+        theme.addItem(withTitle: "Night Glass", action: #selector(FM.useGlassTheme(_:)), keyEquivalent: "")
+        theme.addItem(withTitle: "Filo", action: #selector(FM.useFiloTheme(_:)), keyEquivalent: "")
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        themeItem.submenu = theme
+        view.addItem(themeItem)
         view.addItem(withTitle: "Background…", action: #selector(FM.showBackdropPanel(_:)), keyEquivalent: "")
         view.addItem(.separator())
         let fps = NSMenuItem(title: "Show Frame Monitor", action: #selector(FM.toggleFrameMonitor(_:)), keyEquivalent: "f")
@@ -218,6 +225,10 @@ enum MainMenu {
         "Show Hidden Files": "Shows or hides files whose names start with a dot",
         "Refresh": "Reads this folder from the disk again",
         "Background…": "Puts a picture or a colour behind your files",
+        "Theme": "How FiloFinder looks: the usual look, Night Glass or Filo",
+        "Default": "The usual look, light or dark as your Mac is",
+        "Night Glass": "A dark look, with folders and icons of frosted glass",
+        "Filo": "A bright look drawn like FiloFinder's logo: thick black outlines and coral",
         "Show Frame Monitor": "Shows how smoothly FiloFinder is drawing (for troubleshooting)",
         "Back": "Goes to the folder you were in before",
         "Forward": "Goes forward again after going back",

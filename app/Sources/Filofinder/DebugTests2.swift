@@ -124,13 +124,29 @@ extension DebugTests {
             ("click selects one again", "1 selected", { click(view, at: itemPoint(2)) }),
             ("click on empty space clears it again", nil, { click(view, at: emptyPoint) }),
         ] }
+        if frontmost, isGrid {
+            // The clear space round an icon is empty space, as in Finder: the corner of a tile is not the item.
+            func corner(_ i: Int) -> NSPoint {
+                let f = panel.grid.layoutAttributesForItem(at: IndexPath(item: i, section: 0))?.frame ?? .zero
+                return NSPoint(x: f.minX + 3, y: f.minY + 3)
+            }
+            steps += [
+                ("click selects one before the clear space is tried", "1 selected", { click(view, at: itemPoint(1)) }),
+                ("a click in the clear space beside another icon deselects", nil, { click(view, at: corner(4)) }),
+                ("a click on a name selects", "1 selected", {
+                    let f = panel.grid.layoutAttributesForItem(at: IndexPath(item: 2, section: 0))?.frame ?? .zero
+                    click(view, at: NSPoint(x: f.midX, y: f.minY + f.width * 0.75 + 10))
+                }),
+                ("a click in the clear space beside the selected icon deselects it", nil, { click(view, at: corner(2)) }),
+            ]
+        }
         func next() {
             guard !steps.isEmpty else { exit(0) }
             let (label, expected, action) = steps.removeFirst()
             action()
             after(0.25) {
                 check("selection/\(mode): \(label)", fm.debugSelectedText == expected && (expected != nil || fm.activeTab.selection.isEmpty),
-                      "shows \(fm.debugSelectedText ?? "nothing")")
+                      "shows \(fm.debugSelectedText ?? "nothing"), key window \(view.window?.isKeyWindow == true)")
                 next()
             }
         }
@@ -530,8 +546,13 @@ extension DebugTests {
         let dir = fm.activeTab.path
         guard ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("settings: needs an empty folder → WRONG"); exit(1) }
         let updater = Updater.shared.controller.updater
-        var wantedWas = true
         let installWas = updater.automaticallyDownloadsUpdates, checksWas = updater.automaticallyChecksForUpdates
+        var wasOpen = false
+        let desktopFolders = ((try? listSubfolders(path: Tab.home + "/Desktop", showHidden: false)) ?? []).count
+        let homeFolders = ((try? listSubfolders(path: Tab.home, showHidden: false)) ?? []).count
+        var themeWas = AppTheme.standard
+        var plainIcon: NSImage?
+        let folder = EntryRow(name: "folder", kind: .folder, size: 0, modifiedMs: 0, createdMs: 0, addedMs: 0, hidden: false, sizeKnown: true)
         let treeSize = TreeText.size, treeSaved = UserDefaults.standard.object(forKey: "treeTextSize")
         func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
         let s = SettingsWindow.shared
@@ -545,6 +566,19 @@ extension DebugTests {
             ("settings: and back", { s.debugClick("hidden") }, { !fm.hiddenShown && s.debugRows["hidden"] == false }),
             ("settings: network thumbnails", { s.debugClick("network") }, { fm.networkThumbnails == !network }),
             ("settings: (as it was)", { s.debugClick("network") }, { fm.networkThumbnails == network }),
+            ("settings: Night Glass frosts the window and makes it dark, at once", { themeWas = AppTheme.chosen; s.debugPickTheme(1) },
+             { AppTheme.chosen == .glass && fm.window?.effectiveAppearance.name == .darkAqua && (fm.debugGlassOn || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) }),
+            ("settings: and it is kept for next time", {}, { UserDefaults.standard.string(forKey: "appTheme") == "glass" }),
+            ("settings: the toolbar's theme button lists the three looks, the one in use ticked", {}, { fm.debugToolbar.debugThemes == ["Default", "✓Night Glass", "Filo"] }),
+            ("settings: picking Filo there makes the window light, with no glass", { fm.debugToolbar.debugPickTheme(2) },
+             { AppTheme.chosen == .filo && fm.window?.effectiveAppearance.name == .aqua && !fm.debugGlassOn }),
+            ("settings: and the Settings window agrees", { s.debugSync() }, { s.debugTheme == 2 }),
+            ("settings: Default puts the plain look back", { s.debugPickTheme(0) }, { AppTheme.chosen == .standard && !fm.debugGlassOn }),
+            ("settings: a folder's own icon is read in the plain look", { _ = Icons.icon(for: folder, path: dir, pixels: 64) },
+             { plainIcon = Icons.loadedIcon(dir); return plainIcon != nil }),
+            ("settings: and Filo draws that folder itself, also once its count is in", { s.debugPickTheme(2); _ = Icons.icon(for: folder, path: dir, pixels: 64) },
+             { Icons.itemCount(dir) != nil && Icons.loadedIcon(dir) != nil && Icons.loadedIcon(dir) !== plainIcon }),
+            ("settings: (theme as it was)", { AppTheme.chosen = themeWas; s.debugSync() }, { AppTheme.all[s.debugTheme] == themeWas }),
             ("settings: name text grows, and the window says the size", { s.debugText(larger: true) }, { fm.textSize == size + 1 && s.debugTextSize == "\(Int(size + 1)) pt" }),
             ("settings: with no automatic checks, installing by itself cannot be chosen", { updater.automaticallyChecksForUpdates = false; s.debugSync() },
              { s.debugRows["install"] == false && !s.debugEnabled("install") }),
@@ -557,11 +591,7 @@ extension DebugTests {
                 fm.debugTree.debugSection("Tags", open: false); fm.debugTree.debugRebuild()
             }, { !fm.debugTree.debugSectionOpen("Tags") && fm.debugTree.debugSectionOpen("Locations") }),
             ("settings: (open again)", { fm.debugTree.debugSection("Tags", open: true); fm.debugTree.debugRebuild() }, { fm.debugTree.debugSectionOpen("Tags") }),
-            ("settings: the folders of the disk show beside the places", {
-                wantedWas = fm.debugTree.debugBranchWanted
-                fm.debugTree.debugBranchWanted = true
-                fm.debugTree.debugRebuild()
-            }, { fm.debugTree.debugBranchRoot == "/" }),
+            ("settings: the folders of the disk show under it", {}, { fm.debugTree.debugIsExpanded("/") }),
             ("settings: opening a folder in the tree", {}, { fm.debugTree.debugExpand("/Library"); return fm.debugTree.debugIsExpanded("/Library") }),
             ("settings: closes the one open beside it, and the open folder stays where it is", { fm.debugTree.debugExpand("/System") },
              { fm.debugTree.debugIsExpanded("/System") && !fm.debugTree.debugIsExpanded("/Library") && fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
@@ -576,16 +606,34 @@ extension DebugTests {
                 if let saved = treeSaved { UserDefaults.standard.set(saved, forKey: "treeTextSize") } else { UserDefaults.standard.removeObject(forKey: "treeTextSize") }
                 fm.debugTree.textSizeChanged()
             }, { TreeText.size == treeSize }),
-            ("settings: a place's folders open in the second column, and the places step back", { fm.navigate(to: Tab.home) },
-             { fm.debugTree.debugBranchRoot == Tab.home && fm.debugTree.debugFirstFaded }),
-            ("settings: a folder opened there keeps the column on that place", { fm.navigate(to: Tab.home + "/Desktop") },
-             { fm.debugTree.debugBranchRoot == Tab.home && fm.debugCrumbs.last == "Desktop" }),
-            ("settings: closed by hand, the column gives the places their place back, and stays closed", {
-                fm.debugTree.debugCloseBranch(); fm.navigate(to: Tab.home)
-            }, { fm.debugTree.debugBranchRoot == nil && !fm.debugTree.debugFirstFaded && fm.debugCrumbs.last == NSUserName() }),
-            ("settings: a place's arrow opens it again", { fm.debugTree.debugArrow(Tab.home) }, { fm.debugTree.debugBranchRoot == Tab.home }),
-            ("settings: (back)", { fm.navigate(to: dir); fm.debugTree.debugBranchWanted = wantedWas },
-             { fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
+            ("settings: a place's folders open under it", { fm.navigate(to: Tab.home) },
+             { fm.debugTree.debugIsExpanded(Tab.home) && fm.debugTree.debugSelected == Tab.home }),
+            ("settings: a long list of folders is cut short, with a row that shows them all", {},
+             { let n = fm.debugTree.debugRows(under: Tab.home); return homeFolders <= TreeSidebar.branchLimit + 2 ? n == homeFolders : n == TreeSidebar.branchLimit + 1 }),
+            ("settings: that row shows the rest", { fm.debugTree.debugShowAll(Tab.home) },
+             { fm.debugTree.debugRows(under: Tab.home) == homeFolders && fm.debugTree.debugSelected == Tab.home }),
+            ("settings: closed by hand, it stays closed when another place is opened for its folders", {
+                fm.debugTree.debugCollapse(Tab.home); fm.debugTree.debugExpand(Tab.home + "/Documents")
+            }, { fm.debugTree.debugIsExpanded(Tab.home + "/Documents") && !fm.debugTree.debugIsExpanded(Tab.home) && fm.debugCrumbs.last == NSUserName() }),
+            ("settings: and stays closed after the tree is refreshed", { fm.debugTree.refreshExpanded(); fm.debugTree.update() },
+             { !fm.debugTree.debugIsExpanded(Tab.home) }),
+            ("settings: (closed again)", { fm.debugTree.debugCollapse(Tab.home + "/Documents") }, { !fm.debugTree.debugIsExpanded(Tab.home + "/Documents") }),
+            ("settings: a folder opened inside stays under that place", { fm.navigate(to: Tab.home + "/Desktop") },
+             { fm.debugTree.debugAnchor == Tab.home && fm.debugTree.debugSelected == Tab.home + "/Desktop" }),
+            ("settings: a click on the open folder's row closes it", { wasOpen = fm.debugTree.debugSelectedOpen; fm.debugTree.debugClickAgain(Tab.home + "/Desktop") },
+             { (wasOpen || desktopFolders == 0) && !fm.debugTree.debugSelectedOpen && fm.debugTree.debugSelected == Tab.home + "/Desktop" && fm.debugCrumbs.last == "Desktop" }),
+            ("settings: and it stays closed when the tree is refreshed", { fm.debugTree.refreshExpanded(); fm.debugTree.update() },
+             { !fm.debugTree.debugSelectedOpen && fm.debugTree.debugSelected == Tab.home + "/Desktop" }),
+            ("settings: another click opens it again", { fm.debugTree.debugClickAgain(Tab.home + "/Desktop") },
+             { fm.debugTree.debugSelectedOpen || desktopFolders == 0 }),
+            ("settings: another place folds the one the tree opened", { fm.debugTree.debugPick(Tab.home + "/Documents") },
+             { fm.debugTree.debugSelected == Tab.home + "/Documents" && !fm.debugTree.debugIsExpanded(Tab.home) && fm.debugCrumbs.last == "Documents" }),
+            ("settings: the disk's folders open under it", { fm.debugTree.debugExpand("/") },
+             { fm.debugTree.debugExpand("/Users"); return fm.debugTree.debugIsExpanded("/Users") }),
+            ("settings: a folder clicked under the disk stays under the disk", {},
+             { if fm.debugTree.debugSelected != Tab.home { fm.debugTree.debugPick(Tab.home, under: "/") }
+               return fm.debugTree.debugAnchor == "/" && fm.debugTree.debugSelected == Tab.home && fm.debugCrumbs.last == NSUserName() }),
+            ("settings: (back)", { fm.navigate(to: dir) }, { fm.debugCrumbs.last == (dir as NSString).lastPathComponent }),
             ("settings: (as it was)", { s.debugText(larger: false); s.close() }, { fm.textSize == size && !s.debugVisible }),
             ("newfile: New File makes an empty text file", { fm.newFile(nil) }, { !fm.ops.busy && ls() == ["untitled.txt"] && (fmgr.contents(atPath: dir + "/untitled.txt")?.isEmpty == true) }),
             ("newfile: a second one never replaces the first", { fm.window?.makeFirstResponder(fm.focusTarget); fm.newFile(nil) }, { !fm.ops.busy && ls().count == 2 && ls().contains("untitled.txt") }),

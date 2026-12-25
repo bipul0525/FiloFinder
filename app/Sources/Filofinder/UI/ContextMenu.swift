@@ -45,28 +45,22 @@ final class ContextMenuBuilder: NSObject {
         }
         menu.addItem(.separator())
 
-        add(menu, single ? "Rename…" : "Rename \(paths.count) Items…", #selector(rename))
-        add(menu, "Smart Rename…", #selector(smartRename))
-        add(menu, "Get Info", #selector(getInfo))
-        add(menu, "Duplicate", #selector(duplicate))
-        add(menu, "Compress \(label)", #selector(compress))
-        add(menu, "Quick Look \(label)", #selector(quickLook))
-        menu.addItem(.separator())
-
-        add(menu, "Copy \(label)", #selector(copyAction))
-        add(menu, "Cut \(label)", #selector(cut))
-        if single, Inspector.isImage(paths[0]) {
-            let copyAs = NSMenuItem(title: "Copy Picture As", action: nil, keyEquivalent: "")
-            let sub = NSMenu()
-            add(sub, "PNG", #selector(copyPictureAs(_:))).representedObject = "png"
-            add(sub, "JPEG", #selector(copyPictureAs(_:))).representedObject = "jpeg"
-            copyAs.submenu = sub
-            menu.addItem(copyAs)
-        }
+        // Plain "Copy" and "Cut" for one item, as everywhere else on the Mac: with the name in
+        // the title it read as if only the name were copied.
+        add(menu, single ? "Copy" : "Copy \(label)", #selector(copyAction))
+        add(menu, single ? "Cut" : "Cut \(label)", #selector(cut))
         if fm.ops.canPaste { add(menu, pasteTitle, #selector(paste)) }
         let copyPathItem = add(menu, "Copy Path", #selector(copyPath))
         copyPathItem.keyEquivalent = "c"
         copyPathItem.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(.separator())
+
+        add(menu, single ? "Rename…" : "Rename \(paths.count) Items…", #selector(rename))
+        add(menu, "Smart Rename…", #selector(smartRename))
+        add(menu, "Get Info", #selector(getInfo))
+        add(menu, "Duplicate", #selector(duplicate))
+        add(menu, single ? "Compress" : "Compress \(label)", #selector(compress))
+        add(menu, single ? "Quick Look" : "Quick Look \(label)", #selector(quickLook))
         menu.addItem(.separator())
 
         // Move to another drive, keeping the originals in the Trash until it is emptied.
@@ -196,10 +190,6 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func pastePictureAs(_ sender: NSMenuItem) {
         if let format = sender.representedObject as? String { fm.ops.pasteLoose(into: fm.activeTab.path, format: format) }
-    }
-
-    @objc private func copyPictureAs(_ sender: NSMenuItem) {
-        if let format = sender.representedObject as? String, let path = paths.first { fm.copyPicture(path, format: format) }
     }
 
     @discardableResult

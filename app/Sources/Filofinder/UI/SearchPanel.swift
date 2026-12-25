@@ -49,7 +49,11 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     private unowned let fm: FileManagerWindowController
     private(set) var mode: Mode = .search
     private var scope: Scope = .everywhere
-    private let card = NSVisualEffectView()
+    private let card = NSView()
+    /// The usual material behind the card's contents; Night Glass has Liquid Glass there instead.
+    private let plain = NSVisualEffectView()
+    private var scopeBox: NSView!
+    private var lines: [NSBox] = []
     private let field = NSTextField()
     private let scopeButton = NSPopUpButton()
     private let chips = NSStackView()
@@ -96,14 +100,16 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     // MARK: Layout
 
     private func build() {
-        card.material = .popover
-        card.blendingMode = .withinWindow
-        card.state = .active
+        plain.material = .popover
+        plain.blendingMode = .withinWindow
+        plain.state = .active
+        plain.autoresizingMask = [.width, .height]
+        card.addSubview(plain)
+        let pane = GlassPane.add(to: card)
+        pane.radius = Self.glassCorner
+        pane.wash = NSColor(srgbRed: 0.06, green: 0.06, blue: 0.07, alpha: 0.55)
         card.wantsLayer = true
-        card.layer?.cornerRadius = 12
         card.layer?.masksToBounds = true
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
         // The shadow sits on a wrapper: the card clips to its rounded corners.
         let shadow = NSView()
@@ -134,7 +140,19 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         scopeButton.target = self
         scopeButton.action = #selector(scopeChosen)
         scopeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let top = UI.hstack([glass, field, scopeButton], spacing: 10)
+        let scopeBox = NSView()
+        scopeBox.wantsLayer = true
+        scopeBox.layer?.cornerRadius = 13
+        scopeBox.translatesAutoresizingMaskIntoConstraints = false
+        scopeButton.translatesAutoresizingMaskIntoConstraints = false
+        scopeBox.addSubview(scopeButton)
+        NSLayoutConstraint.activate([
+            scopeButton.leadingAnchor.constraint(equalTo: scopeBox.leadingAnchor, constant: 5),
+            scopeButton.trailingAnchor.constraint(equalTo: scopeBox.trailingAnchor, constant: -3),
+            scopeButton.centerYAnchor.constraint(equalTo: scopeBox.centerYAnchor), scopeBox.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        self.scopeBox = scopeBox
+        let top = UI.hstack([glass, field, scopeBox], spacing: 10)
 
         chips.orientation = .horizontal
         chips.spacing = 6
@@ -158,10 +176,13 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
 
-        let line = NSBox()
-        line.boxType = .separator
-        let line2 = NSBox()
-        line2.boxType = .separator
+        let line = NSBox(), line2 = NSBox()
+        for l in [line, line2] {
+            l.boxType = .custom
+            l.borderWidth = 0
+            l.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        }
+        lines = [line, line2]
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let footer = UI.hstack([status, spacer, hints], spacing: 8)
@@ -201,6 +222,25 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             footer.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
         ])
         status.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        applyTheme()
+        observers.append(NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in self?.applyTheme() })
+    }
+
+    static let glassCorner: CGFloat = 24
+
+    /// Night Glass: one piece of Liquid Glass, rounder, with the scope on a soft pill.
+    private func applyTheme() {
+        // Filo has its white plate with the black outline there.
+        let glass = AppTheme.isStyled
+        let soft: NSColor = AppTheme.isFilo ? Filo.ink : .white
+        plain.isHidden = glass
+        card.layer?.cornerRadius = glass ? Self.glassCorner : 12
+        card.layer?.borderWidth = glass ? 0 : 1
+        card.layer?.borderColor = NSColor.separatorColor.cgColor
+        scopeBox.layer?.backgroundColor = soft.withAlphaComponent(glass ? 0.1 : 0).cgColor
+        lines.forEach { $0.fillColor = glass ? soft.withAlphaComponent(AppTheme.isFilo ? 0.16 : 0.1) : .separatorColor }
+        hints.textColor = glass ? .secondaryLabelColor : .tertiaryLabelColor
+        table.reloadData()
     }
 
     // A click outside the card closes the panel.
@@ -623,8 +663,10 @@ final class SearchRowView: NSTableRowView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 7, yRadius: 7).fill()
+        // Night Glass: a soft light on the glass, as in the sidebar.
+        let glass = AppTheme.isStyled
+        (AppTheme.isGlass ? NSColor.white.withAlphaComponent(0.13) : AppTheme.accent.withAlphaComponent(0.22)).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: glass ? 8 : 6, dy: 1), xRadius: glass ? 12 : 7, yRadius: glass ? 12 : 7).fill()
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }

@@ -34,7 +34,9 @@ final class FilePanel: NSView {
         spinner.translatesAutoresizingMaskIntoConstraints = false
         // The user's picture, if they set one, sits behind both views.
         backdrop.onChange = { [weak self] on in self?.backdropChanged(on) }
-        for v in [backdrop, gridScroll, listScroll] as [NSView] {
+        glassTint.wantsLayer = true
+        NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in self?.applyBackground() }
+        for v in [glassTint, backdrop, gridScroll, listScroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
             NSLayoutConstraint.activate([
@@ -52,6 +54,7 @@ final class FilePanel: NSView {
             accessView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
         ])
         backdrop.refresh()
+        applyBackground()
         // The columns follow the width of the visible area. A change that comes while the
         // grid's own size stays put (the preview pane settling at launch) would otherwise
         // leave too few columns and empty space beside them.
@@ -94,6 +97,25 @@ final class FilePanel: NSView {
 
     /// With a picture behind, the views stop painting their own background.
     private func backdropChanged(_ on: Bool) {
+        backdropOn = on
+        applyBackground()
+    }
+
+    private var backdropOn = false
+    /// A wash over the window's glass (Glass theme only).
+    private let glassTint = NSView()
+    #if DEBUG
+    var debugGlassOn: Bool { !glassTint.isHidden && !gridScroll.drawsBackground }
+    #endif
+
+    /// The views paint their own background unless something shows behind them: the user's
+    /// picture, or the window's glass.
+    private func applyBackground() {
+        let glass = AppTheme.isStyled
+        let on = backdropOn || glass
+        glassTint.isHidden = !AppTheme.isGlass
+        glassTint.layer?.backgroundColor = AppTheme.fileTint.cgColor
+        backdrop.needsDisplay = true
         let fill: NSColor = on ? .clear : .controlBackgroundColor
         grid.backgroundColors = [fill]
         gridScroll.drawsBackground = !on
@@ -729,7 +751,23 @@ final class GridCollectionView: NSCollectionView {
     func updateHover() {
         // Asked of the layout, not the collection view: right after a
         // scroll the tile under the pointer may not have been created yet.
-        setHoveredItem(pointerLocation(in: self).flatMap { (collectionViewLayout as? CaptoolsGridLayout)?.item(at: $0) } ?? -1)
+        setHoveredItem(pointerLocation(in: self).flatMap { point in
+            (collectionViewLayout as? CaptoolsGridLayout)?.item(at: point).flatMap { isOnItem(point) ? $0 : nil }
+        } ?? -1)
+    }
+
+    /// A tile is wider than what it shows. Only the icon and the name count as the item, as in
+    /// Finder: the clear space round them is empty space (a click there deselects, a drag from
+    /// there draws a selection box). The tiles let such a point through to the grid (`TileView`),
+    /// which is how AppKit itself decides what a click landed on, so the same question is asked here.
+    private func isOnItem(_ point: NSPoint) -> Bool {
+        guard let superview else { return true }
+        return hitTest(superview.convert(point, from: self)) !== self
+    }
+
+    override func indexPathForItem(at point: NSPoint) -> IndexPath? {
+        guard let found = super.indexPathForItem(at: point) else { return nil }
+        return isOnItem(point) ? found : nil
     }
 
     private func setHoveredItem(_ new: Int) {
@@ -805,7 +843,7 @@ final class CaptoolsGridLayout: NSCollectionViewLayout {
         columns = max(1, Int((width - 16 + gap) / (base + gap)))
         cellWidth = max(base, ((usable - CGFloat(columns - 1) * gap) / CGFloat(columns)).rounded(.down))
         // captools: cell × 0.75 + 34 at 10 pt labels; taller labels add room.
-        rowHeight = (cellWidth * 0.75 + 20 + GridTile.labelHeight(labelSize)).rounded()
+        rowHeight = (cellWidth * 0.75 + 20 + GridTile.labelHeight(labelSize) + (AppTheme.isStyled ? 8 : 0)).rounded()
     }
 
     override var collectionViewContentSize: NSSize {
@@ -871,6 +909,9 @@ final class GridTile: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("GridTile")
     private let thumb = NSImageView()
     private let name = NSTextField(labelWithString: "")
+    /// Night Glass: "12 items" under a folder's name.
+    private let detail = NSTextField(labelWithString: "")
+    private var isFolder = false
     private let thumbBox = NSView()
     private let backdrop = NSView()
     /// A small play mark on a video's thumbnail, which otherwise looks like a picture.
@@ -885,12 +926,16 @@ final class GridTile: NSCollectionViewItem {
     var labelSize: CGFloat = 10
     /// Height of the thumbnail area (cell × 0.75).
     private var thumbAreaHeight: CGFloat = 75
+    /// The tile width the icon was sized for.
+    private var configuredCell: CGFloat = 0
     /// Side of the icon inside it; nil = fill the area (image thumbnails).
     private var thumbSide: CGFloat?
 
     /// Names wrap onto up to two lines, like Finder, so larger text stays readable.
     static func labelHeight(_ size: CGFloat) -> CGFloat { (size * 1.25 * 2 + 2).rounded(.up) }
 
+    /// Filo's fine line round a page or picture; made when first needed.
+    private var edge: NSView?
     private var hovered = false
     private var displayText = ""
     private var tagColors: [NSColor] = []
@@ -901,6 +946,7 @@ final class GridTile: NSCollectionViewItem {
     override func loadView() {
         let root = TileView()
         root.onLayout = { [weak self] in self?.layoutTile() }
+        root.isOnItem = { [weak self] in self?.covers($0) ?? true }
         root.wantsLayer = true
         root.layer?.cornerRadius = 8
         thumbBox.wantsLayer = true
@@ -930,6 +976,11 @@ final class GridTile: NSCollectionViewItem {
         playMark.onClick = { [weak self] in self?.onPlay() }
         thumbBox.addSubview(playMark)
         root.addSubview(name)
+        detail.font = .systemFont(ofSize: 10)
+        detail.textColor = .secondaryLabelColor
+        detail.alignment = .center
+        detail.isHidden = true
+        root.addSubview(detail)
         view = root
         // AppKit builds the drag image (the "ghost") from these outlets.
         imageView = thumb
@@ -942,17 +993,76 @@ final class GridTile: NSCollectionViewItem {
     /// (1–2 lines), so the selection pill wraps the name.
     private func layoutTile() {
         let b = view.bounds
+        // The grid can resize a tile after it was configured (the window settling at launch):
+        // the icon keeps its share of the tile.
+        if configuredCell > 0, abs(b.width - configuredCell) > 0.5 {
+            if let side = thumbSide { thumbSide = side * b.width / configuredCell }
+            thumbAreaHeight = (b.width * 0.75).rounded()
+            configuredCell = b.width
+        }
         thumbBox.frame = NSRect(x: 0, y: b.height - thumbAreaHeight, width: b.width, height: thumbAreaHeight)
         let room = NSSize(width: max(b.width - 6, 0), height: max(thumbAreaHeight - 6, 0))
-        let size = NSSize(width: min(thumbSide ?? room.width, room.width), height: min(thumbSide ?? room.height, room.height))
+        var size = NSSize(width: min(thumbSide ?? room.width, room.width), height: min(thumbSide ?? room.height, room.height))
+        // A glass folder is drawn with clear space above and below it, so it may be as wide as
+        // the tile: only that clear space runs past the icon's area.
+        if isFolder, AppTheme.isStyled, let side = thumbSide { size = NSSize(width: min(side, room.width), height: min(side, room.width)) }
         thumb.frame = NSRect(x: ((b.width - size.width) / 2).rounded(), y: ((thumbAreaHeight - size.height) / 2).rounded(),
                              width: size.width, height: size.height)
-        backdrop.frame = thumb.frame.insetBy(dx: -6, dy: -6).intersection(thumbBox.bounds)
+        placeBackdrop()
         placePlayMark()
         let maxWidth = max(b.width - 12, 20), maxHeight = Self.labelHeight(labelSize)
         let fit = name.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxWidth, height: maxHeight)) ?? .zero
         let w = min(ceil(fit.width), maxWidth), h = min(ceil(fit.height), maxHeight)
         name.frame = NSRect(x: ((b.width - w) / 2).rounded(), y: thumbBox.frame.minY - 4 - h, width: w, height: h)
+        if !detail.isHidden {
+            let dh = ceil(detail.font?.boundingRectForFont.height ?? 13)
+            detail.frame = NSRect(x: 6, y: name.frame.minY - dh, width: b.width - 12, height: dh)
+        }
+    }
+
+    /// The backdrop sits behind what is drawn, not behind the whole icon area: a picture or a page
+    /// is fitted into that area and leaves it clear at the sides, and a glass folder is drawn
+    /// inside its picture with clear space round it. The backdrop is also what takes a click.
+    private func placeBackdrop() {
+        var drawn = thumb.frame
+        if isFolder, AppTheme.isStyled, thumbSide != nil {
+            let u = drawn.width / 128
+            drawn = NSRect(x: drawn.minX + 8 * u, y: drawn.minY + 13 * u, width: 112 * u, height: 99 * u).insetBy(dx: 1, dy: 1)
+        } else if thumbSide == nil, let size = thumb.image?.size, size.width > 0, size.height > 0, drawn.width > 0, drawn.height > 0 {
+            let scale = min(drawn.width / size.width, drawn.height / size.height)
+            let w = size.width * scale, h = size.height * scale
+            drawn = NSRect(x: drawn.midX - w / 2, y: drawn.midY - h / 2, width: w, height: h)
+        }
+        // Filo: a white page on a white window needs an edge.
+        let edged = AppTheme.isFilo && !isFolder && thumbSide == nil && thumb.image != nil
+        if edged || edge != nil {
+            if edge == nil {
+                let e = PassiveView()
+                e.wantsLayer = true
+                e.layer?.borderWidth = 1
+                e.layer?.cornerRadius = 3
+                e.layer?.borderColor = Filo.ink.withAlphaComponent(0.22).cgColor
+                thumbBox.addSubview(e, positioned: .above, relativeTo: thumb)
+                edge = e
+            }
+            edge?.isHidden = !edged
+            edge?.frame = drawn.insetBy(dx: -1, dy: -1)
+        }
+        let frame = drawn.insetBy(dx: -6, dy: -6).intersection(thumbBox.bounds).integral
+        if frame != backdrop.frame { backdrop.frame = frame }
+    }
+
+    /// Whether a point in the tile's own view is on the item itself: its icon, its name, or the
+    /// little space between them. As in Finder, the clear space round them is not the item, so a
+    /// click there deselects and a drag from there draws a selection box.
+    func covers(_ point: NSPoint) -> Bool {
+        placeBackdrop() // a thumbnail may have arrived since the tile was laid out
+        let icon = thumbBox.convert(backdrop.frame, to: view)
+        let label = name.frame.insetBy(dx: -5, dy: -3)
+        let between = NSRect(x: max(icon.minX, label.minX), y: label.maxY, width: min(icon.maxX, label.maxX) - max(icon.minX, label.minX),
+                             height: max(icon.minY - label.maxY, 0))
+        return icon.contains(point) || label.contains(point) || between.contains(point)
+            || (!detail.isHidden && detail.frame.insetBy(dx: (detail.frame.width - label.width) / 2, dy: 0).contains(point))
     }
 
     /// The play mark sits in the middle of the frame that is drawn, and only once a frame of the video is there (not on a plain file icon).
@@ -1001,6 +1111,14 @@ final class GridTile: NSCollectionViewItem {
 
     func iconLoaded() {
         if showsOwnIcon, let icon = Icons.loadedIcon(path) { thumb.image = icon }
+        if isFolder, AppTheme.isStyled { showCount() }
+    }
+
+    private func showCount() {
+        let count = isFolder && AppTheme.isStyled ? Icons.itemCount(path) : nil
+        detail.stringValue = count.map(Icons.countText) ?? ""
+        let hide = count == nil
+        if detail.isHidden != hide { detail.isHidden = hide; view.needsLayout = true }
     }
 
     /// `readsDisk` false (network drive, thumbnails off): type icons only,
@@ -1014,7 +1132,13 @@ final class GridTile: NSCollectionViewItem {
         self.path = path
         self.previewing = previewing
         isVideo = entry.kind == .file && Self.isVideoName(entry.name)
+        isFolder = entry.kind == .folder
+        // Night Glass: one line of name, its count under it.
+        name.maximumNumberOfLines = 2
+        name.lineBreakMode = .byWordWrapping
+        showCount()
         thumbAreaHeight = (cell * 0.75).rounded()
+        configuredCell = cell
         // Narrow no-break spaces pad the pill (Finder) without creating a line break.
         displayText = "\u{202F}" + displayName(entry, path: path) + "\u{202F}"
         tagColors = Tags.colorsFor(path)
@@ -1047,7 +1171,7 @@ final class GridTile: NSCollectionViewItem {
             showsOwnIcon = entry.kind != .file
             thumb.image = Icons.icon(for: entry, path: path, pixels: Int(cell * 0.5 * scale))
             // captools: folder icon at 46% of the tile, other files 34%.
-            setThumbSize(cell * (entry.kind == .folder ? 0.46 : 0.34))
+            setThumbSize(cell * (entry.kind == .folder ? (AppTheme.isStyled ? 0.85 : 0.46) : 0.34))
             // Files get Quick Look thumbnails (PDF, video, docs…). Apps and
             // folders keep their real icon, as in Finder.
             if entry.kind == .file { quickLook() }
@@ -1088,7 +1212,7 @@ final class GridTile: NSCollectionViewItem {
 
     private func updateLook() {
         guard let layer = view.layer else { return }
-        let accent = NSColor.controlAccentColor
+        let accent = AppTheme.accent
         // During a selection box AppKit only sets highlightState; treat it as
         // the selection the user will get on release.
         let selected = highlightState == .forSelection || (isSelected && highlightState != .forDeselection)
@@ -1096,6 +1220,15 @@ final class GridTile: NSCollectionViewItem {
         name.attributedStringValue = Tags.label(displayText, colors: tagColors, font: .systemFont(ofSize: labelSize),
                                                 textColor: selected ? .white : .labelColor.withAlphaComponent(0.85),
                                                 alignment: .center)
+        if AppTheme.isStyled {
+            // Night Glass and Filo: names a little smaller, regular weight. What is selected looks as it does
+            // in Finder (below): a soft backdrop behind the icon, and the name on the Mac's own accent colour (coral in Filo).
+            name.layer?.backgroundColor = selected ? (AppTheme.isFilo ? Filo.coral : .controlAccentColor).cgColor : NSColor.clear.cgColor
+            name.attributedStringValue = Tags.label(displayText, colors: tagColors, font: .systemFont(ofSize: labelSize - 2),
+                                                    textColor: selected ? .white : .labelColor, alignment: .center)
+        }
+        layer.cornerRadius = 8
+        placeBackdrop()
         // Finder icon view: no borders and no card. State shows only as a
         // rounded backdrop behind the icon plus the blue name pill.
         layer.backgroundColor = NSColor.clear.cgColor
@@ -1201,6 +1334,15 @@ final class PlayMark: NSView {
 /// Root view of a grid tile: tells the tile when to place its subviews.
 final class TileView: NSView {
     var onLayout: () -> Void = {}
+    /// Whether a point (in this view) is on the item that is drawn, not the clear space round it.
+    var isOnItem: (NSPoint) -> Bool = { _ in true }
+
+    /// The clear space round the icon and the name belongs to the grid, not to the item:
+    /// a click there deselects, and a drag from there draws a selection box.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return isOnItem(superview.map { convert(point, from: $0) } ?? point) ? hit : nil
+    }
 
     override func layout() {
         super.layout()
@@ -1301,7 +1443,7 @@ final class ListCell: NSTableCellView {
 
     func setCheck(_ on: Bool) {
         check.image = NSImage(systemSymbolName: on ? "checkmark.square.fill" : "square", accessibilityDescription: on ? "Selected" : "Not selected")
-        check.contentTintColor = on ? .controlAccentColor : .tertiaryLabelColor
+        check.contentTintColor = on ? AppTheme.accent : .tertiaryLabelColor
     }
 }
 
@@ -1323,7 +1465,7 @@ final class ListRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let accent = previewing ? Tone.preview.color : NSColor.controlAccentColor
+        let accent = previewing ? Tone.preview.color : AppTheme.accent
         accent.withAlphaComponent(0.16).setFill()
         bounds.fill()
         accent.setFill()
@@ -1339,7 +1481,7 @@ final class ListRowView: NSTableRowView {
             NSColor.labelColor.withAlphaComponent(0.06).setFill()
             bounds.fill()
         }
-        NSColor.separatorColor.withAlphaComponent(0.4).setFill()
+        (AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.1) : NSColor.separatorColor.withAlphaComponent(0.4)).setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
     }
 

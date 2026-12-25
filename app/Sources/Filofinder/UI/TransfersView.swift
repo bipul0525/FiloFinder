@@ -34,7 +34,7 @@ final class TransfersButton: NSButton {
                       endAngle: 90 - 360 * CGFloat(max(0.03, min(1, fraction))), clockwise: true)
         arc.lineWidth = 2
         arc.lineCapStyle = .round
-        NSColor.controlAccentColor.setStroke()
+        AppTheme.accent.setStroke()
         arc.stroke()
         // A small arrow in the middle says what the ring is about.
         let config = NSImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
@@ -100,7 +100,7 @@ final class TransferRow: NSView {
         detail.isHidden = detail.stringValue.isEmpty
         let active = job.isActive
         bar.isHidden = !active
-        bar.parts = [(CGFloat(job.fraction), job.state == .paused ? NSColor.systemGray : NSColor.controlAccentColor)]
+        bar.parts = [(CGFloat(job.fraction), job.state == .paused ? NSColor.systemGray : AppTheme.accent)]
         pause.isHidden = !(job.state == .running || job.state == .paused)
         pause.image = NSImage(systemSymbolName: job.state == .paused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
         pause.toolTip = job.state == .paused ? "Resume" : "Pause"

@@ -133,8 +133,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     // MARK: Layout
 
     private func build() {
-        card.material = .windowBackground
-        card.blendingMode = .withinWindow
+        AppTheme.surface(card, material: .windowBackground)
         card.state = .active
         card.wantsLayer = true
         card.layer?.masksToBounds = true
@@ -481,7 +480,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
             if free > 0 {
                 text += " · \(Storage.text(free)) are free"
                 meter.isHidden = false
-                meter.parts = [(CGFloat(u.used) / CGFloat(free), u.used > free ? .systemOrange : .controlAccentColor)]
+                meter.parts = [(CGFloat(u.used) / CGFloat(free), u.used > free ? .systemOrange : AppTheme.accent)]
             } else if let left = u.available {
                 text += " · \(Storage.text(left)) left"
             }

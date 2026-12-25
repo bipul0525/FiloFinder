@@ -75,7 +75,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private var tabBar: TabBarView!
     private var breadcrumbs: BreadcrumbBar!
     private var tree: TreeSidebar!
+    private let glassBase = NSVisualEffectView()
+    private let nightSky = NightSky()
+    var debugGlassOn: Bool { !glassBase.isHidden && leftPane.panel.debugGlassOn }
     var debugTree: TreeSidebar { tree }
+    /// A copied picture, while there is one: save it here or mark it up.
+    private(set) lazy var clipboardCard = ClipboardCard(fm: self)
     private var leftPane: PaneView!
     // The right pane and the preview pane are built the first time they are
     // shown. Most launches never show them, and every view built before the
@@ -156,7 +161,6 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tabBar = TabBarView(fm: self)
         breadcrumbs = Perf.measure("build breadcrumbs") { BreadcrumbBar(fm: self) }
         tree = Perf.measure("build tree") { TreeSidebar(fm: self) }
-        tree.onColumnsChanged = { [weak self] in self?.sidebarColumnsChanged() }
         leftPane = Perf.measure("build file pane") { PaneView(fm: self, side: .left) }
         panes.isVertical = true
         panes.dividerStyle = .thick
@@ -202,8 +206,39 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             v.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
         body.setContentHuggingPriority(.init(1), for: .vertical)
+        // Glass theme: one sheet of frosted glass under everything.
+        glassBase.material = AppTheme.glassMaterial
+        glassBase.blendingMode = .behindWindow
+        glassBase.state = .active
+        glassBase.translatesAutoresizingMaskIntoConstraints = false
+        glassBase.isHidden = !AppTheme.isGlass
+        content.addSubview(glassBase)
+        pin(glassBase, to: content)
+        nightSky.translatesAutoresizingMaskIntoConstraints = false
+        nightSky.isHidden = !AppTheme.isStyled
+        content.addSubview(nightSky)
+        pin(nightSky, to: content)
+        window?.appearance = AppTheme.appearance
+        NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.glassBase.isHidden = !AppTheme.isGlass
+            self.nightSky.isHidden = !AppTheme.isStyled
+            self.nightSky.needsDisplay = true
+            self.window?.appearance = AppTheme.appearance
+            self.appearanceChanged()
+        }
         content.addSubview(column)
         pin(column, to: content)
+
+        // A copied picture, while there is one: offered over the foot of the file area.
+        content.addSubview(clipboardCard)
+        let middle = clipboardCard.centerXAnchor.constraint(equalTo: panes.centerXAnchor)
+        let corner = clipboardCard.trailingAnchor.constraint(equalTo: panes.trailingAnchor, constant: -18)
+        let fits = clipboardCard.widthAnchor.constraint(lessThanOrEqualTo: panes.widthAnchor, constant: -24)
+        fits.priority = .defaultHigh
+        clipboardCard.middle = middle
+        clipboardCard.corner = corner
+        NSLayoutConstraint.activate([middle, fits, clipboardCard.bottomAnchor.constraint(equalTo: panes.bottomAnchor, constant: -40)])
 
         // Light/Dark switch: colours baked into layers and labels must be
         // rebuilt right away, not on the next relaunch.
@@ -271,29 +306,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         }
         if !tree.isHidden, tree.frame.width < 80 || abs(tree.frame.width - sidebarWidth) > 1 {
             split.setPosition(sidebarWidth, ofDividerAt: 0)
-            tree.firstColumnResized(to: min(max(treeWidth, 80), 540))
         }
     }
 
-    /// The sidebar's whole width: the places, and the folders column beside them when it is open
-    /// (narrower if the window has no room, so the files keep at least 320 points).
-    private var sidebarWidth: CGFloat {
-        let first = min(max(treeWidth, 80), 540)
-        guard tree.branchIsOpen else { return first }
-        let preview = previewIfBuilt.map { $0.isHidden ? 0 : $0.frame.width } ?? 0
-        let room = split.bounds.width - preview - 320 - first
-        return first + max(160, min(tree.branchWidth, room))
-    }
-
-    /// The folders column opened or closed: the divider moves so the files keep their place.
-    private func sidebarColumnsChanged() {
-        guard !tree.isHidden, !splitMode else { return }
-        restoringWidths = true
-        defer { restoringWidths = false }
-        split.setPosition(sidebarWidth, ofDividerAt: 0)
-        tree.firstColumnResized(to: min(max(treeWidth, 80), 540))
-        toolbar?.positionCluster(animated: false)
-    }
+    private var sidebarWidth: CGFloat { min(max(treeWidth, 80), 540) }
 
     /// A page takes the whole file area: under the tabs and the path bar,
     /// beside the folder tree (which stays, so another place is one click
@@ -441,12 +457,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     // Tree 80–540, preview 200–700; split panes at least 20% each (captools limits).
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
         if splitView === panes { return splitView.bounds.width * 0.2 }
-        return index == 0 ? (tree.firstColumnWidth.map { $0 + 160 } ?? 80) : max(proposed, splitView.bounds.width - 700)
+        return index == 0 ? 80 : max(proposed, splitView.bounds.width - 700)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
         if splitView === panes { return splitView.bounds.width * 0.8 }
-        return index == 0 ? (tree.branchIsOpen ? 540 + 500 : 540) : min(proposed, splitView.bounds.width - 200)
+        return index == 0 ? 540 : min(proposed, splitView.bounds.width - 200)
     }
 
     // MARK: Refresh
@@ -564,14 +580,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let inset = pageInset
         for c in pageLeading where c.constant != inset { c.constant = inset }
         // Remember widths the user sets by dragging (visible panels only).
-        guard (notification.object as? NSSplitView) === split, !restoringWidths else { return }
+        // Not before they have been given back once either: until then the panels only share the window equally.
+        guard (notification.object as? NSSplitView) === split, !restoringWidths, panelsLaidOutFor != nil else { return }
         if let tree, !tree.isHidden, tree.frame.width >= 80 {
-            // With the folders column open the first column keeps its width; the second takes the rest.
-            if let first = tree.firstColumnWidth {
-                tree.branchWidth = max(160, tree.frame.width - first)
-            } else {
-                treeWidth = tree.frame.width
-            }
+            treeWidth = tree.frame.width
         }
         if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
     }
@@ -1584,6 +1596,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func showFolderJump(_ sender: Any?) { searchPanel.open(mode: .folders) }
 
     /// The picture behind the files: choose, paste, blur, strength.
+    @objc func useDefaultTheme(_ sender: Any?) { AppTheme.chosen = .standard }
+    @objc func useGlassTheme(_ sender: Any?) { AppTheme.chosen = .glass }
+    @objc func useFiloTheme(_ sender: Any?) { AppTheme.chosen = .filo }
+
     @objc func showBackdropPanel(_ sender: Any?) { BackdropPanel.shared.show(near: window) }
 
     @objc func toggleFrameMonitor(_ sender: Any?) {
@@ -1834,6 +1850,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggleHidden(_:)): item.state = showHidden ? .on : .off
+        case #selector(useDefaultTheme(_:)): item.state = AppTheme.chosen == .standard ? .on : .off
+        case #selector(useGlassTheme(_:)): item.state = AppTheme.chosen == .glass ? .on : .off
+        case #selector(useFiloTheme(_:)): item.state = AppTheme.chosen == .filo ? .on : .off
         case #selector(toggleFrameMonitor(_:)): item.state = frameText.isEmpty ? .off : .on
         case #selector(toggleNetworkThumbnails(_:)): item.state = networkThumbnails ? .on : .off
         case #selector(toggleTree(_:)): item.state = showTree ? .on : .off; return !splitMode

@@ -66,7 +66,7 @@ final class BackdropView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         // The usual background stays under the picture: at low strength the list looks almost as it always did.
-        layer?.backgroundColor = inSidebar ? nil : NSColor.controlBackgroundColor.cgColor
+        layer?.backgroundColor = inSidebar || AppTheme.isStyled ? nil : NSColor.controlBackgroundColor.cgColor
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
