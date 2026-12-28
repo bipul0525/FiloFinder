@@ -2,17 +2,27 @@
 
 <h1 align="center">FiloFinder</h1>
 
-<p align="center"><b>The file manager your Mac should have come with.</b><br>
-Find anything as you type, see what fills your disk, free space safely, and move files the way you expect. Free and open source.</p>
+<p align="center"><b>A free, open-source Finder alternative for Mac.</b><br>
+Find anything as you type, see what fills your disk, free up space safely, and move files the way you expect.</p>
+
+<p align="center"><b><a href="https://filofinder.bipul.site">filofinder.bipul.site</a></b></p>
 
 <p align="center">
-  <a href="https://github.com/bipul0525/FiloFinder/releases/latest"><img src="https://img.shields.io/github/v/release/bipul0525/FiloFinder?label=download&color=2f6fed" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B-2f6fed" alt="macOS 13 or newer">
-  <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-2f6fed" alt="Apple silicon and Intel">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2f6fed" alt="MIT license"></a>
+  <a href="https://filofinder.bipul.site/get/mac">Download for Mac</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#what-you-get">Features</a> ·
+  <a href="https://github.com/bipul0525/FiloFinder/releases">What's new</a> ·
+  <a href="https://github.com/bipul0525/FiloFinder/issues">Report a problem</a>
 </p>
 
-<p align="center"><img src="docs/screenshot.png" alt="FiloFinder showing a folder of pictures, with tabs, a folder tree and a picture of your own behind the files" width="900"></p>
+<p align="center">
+  <a href="https://github.com/bipul0525/FiloFinder/releases/latest"><img src="https://img.shields.io/github/v/release/bipul0525/FiloFinder?label=latest&color=fa3459" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-fa3459" alt="macOS 13 or newer">
+  <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-fa3459" alt="Apple silicon and Intel">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-fa3459" alt="MIT license"></a>
+</p>
+
+<p align="center"><a href="https://filofinder.bipul.site"><img src="landing/public/img/look-filo.webp" alt="FiloFinder, a file manager for Mac, in its Filo theme: a folder tree on the left, pictures and folders in the middle, and a photo of a tram in the preview pane" width="900"></a></p>
 
 ## Install
 
@@ -34,7 +44,7 @@ brew install --cask bipul0525/tap/filofinder
 
 **3. Download the DMG**
 
-Get `Filofinder-x.y.z.dmg` from [Releases](https://github.com/bipul0525/FiloFinder/releases/latest), drag **Filofinder** to **Applications**, then run this once:
+[Download the newest DMG](https://filofinder.bipul.site/get/mac) (older ones are under [Releases](https://github.com/bipul0525/FiloFinder/releases)), drag **Filofinder** to **Applications**, then run this once:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Filofinder.app && open /Applications/Filofinder.app
@@ -56,7 +66,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### See what fills your disk
 
-<p align="center"><img src="docs/shot-storage.png" alt="The Storage page: your files, apps and their data, and macOS, each part explained in a few words" width="900"></p>
+<p align="center"><img src="landing/public/img/storage.webp" alt="The Storage page: your files, apps and their data, and macOS, each part explained in a few words" width="900"></p>
 
 - **Storage (⇧⌘S)** splits the disk three ways: your files, apps and their data, macOS. Each part says in plain words what it is, and a click opens it.
 - **Grew the most** names the folders that got bigger since last week, so "where did my space go" has an answer.
@@ -65,7 +75,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Free up space without fear
 
-<p align="center"><img src="docs/shot-freeup.png" alt="Free Up Space: one total, and a list that says what each kind of clearing costs you" width="900"></p>
+<p align="center"><img src="docs/free-up-space.webp" alt="Free Up Space: one total, and a list that says what each kind of clearing costs you" width="900"></p>
 
 - **One number, split by what it costs you:** safe to clear, already in the Trash, duplicates, your own old files, apps you have not opened for six months, iPhone and iPad backups.
 - **Clean Up** moves caches, logs, build leftovers and old installers to the Trash after you tick them.
@@ -82,7 +92,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Know a file at a glance
 
-<img src="docs/shot-inspector.png" alt="The preview pane: the selected file, what there is to know about it, and what can be done with it" width="300" align="right">
+<img src="landing/public/img/preview.webp" alt="The preview pane: the selected file, what there is to know about it, and what can be done with it" width="300" align="right">
 
 - **The preview pane** opens with one click on a picture or video. Buttons sit beside what they act on: Rename next to the name, Copy next to the path.
 - **A few named buttons** for the kind of file, the rest under More: copy the file, its name or its path, share, zip, archive or upload.
@@ -97,7 +107,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 ### Pictures, screenshots and video
 
 - **Mark Up:** draw arrows, boxes, text and numbered steps on a picture, crop it, or let **Hide Private Info** cover e-mail addresses and phone numbers. Copy the result or save a copy; the original stays.
-- **Copied pictures become files:** copy a screenshot or a picture in a browser and paste it in a folder as PNG, JPEG or HEIC. A copied link or text becomes a file too.
+- **Copied pictures become files:** copy a screenshot or a picture in a browser and a small card offers Save Here and Mark Up, or paste it in a folder as PNG, JPEG or HEIC. A copied link or text becomes a file too.
 - **Video:** a play button on each video's thumbnail plays it in the preview pane, with a ring that fills as it goes.
 - **Transcribe** writes out what is said in a video or sound file, on your Mac, and saves subtitles (macOS 26 or newer). **Save Sound** keeps a video's sound as its own file.
 
@@ -119,7 +129,15 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Make it yours
 
-- **Themes:** Default, Night Glass (dark, frosted glass) or Filo (light, drawn like the icon). In the last two, folders show the pictures inside them and how many items they hold.
+<table>
+  <tr>
+    <td><img src="landing/public/img/look-default.webp" alt="FiloFinder in the Default theme, dark, with blue Mac folders"></td>
+    <td><img src="landing/public/img/look-glass.webp" alt="The same folder in Night Glass: dark, with folders of frosted glass"></td>
+  </tr>
+  <tr><td align="center">Default (follows your Mac, light or dark)</td><td align="center">Night Glass</td></tr>
+</table>
+
+- **Themes:** Default, Night Glass (dark, frosted glass) or Filo (light, drawn like the icon; the picture at the top). In the last two, folders show the pictures inside them and how many items they hold.
 - **Background:** put any picture behind your files. Choose one, drop one in, or paste from the clipboard, then set how blurred and how strong it is.
 - **Settings (⌘,):** default file browser, updates, text size, hidden files and more in one window.
 - Grid and list views, icon and text size, date columns, and a sort order remembered per folder.
@@ -186,9 +204,10 @@ scripts/build.sh                  # universal release build → build/Filofinder
 cd core && cargo test             # core test suite
 ```
 
-The project has two halves:
+The project has three parts:
 - `core/` holds the Rust engine: listing, file operations, the disk index and ZIP.
 - `app/` holds the Swift/AppKit interface, connected to the core through [UniFFI](https://github.com/mozilla/uniffi-rs).
+- `landing/` is the website, [filofinder.bipul.site](https://filofinder.bipul.site).
 
 See [docs/PLAN.md](docs/PLAN.md) for the design.
 

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FiloFinder: a free Finder alternative for Mac</title>
+<meta name="description" content="A free, open-source Finder alternative for Mac. Find anything as you type, see what fills your disk, free up space safely, and cut and paste files.">
+<link rel="canonical" href="https://filofinder.bipul.site/">
+<meta name="theme-color" content="#fa3459">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FiloFinder">
+<meta property="og:title" content="It keeps an eye on your files.">
+<meta property="og:description" content="FiloFinder is a free, open-source file manager for Mac. Find anything as you type, see what fills your disk, and free up space safely.">
+<meta property="og:url" content="https://filofinder.bipul.site/">
+<meta property="og:image" content="https://filofinder.bipul.site/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A white cartoon folder with two big eyes, with files floating round it on coral">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="modulepreload" href="/main.js">
+<link rel="modulepreload" href="/scene.js" media="(prefers-reduced-motion: no-preference)">
+<script type="module" src="/main.js"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"FiloFinder","url":"https://filofinder.bipul.site/","description":"A free, open-source file manager and Finder alternative for Mac.","image":"https://filofinder.bipul.site/og.jpg","screenshot":"https://filofinder.bipul.site/img/look-filo.webp","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 13 or newer","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/bipul0525/FiloFinder/blob/main/LICENSE","downloadUrl":"https://filofinder.bipul.site/get/mac","sameAs":"https://github.com/bipul0525/FiloFinder","author":{"@type":"Person","name":"Bipul Nath","url":"https://bipul.site/"}}</script>
+</head>
+<body>
+<a class="skip" href="#install">Skip to install</a>
+<header class="bar">
+  <a class="pill brand" href="/"><img src="/favicon.png" alt="" width="34" height="34">FiloFinder</a>
+  <nav class="pill" aria-label="Main"><a href="#looks">Looks</a><a href="#features">Features</a><a href="#faq">Questions</a><a href="https://github.com/bipul0525/FiloFinder">GitHub</a><a class="get" href="#install">Install</a></nav>
+</header>
+<main>
+<section class="story" aria-label="What FiloFinder does">
+  <div class="stage">
+    <noscript><picture><source media="(max-width: 860px)" srcset="/img/folder-tall.webp"><img class="poster" src="/img/folder.webp" alt="A white cartoon folder with two big eyes, with documents, photos and songs floating round it" width="1600" height="1000" fetchpriority="high"></picture></noscript>
+    <canvas aria-hidden="true"></canvas>
+    <div class="steps">
+      <div class="step on">
+        <h1>It keeps an eye on your files.</h1>
+        <p>FiloFinder is a file manager for Mac. It finds things as you type, shows what fills your disk, and moves files the way you expect.</p>
+        <div class="ways"><a class="button" href="/get/mac">Download for Mac</a><a class="button light" href="#install">Other ways to install</a></div>
+        <p class="small">Free and open source. macOS 13 or newer.</p>
+      </div>
+      <div class="step">
+        <h2>Ask for it in plain words.</h2>
+        <p>Find searches the whole Mac in milliseconds, and drives you have unplugged.</p>
+        <div class="prop search"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><circle cx="9.5" cy="9.5" r="7"/><path d="m15 15 5 5"/></svg><span id="typed">pdfs in downloads this month</span></div>
+      </div>
+      <div class="step">
+        <h2>See what fills your disk.</h2>
+        <p>Storage splits it into three piles and says in plain words what each part is. This is a real Mac.</p>
+        <ul class="prop sizes"><li><i style="background:#fffdfd"></i>Your files <b>67 GB</b></li><li><i style="background:#ffcb3d"></i>Apps and their data <b>55 GB</b></li><li><i style="background:#7a1636"></i>macOS and other <b>106 GB</b></li></ul>
+      </div>
+      <div class="step">
+        <h2>Throw out only what you tick.</h2>
+        <p>Free Up Space lists caches, duplicates and old installers, and what each one costs you to lose. What you tick goes to the Trash. Nothing is picked for you.</p>
+      </div>
+      <div class="step">
+        <h2>Cut. Paste. It moved.</h2>
+        <p>The two keys you already know. Undo works, copies can be paused, and a name clash always asks first.</p>
+        <div class="prop keys"><kbd>⌘ X</kbd><kbd>⌘ V</kbd></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block looks" id="looks"><div class="wrap">
+  <div class="top"><div><h2>One app, three looks.</h2><p class="lead">Change it from the palette button in the toolbar. In Night Glass and Filo, folders show the pictures inside them.</p></div>
+  <div class="pill" role="tablist" aria-label="Theme"><button role="tab" id="t1" aria-controls="p1" aria-selected="true">Filo</button><button role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1">Night Glass</button><button role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1">Default</button></div></div>
+  <figure role="tabpanel" id="p1" aria-labelledby="t1"><div class="window"><img src="/img/look-filo.webp" width="2000" height="1258" loading="lazy" alt="FiloFinder in the Filo theme: warm white, thick black outlines and coral, with a photo of a tram in the preview pane"></div><figcaption>Filo, drawn like the icon.</figcaption></figure>
+  <figure role="tabpanel" id="p2" aria-labelledby="t2" hidden><div class="window"><img src="/img/look-glass.webp" width="2000" height="1258" loading="lazy" alt="The same folder in Night Glass: dark, with folders of frosted glass"></div><figcaption>Night Glass, dark and frosted.</figcaption></figure>
+  <figure role="tabpanel" id="p3" aria-labelledby="t3" hidden><div class="window"><img src="/img/look-default.webp" width="2000" height="1258" loading="lazy" alt="The same folder in the Default theme, with the usual blue Mac folders"></div><figcaption>Default follows your Mac, light or dark.</figcaption></figure>
+</div></section>
+
+<section class="block" id="features"><div class="wrap pair">
+  <div><h2>Where did the space go?</h2>
+  <ul class="facts"><li><b>Storage</b> <kbd>⇧⌘S</kbd> explains each part of the disk. A click opens it.</li><li><b>Grew the most</b> names the folders that got bigger since last week.</li><li><b>Duplicates</b> keeps every copy in place and stores the bytes once.</li><li><b>Archive</b> moves big, forgotten things to another drive, checks each copy, and can bring them back.</li></ul></div>
+  <div class="window"><img src="/img/storage.webp" width="1600" height="743" loading="lazy" alt="The Storage page: a bar for the whole disk, and a list of what is in it with sizes"></div>
+</div></section>
+
+<section class="block"><div class="wrap pair crop">
+  <div class="window"><img src="/img/preview.webp" width="798" height="1152" loading="lazy" alt="The preview pane for a photo: its name, its path with a Copy button, Mark Up, Rotate, Convert, and its details"></div>
+  <div><h2>One click tells you about a file.</h2>
+  <ul class="facts"><li><b>Mark Up</b> a picture with arrows, boxes and numbered steps. The original stays as it was.</li><li><b>Hide Private Info</b> covers e-mail addresses and phone numbers in a screenshot.</li><li><b>Smart Rename</b> suggests a real name for <i>IMG_7731</i>, from what is inside it.</li><li><b>Videos</b> play in the pane. On macOS 26, Transcribe writes out what is said, on your Mac.</li></ul></div>
+</div></section>
+
+<section class="block"><div class="wrap">
+  <h2>The everyday things.</h2>
+  <div class="many">
+    <div><h3>Split view <kbd>⌘M</kbd></h3><p>Two folders side by side, plus tabs, pinned tabs and workspaces.</p></div>
+    <div><h3>A folder tree</h3><p>Folders open under their parent in the sidebar, one branch at a time.</p></div>
+    <div><h3>Pictures you copied</h3><p>Copy a screenshot or a picture from a web page, then paste it in a folder as a file.</p></div>
+    <div><h3>Copies you can watch</h3><p>Progress in bytes, pause and cancel. A move to another drive is checked before the original goes.</p></div>
+    <div><h3>Cloud as folders</h3><p>Cloudflare R2, Backblaze B2, Amazon S3, WebDAV and more. Your keys stay in your Keychain.</p></div>
+    <div><h3>Fast and small</h3><p>A native Mac app on a Rust core. It lists 100,000 items in about a tenth of a second.</p></div>
+  </div>
+</div></section>
+
+<section class="block"><div class="wrap">
+  <h2>Next to Finder.</h2>
+  <table><thead><tr><th scope="col"><span hidden>Feature</span></th><th scope="col">Finder</th><th scope="col">FiloFinder</th></tr></thead><tbody>
+    <tr><th scope="row">Cut and paste files with ⌘X and ⌘V</th><td>Hidden</td><td>Yes</td></tr>
+    <tr><th scope="row">Search drives that are unplugged</th><td>No</td><td>Yes</td></tr>
+    <tr><th scope="row">See what fills the disk, folder by folder</th><td>No</td><td>Yes</td></tr>
+    <tr><th scope="row">Review and clear caches, duplicates and old files</th><td>No</td><td>Yes</td></tr>
+    <tr><th scope="row">Folder tree and split view</th><td>No</td><td>Yes</td></tr>
+    <tr><th scope="row">Cloud buckets as folders</th><td>No</td><td>Yes</td></tr>
+    <tr><th scope="row">Tabs, Quick Look, tags, Trash</th><td>Yes</td><td>Yes</td></tr>
+  </tbody></table>
+  <p class="lead">FiloFinder is a free alternative to paid Finder replacements such as Path Finder, ForkLift and Commander One, and feels familiar if you miss Windows Explorer on a Mac.</p>
+</div></section>
+
+<section class="install" id="install"><div class="wrap">
+  <h2>Bring it home.</h2>
+  <p class="lead">For macOS 13 or newer, on Apple silicon and Intel. The easiest way is one line in Terminal: it downloads the latest version, checks it, and opens it.</p>
+  <div class="other">
+    <div class="panel wide"><h3>Terminal</h3><div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/bipul0525/FiloFinder/main/install.sh | bash</code><button class="copy" type="button">Copy</button></div><p><a href="https://github.com/bipul0525/FiloFinder/blob/main/install.sh">Read the script first</a></p></div>
+    <div class="panel"><h3>Homebrew</h3><div class="cmd"><code>brew install --cask bipul0525/tap/filofinder</code><button class="copy" type="button">Copy</button></div></div>
+    <div class="panel"><h3>Disk image</h3><p><a href="/get/mac">Download the .dmg</a>, drag FiloFinder to Applications, then run this once:</p><div class="cmd"><code>xattr -dr com.apple.quarantine /Applications/Filofinder.app &amp;&amp; open /Applications/Filofinder.app</code><button class="copy" type="button">Copy</button></div></div>
+  </div>
+</div></section>
+
+<section class="block" id="faq"><div class="wrap faq">
+  <h2>Questions</h2>
+  <div>
+    <details><summary>Why does macOS say the app “is damaged”?</summary><p>It isn’t. FiloFinder is free and not notarised by Apple, which needs a paid developer account, so macOS blocks a downloaded copy the first time. The command under Disk image removes the “downloaded from the internet” mark. Without Terminal: open the app once, then go to System Settings, Privacy &amp; Security, and click Open Anyway.</p></details>
+    <details><summary>Is it really free?</summary><p>Yes, all of it. The code is open too, under the MIT license.</p></details>
+    <details><summary>Can I cut and paste files on a Mac with it?</summary><p>Yes. ⌘X then ⌘V moves files, as in Windows, and ⌘Z puts them back.</p></details>
+    <details><summary>Does it replace Finder?</summary><p>It runs alongside Finder, which macOS needs. You can make FiloFinder your default file browser in its Settings, so “Show in Finder” in other apps opens it instead.</p></details>
+    <details><summary>Will it delete anything by itself?</summary><p>No. Free Up Space only suggests. What you tick goes to the Trash.</p></details>
+    <details><summary>What does it send?</summary><p>No account and no telemetry. It uses the network to check GitHub for updates, and for cloud accounts you connect yourself.</p></details>
+    <details><summary>Why does it ask for Full Disk Access?</summary><p>So it can show every folder and search the whole Mac. You switch it on once in System Settings. Without it, the rest still works.</p></details>
+  </div>
+</div></section>
+</main>
+<footer><div class="wrap">
+  <p class="who"><img src="/favicon.png" alt="" width="58" height="58"><span>FiloFinder is made by <a href="https://bipul.site/">Bipul Nath</a>.<br>Open source under the MIT license.</span></p>
+  <nav aria-label="Footer"><a href="https://bipul.site/">bipul.site</a><a href="https://devicetally.bipul.site/">DeviceTally</a><a href="https://github.com/bipul0525/FiloFinder">GitHub</a><a href="https://github.com/bipul0525/FiloFinder/releases">Releases</a><a href="https://github.com/bipul0525/FiloFinder/issues">Report a problem</a></nav>
+</div></footer>
+</body></html>

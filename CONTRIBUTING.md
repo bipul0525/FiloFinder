@@ -35,6 +35,10 @@ stands in for the Mac's disk (`FILOFINDER_INDEX_ROOT=<folder>`), with their file
 a tiny S3 and WebDAV server that checks every request's signature itself.
 Speed budgets and how to measure them are in [docs/PERF.md](docs/PERF.md).
 
+## The website
+[filofinder.bipul.site](https://filofinder.bipul.site) is in `landing/`: the words are in `public/index.html`, the 3D folder in `src/scene.js`.
+After a change to `src/`, run `npm install && npm run build` there and open `public/` with any local web server.
+
 ## Guidelines
 - All filesystem changes go through the Rust core (`core/`); the Swift UI never deletes or moves files itself.
 - Keep it fast: no blocking work on the main thread.

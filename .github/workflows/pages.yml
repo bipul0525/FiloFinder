@@ -1,12 +1,12 @@
 name: Website
 
-# Publishes site/ to GitHub Pages, with the screenshots from docs/.
+# The old address, bipul0525.github.io/FiloFinder: one page that sends visitors to filofinder.bipul.site.
+# The website itself is in landing/ and is published with `npm run deploy` there.
 on:
   push:
     branches: [main]
     paths:
       - "site/**"
-      - "docs/*.png"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -27,16 +27,9 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Assemble the site
-        run: |
-          mkdir -p _site/img
-          cp -R site/. _site/
-          for f in icon screenshot shot-storage shot-freeup shot-inspector social-preview; do
-            cp "docs/$f.png" _site/img/
-          done
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
+          path: site
       - id: deployment
         uses: actions/deploy-pages@v4

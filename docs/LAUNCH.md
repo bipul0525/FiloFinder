@@ -2,9 +2,9 @@
 
 ## GitHub repo settings
 - **Name:** FiloFinder
-- **Description:** Fast, free, open-source Finder alternative for macOS — cut & paste, split view, tabs, folder tree. Native Swift + Rust.
-- **Website:** https://github.com/bipul0525/FiloFinder/releases/latest
-- **Topics:** finder-alternative, finder-replacement, file-manager, file-explorer, macos, mac, macos-app, dual-pane, swift, appkit, rust, open-source
+- **Description:** Free, open-source Finder alternative for Mac: find files as you type, see what fills your disk, free up space, cut & paste, split view, tabs. Native Swift + Rust.
+- **Website:** https://filofinder.bipul.site
+- **Topics:** finder-alternative, finder-replacement, finder, file-manager, file-explorer, file-browser, macos, mac, macos-app, mac-app, dual-pane, split-view, disk-usage, disk-space, disk-cleaner, s3, swift, appkit, rust, open-source
 - **Social preview:** Settings → General → Social preview → upload `docs/social-preview.png`
 - Enable **Issues** and **Discussions**; disable Wiki and Projects.
 
