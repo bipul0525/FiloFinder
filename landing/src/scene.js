@@ -72,7 +72,7 @@ export async function start(canvas, { still = false } = {}) {
   const scene = new Scene(), camera = new PerspectiveCamera(28, 1, 0.1, 80)
   scene.add(new HemisphereLight('#ffffff', '#ffc2cc', 2.1), new AmbientLight('#ffffff', 0.55))
   const sun = new DirectionalLight('#ffffff', 1.9)
-  sun.position.set(-3.5, 8, 6.5); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 5; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.02
+  sun.position.set(-3.5, 8, 6.5); sun.castShadow = true; sun.shadow.mapSize.setScalar(innerWidth < 860 ? 1024 : 2048); sun.shadow.radius = 5; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.02
   Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -5, near: 1, far: 26 })
   scene.add(sun)
   const floor = new Mesh(new PlaneGeometry(80, 60), new ShadowMaterial({ color: '#8d0f2f', opacity: 0.34 }))
@@ -106,10 +106,9 @@ export async function start(canvas, { still = false } = {}) {
   const w = 0.66, h = 0.84, card = (grow) => rounded([[-w / 2 - grow, h / 2 + grow, 0.12 + grow], [w / 2 + grow, h / 2 + grow, 0.12 + grow], [w / 2 + grow, -h / 2 - grow, 0.12 + grow], [-w / 2 - grow, -h / 2 - grow, 0.12 + grow]], false)
   const cards = []
   STACKS.forEach((stack, tower) => stack.forEach((kind, level) => {
-    const i = cards.length, a = (i * 2.39996) % (Math.PI * 2)
+    const i = cards.length
     cards.push({
-      i, kind, tower, level, delay: rnd(), bob: rnd() * 6.28, spin: rnd() - 0.5,
-      drift: { a, r: 1.9 + rnd() * 2.3, y: 0.35 + rnd() * 3.3, z: -2.6 + rnd() * 2.4, rx: (rnd() - 0.5) * 0.9, ry: (rnd() - 0.5) * 1.1, rz: (rnd() - 0.5) * 1.1 },
+      i, kind, tower, level, bob: rnd() * 6.28, spin: rnd() - 0.5, tilt: [(rnd() - 0.5) * 0.9, (rnd() - 0.5) * 1.1, (rnd() - 0.5) * 1.1],
       leaves: (tower === 1 && level >= 5) || (tower === 0 && level >= 9),
     })
   }))
@@ -131,29 +130,111 @@ export async function start(canvas, { still = false } = {}) {
 
   // ---- where everything is at each step
   let tall = false
-  const flat = -Math.PI / 2, bigX = [0.02, 0.95, 1.88]
+  const bigX = [0.02, 0.95, 1.88]
   const FOLDER = () => tall
     ? [[0, 0.35, 0, 1], [-0.42, 0.05, 0, 0.82], [-0.98, 0, 0.9, 0.47], [-0.98, 0, 0.9, 0.47], [0, 0.1, 0, 1.12]]
     : [[0.1, 0.3, 0, 1.12], [-0.55, 0.05, 0, 1], [-1.3, 0, 0.7, 0.72], [-1.3, 0, 0.7, 0.72], [0.1, 0.05, 0, 1.3]]
   const BIN = () => tall ? [0.3, 0, 1.9, 0.52] : [0.42, 0, 2.2, 0.66]
-  const pose = (c, step, now) => {
-    const d = c.drift, k = tall ? 0.52 : 0.62
-    if (step === 0) {
-      const t = now * 0.00006, a = d.a + t
-      return { x: Math.cos(a) * d.r * k + (tall ? 0 : 0.3), y: d.y * (tall ? 1.15 : 1.05) + Math.sin(now * 0.0009 + c.bob) * 0.09, z: d.z - 0.3, rx: d.rx, ry: d.ry + Math.sin(now * 0.0005 + c.bob) * 0.18, rz: d.rz, s: tall ? 0.72 : 0.84, dim: 0 }
+  // No card may ever cut through another. So every place, and every way from one to the next, keeps
+  // them apart by design: nothing is left to chance and nothing is corrected while it runs.
+  // In the search, rows of six. A file's place in the queue (`rank`) mixes the three piles, and is also
+  // the height it slides in at, so no two are ever at the same one.
+  const queue = [...cards].sort((a, b) => (a.level + 0.5) / STACKS[a.tower].length - (b.level + 0.5) / STACKS[b.tower].length || a.i - b.i)
+  queue.forEach((c, n) => { c.rank = n }); queue.filter((c) => c.i !== FOUND).forEach((c, n) => { c.row = Math.floor(n / 6); c.col = [3, 0, 4, 1, 5, 2][n % 6] })
+  const GRID = () => tall ? { s: 0.55, x: 0.6, y: 0.62, mid: 0 } : { s: 0.76, x: 0.82, y: 0.88, mid: 0.18 }
+  const cell = (c) => { const g = GRID(), x = (c.col - 2.5) * g.x; return { x: x + g.mid, y: 0.45 + c.row * g.y, z: -2.1 + x * x * 0.045, ry: -x * 0.07, s: g.s } }
+  const found = () => tall ? { x: 0.86, y: 1.75, z: 1.35, s: 0.95 } : { x: 1.22, y: 1.5, z: 1.35, s: 1.4 }
+  const pile = (c) => { const s = tall ? 0.8 : 1.04; return { x: tall ? [-0.12, 0.56, 1.24][c.tower] : bigX[c.tower], y: 0.09 + c.level * 0.152 * s, z: tall ? -0.6 : -0.3, s } }
+
+  // Adrift: every file has a ball of space of its own, big enough to turn and bob in, behind the folder.
+  const afloat = {}
+  function drift() {
+    if (afloat[tall]) return afloat[tall]
+    const gap = tall ? 0.97 : 1.03, far = tall ? 14.4 : 10.6, spots = cards.map(() => ({ x: (rnd() - 0.5) * 4, y: 0.5 + rnd() * 4, z: -1.1 - rnd() * 4.6 }))
+    const hold = (p, i) => {
+      if (i === FOUND) return Object.assign(p, tall ? { x: 1.2, y: 3.15, z: -1.15 } : { x: 1.95, y: 2.95, z: -1.15 }) // it has to come past the folder
+      p.z = clamp(p.z, -5.9, -1.15)
+      const f = (far - p.z) / far // farther away, more fits in the picture
+      p.x = clamp(p.x, (tall ? -1.45 : -1.75) * f, (tall ? 1.45 : 2.2) * f); p.y = clamp(p.y, 0.5, (tall ? 1.5 : 1.7) + 2.1 * f)
     }
-    if (step === 1) {
-      if (c.i === FOUND) return { x: tall ? 0.86 : 1.22, y: (tall ? 1.75 : 1.5) + Math.sin(now * 0.0014) * 0.03, z: 1.35, rx: 0, ry: -0.22, rz: -0.07, s: tall ? 0.95 : 1.4, dim: 0 }
-      const cols = tall ? 5 : 7, col = c.i % cols, row = Math.floor(c.i / cols), x = (col - (cols - 1) / 2) * (tall ? 0.72 : 0.72)
-      return { x: x + (tall ? 0 : 0.18), y: 0.45 + row * (tall ? 0.72 : 0.88), z: -2.1 + x * x * 0.045, rx: 0, ry: -x * 0.07, rz: 0, s: tall ? 0.7 : 0.74, dim: 1 }
+    spots.forEach(hold)
+    for (let round = 0, moved = true; moved && round < 1200; round++) {
+      moved = round < 500 // first also apart in the picture, not only in space
+      for (let i = 0; i < spots.length; i++) for (let j = 0; j < i; j++) {
+        const a = spots[i], b = spots[j]
+        if (round < 500) {
+          const fa = (far - a.z) / far, fb = (far - b.z) / far, sx = a.x / fa - b.x / fb, sy = (a.y - 1.95) / fa - (b.y - 1.95) / fb, sd = Math.hypot(sx, sy) || 0.01
+          if (sd < 0.75) { const by = (0.75 - sd) / sd * 0.12; a.x += sx * by; a.y += sy * by; b.x -= sx * by; b.y -= sy * by; hold(a, i); hold(b, j) }
+        }
+        const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z, d = Math.hypot(dx, dy, dz) || 0.01
+        if (d >= gap) continue
+        const by = (gap + 0.01 - d) / d / 2; moved = true
+        a.x += dx * by; a.y += dy * by; a.z += dz * by; b.x -= dx * by; b.y -= dy * by; b.z -= dz * by
+        hold(a, i); hold(b, j)
+      }
     }
-    if (step === 2 || (step === 3 && !c.leaves)) {
-      const x = tall ? [-0.12, 0.56, 1.24][c.tower] : bigX[c.tower], s = tall ? 0.8 : 1.04
-      return { x, y: 0.09 + c.level * 0.152 * s, z: tall ? -0.6 : -0.3, rx: flat, ry: 0, rz: c.spin * 0.34, s, dim: 0 }
+    // Who floats where: as long as a swap would shorten the two ways to the search, swap. Ways that
+    // can't be shortened don't cross.
+    const far2 = (p, c) => { const g = cell(c); return (p.x - g.x) ** 2 + (p.y - g.y) ** 2 + (p.z - g.z) ** 2 }
+    for (let again = true; again;) {
+      again = false
+      for (let i = 0; i < spots.length; i++) for (let j = 0; j < i; j++) {
+        if (i === FOUND || j === FOUND || far2(spots[i], cards[i]) + far2(spots[j], cards[j]) <= far2(spots[i], cards[j]) + far2(spots[j], cards[i]) + 1e-9) continue
+        [spots[i], spots[j]] = [spots[j], spots[i]]; again = true
+      }
     }
-    if (step === 3) { const [x, , z, s] = BIN(); return { x: x + c.spin * 0.3, y: 0.3 + (c.i % 7) * 0.09, z: z + 0.1 * c.spin, rx: flat + c.spin, ry: c.spin * 2, rz: c.spin * 6, s: 0.6 * s, dim: 0 } }
-    const f = FOLDER()[4]
-    return { x: f[0] + c.spin * 0.6, y: 0.75, z: -0.12, rx: c.spin * 0.3, ry: 0, rz: c.spin, s: 0.4, dim: 0 }
+    return afloat[tall] = spots
+  }
+
+  // From a pile up, over, and down into something, turning with the way like a dealt card, so that
+  // the ones behind it follow face to back.
+  const turn = new Quaternion(), axis = new Vector3()
+  function deal(from, to, top, u) {
+    const w0 = (1 - u) ** 3, w1 = 3 * u * (1 - u) ** 2, w2 = 3 * u * u * (1 - u), w3 = u ** 3, dx = to.x - from.x, dz = to.z - from.z, l = Math.hypot(dx, dz)
+    v.set(mix(from.x, to.x, w2 + w3), from.y * w0 + top * (w1 + w2) + to.y * w3, mix(from.z, to.z, w2 + w3))
+    const along = 6 * u * (1 - u) * l, up = 3 * (1 - u) ** 2 * (top - from.y) + 3 * u * u * (to.y - top)
+    q.premultiply(turn.setFromAxisAngle(axis.set(dz / l, 0, -dx / l), Math.atan2(along, up)))
+  }
+  const away = cards.filter((c) => c.leaves).sort((a, b) => b.tower - a.tower || b.level - a.level), stay = cards.filter((c) => !c.leaves).sort((a, b) => a.tower - b.tower || b.level - a.level)
+  away.forEach((c, n) => { c.turn = n }); stay.forEach((c, n) => { c.turn = n / (stay.length - 1) })
+
+  // Where one file is at `t` on the way from step `from` to the next: sets v and q, returns [size, dimmed].
+  function place(c, from, t, now, age) {
+    const lies = pile(c), it = c.i === FOUND
+    if (from === 0) {
+      const p = drift()[c.i], g = it ? found() : cell(c), k = smooth(t), free = 1 - k, sway = Math.sin(now * 0.00022) * 0.09 * free, b = 0.055 * free
+      // All of them sway round the folder as one, and each bobs a little in its own space.
+      const cx = 0.2, cz = -2.4, x = p.x - cx, z = p.z - cz
+      v.set(cx + x * Math.cos(sway) + z * Math.sin(sway) + Math.sin(now * 0.0005 + c.bob * 2) * b, p.y + Math.sin(now * 0.0009 + c.bob) * b, cz - x * Math.sin(sway) + z * Math.cos(sway))
+      v.lerp(axis.set(g.x, g.y + (it ? Math.sin(now * 0.0014) * 0.03 : 0), g.z), k)
+      if (it) v.y += Math.sin(k * Math.PI) * (tall ? 0.4 : 0.15)
+      q.setFromEuler(e.set(c.tilt[0] + Math.sin(now * 0.0006 + c.bob) * 0.12, c.tilt[1] + Math.sin(now * 0.0005 + c.bob) * 0.22, c.tilt[2])).slerp(turn.setFromEuler(e.set(0, it ? -0.22 : g.ry, it ? -0.07 : 0)), k)
+      let s = mix(tall ? 0.66 : 0.74, g.s, k)
+      if (age < 1) { // out from behind the folder, the farthest first
+        const o = smooth((age - 0.16 - 0.16 * (1 - clamp(Math.hypot(x, p.y - 1.3) / 4))) / 0.66)
+        v.lerp(axis.set(0.1, 1.3, -1.5), 1 - o); s *= o
+      }
+      return [s, it ? 0 : k]
+    }
+    if (from === 1) {
+      // Lie down, slide in, each at its own height, then drop, the lowest first.
+      const g = it ? found() : cell(c), slim = GRID().s, high = 0.42 + c.rank * (GRID().y / 6)
+      const a = smooth(t / 0.36), b = smooth((t - 0.2) / 0.42), fall = clamp((t - 0.6 - (c.level / 17) * 0.2) / 0.2), d = fall * fall * (3 - 2 * fall)
+      const y = g.y + (it ? Math.sin(now * 0.0014) * 0.03 * (1 - a) : 0)
+      v.set(mix(g.x, lies.x, it ? a : b), mix(mix(y, high, a), lies.y, d), mix(g.z, lies.z, b))
+      q.setFromEuler(e.set(-Math.PI / 2 * a, (it ? -0.22 : g.ry) * (1 - a), (it ? -0.07 * (1 - a) : 0) + c.spin * 0.34 * b))
+      return [mix(mix(g.s, slim, a), lies.s, d), it ? 0 : 1 - b]
+    }
+    v.set(lies.x, lies.y, lies.z); q.setFromEuler(e.set(-Math.PI / 2, 0, c.spin * 0.34))
+    if (c.leaves) {
+      const [x, , z, big] = BIN(), n = c.turn, u = from === 3 ? 1 : smooth((t - 0.3 - n * 0.06) / 0.4)
+      if (u > 0) deal(lies, { x, y: (0.14 + n * 0.1) * big, z }, tall ? 2.7 : 3.2, u)
+      return [mix(lies.s, 0.58 * big, smooth(u / 0.75)) * (from === 3 ? 1 - smooth(t / 0.14) : 1), 0]
+    }
+    if (from === 2) return [lies.s, 0]
+    const [x, , z, big] = FOLDER()[3], w = clamp((t - 0.07 - c.turn * 0.44) / 0.26), u = w ** 1.5
+    if (u > 0) deal(lies, { x, y: 0.75 * big / 0.72, z: z + 0.12 * big }, tall ? 3.3 : 4, u)
+    return [w >= 1 ? 0 : mix(lies.s, 0.42 * big / 0.72, smooth(u / 0.4)), 0]
   }
 
   const m4 = new Matrix4(), q = new Quaternion(), e = new Euler(), v = new Vector3(), sc = new Vector3()
@@ -164,7 +245,7 @@ export async function start(canvas, { still = false } = {}) {
   function draw(now) {
     const width = canvas.clientWidth, height = canvas.clientHeight
     if (width !== W || height !== H) {
-      W = width; H = height; tall = W / H < 0.95
+      W = width; H = height; tall = W <= 860 && W / H < 0.95 // as in style.css: wider than that, the words stand beside it
       renderer.setPixelRatio(Math.min(devicePixelRatio, tall ? 1.75 : 2)); renderer.setSize(W, H, false)
       camera.aspect = W / H
     }
@@ -176,8 +257,9 @@ export async function start(canvas, { still = false } = {}) {
     const age = still ? 1 : born ? clamp((now - born) / 1150) : 0, up1 = clamp(age / 0.42) - 1, pop = Math.max(0.001, 1 + 2.4 * up1 ** 3 + 1.4 * up1 ** 2)
 
     // The folder.
-    const a = F[from], b = F[from + 1], ft = smooth(t), breathe = Math.sin(now * 0.0021) * 0.012
-    const fed = from === 3 ? smooth((t - 0.12) / 0.2) * (1 - smooth((t - 0.86) / 0.12)) : 0
+    // At the end it eats first and moves after: on its way it would run into the piles.
+    const a = F[from], b = F[from + 1], ft = from === 3 ? smooth((t - 0.78) / 0.22) : from === 1 ? smooth(t / 0.55) : smooth(t), breathe = Math.sin(now * 0.0021) * 0.012
+    const fed = from === 3 ? smooth(t / 0.14) * (1 - smooth((t - 0.76) / 0.1)) : 0
     const gulp = from === 3 ? Math.sin(clamp((t - 0.86) / 0.14) * Math.PI * 2) * 0.1 * (1 - clamp((t - 0.86) / 0.14)) : 0
     folder.position.set(mix(a[0], b[0], ft), mix(a[1], b[1], ft) + (from === 0 ? (1 - ft) * Math.sin(now * 0.0013) * 0.05 : 0) + Math.sin(ft * Math.PI) * 0.22, mix(a[2], b[2], ft))
     const size = mix(a[3], b[3], ft) * pop
@@ -208,33 +290,15 @@ export async function start(canvas, { still = false } = {}) {
 
     // The files.
     for (const c of cards) {
-      const spread = c.leaves && from >= 2 ? 0.5 : 0.42, begin = from === 2 ? 0.3 : 0
-      const order = from === 1 ? 1 - (c.level / 17) : from === 2 ? 1 - c.level / 11 : c.delay
-      const lag = from === 1 ? c.level / 17 : order
-      let u = clamp((t - begin - lag * spread * (1 - begin)) / ((1 - begin) * (1 - spread)))
-      const A = pose(c, from, now), B = pose(c, from + 1, now)
-      let k = smooth(u), px_ = mix(A.x, B.x, k), py_ = mix(A.y, B.y, k), pz = mix(A.z, B.z, k), s = mix(A.s, B.s, k)
-      if (from === 2 && c.leaves) { py_ += Math.sin(k * Math.PI) * 1.25 }
-      else if (from === 1) py_ += Math.sin(k * Math.PI) * 0.5
-      else if (from === 3) {
-        // Up over the mouth of the folder first, then in.
-        u = clamp((t - 0.16 - c.delay * 0.4) / 0.32)
-        const up = smooth(u / 0.62), down = smooth((u - 0.62) / 0.38), top = 2.95 * F[4][3] / 1.3
-        px_ = mix(A.x, B.x, up); pz = mix(A.z, B.z, up); py_ = mix(mix(A.y, top, up), B.y, down); s = mix(mix(A.s, 0.66, up), 0.4, down); k = up
-        if (c.leaves) s *= 1 - smooth(t / 0.2)
-        if (down >= 1) s = 0
-      }
-      if (age < 1) { const o = smooth((age - 0.16 - c.delay * 0.3) / 0.54); px_ = mix(0.1, px_, o); py_ = mix(1.3, py_, o) + Math.sin(o * Math.PI) * 0.5; pz = mix(-0.4, pz, o); s *= o }
-      q.setFromEuler(e.set(A.rx, A.ry, A.rz)); const q2 = pose.q ??= new Quaternion(); q2.setFromEuler(e.set(B.rx, B.ry, B.rz)); q.slerp(q2, k)
-      m4.compose(v.set(px_, py_, pz), q, sc.setScalar(Math.max(0.0001, s)))
+      const [s, dim] = place(c, from, t, now, age)
+      m4.compose(v, q, sc.setScalar(Math.max(0.0001, s)))
       slabs.setMatrixAt(c.i, m4); edges.setMatrixAt(c.i, m4); faces[c.kind].setMatrixAt(c.k, m4)
-      const dim = mix(A.dim, B.dim, k)
       faces[c.kind].setColorAt(c.k, one.copy(lit).lerp(dark, dim)); slabs.setColorAt(c.i, one.set(BODY[c.kind] ?? WHITE).lerp(dark, dim * 0.6))
     }
     all.forEach((m) => { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true })
 
     // The camera: beside the words on a wide window, above them on a tall one.
-    const high = from === 1 ? ft : from === 2 ? 1 : from === 3 ? 1 - ft : 0
+    const high = from === 1 ? ft : from === 2 ? 1 : from === 3 ? 1 - smooth(t) : 0
     const short = tall && H < 740 // a small phone: less room above the words
     const far = tall ? (short ? 18.6 : 14.4) : Math.max(10.6, 17.4 / camera.aspect)
     const mx = mouse && !tall ? mouse[0] : 0, my = mouse && !tall ? mouse[1] : 0
@@ -243,6 +307,9 @@ export async function start(canvas, { still = false } = {}) {
     camera.updateProjectionMatrix()
     renderer.render(scene, camera)
   }
+
+  // The graphics chip gets its programs ready beside the page, not in its way.
+  await renderer.compileAsync(scene, camera)
 
   let frame = 0
   const loop = (now) => { born ||= now; draw(now); frame = requestAnimationFrame(loop) }

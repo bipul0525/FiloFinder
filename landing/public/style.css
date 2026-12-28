@@ -1,6 +1,8 @@
 @font-face { font-family: Rubik; src: url(/fonts/rubik.woff2) format('woff2'); font-weight: 300 900; font-display: swap }
-:root { --coral: #fa3459; --deep: #c8183d; --ink: #0b090a; --paper: #fffbfa; --blush: #fef1ef; --soft: #5e5054; --line: 2.5px solid var(--ink); --pop: cubic-bezier(.34, 1.56, .64, 1); --out: cubic-bezier(.16, 1, .3, 1) }
+:root { --coral: #fa3459; --deep: #c8183d; --sun: #ffcb3d; --ink: #0b090a; --paper: #fffbfa; --blush: #fef1ef; --soft: #5e5054; --line: 2.5px solid var(--ink); --pop: cubic-bezier(.34, 1.56, .64, 1); --out: cubic-bezier(.16, 1, .3, 1) }
 * { box-sizing: border-box }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+[hidden] { display: none !important }
 html { background: var(--coral); scroll-behavior: smooth; -webkit-text-size-adjust: 100% }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 400 18px/1.6 Rubik, ui-rounded, system-ui, sans-serif; -webkit-font-smoothing: antialiased }
 h1, h2, h3, p, ul, dl, dd, figure { margin: 0 } ul { padding: 0; list-style: none }
@@ -42,17 +44,33 @@ h1 { font-size: clamp(50px, 6.6vw, 104px) } h2 { font-size: clamp(38px, 4.8vw, 6
 .live .step { position: absolute; left: 0; top: 50%; width: min(48vw, 760px); max-width: none; padding: 0 0 0 clamp(24px, 5vw, 84px); opacity: 0; visibility: hidden; transform: translateY(calc(-50% + 34px)); transition: opacity .28s, transform .28s, visibility 0s .28s }
 .live .step.on { opacity: 1; visibility: visible; transform: translateY(-50%); transition: opacity .55s .1s, transform .7s .1s var(--out) }
 
+@media (min-width: 861px) and (max-width: 1140px) { .live .step { width: 43vw } .step .button { padding: 0 22px; font-size: 17px } .step .search { padding: 0 18px; gap: 10px; font-size: 16px } }
 @media (min-width: 861px) { .story:not(.live) .step:first-child { position: absolute; top: min(50svh, 31vw); transform: translateY(-50%); width: 48vw; max-width: 760px } .story:not(.live) .step:nth-child(2) { padding-top: 40px } }
 
 section.block { padding: clamp(84px, 11vw, 160px) 0 0 }
 .lead { margin-top: 20px; max-width: 34em; font-size: clamp(18px, 1.5vw, 21px); color: var(--soft); text-wrap: pretty }
+
+/* Find three lost things. */
+#play .top { display: grid; grid-template-columns: 7fr 5fr; gap: 20px 60px; align-items: end } #play .lead { margin: 0 }
+#lost { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 40px } #lost button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 22px 0 14px; border: var(--line); border-radius: 99px; background: var(--paper); color: inherit; font: 600 18px Rubik, sans-serif; text-align: left; cursor: pointer; transition: background .2s, transform .25s var(--pop) } #lost button:hover { background: var(--blush) } #lost button:active { transform: scale(.98) }
+#lost i { flex: none; width: 26px; height: 26px; border: var(--line); border-radius: 9px; background: var(--paper) center / 18px no-repeat } #lost [data-on=true] { background: var(--sun) } #lost [data-on=true]:hover { background: var(--sun) } #lost [data-on=true] i { background-color: var(--ink); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='%23fffbfa' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3.5 9.5 4 4 7-8.500'/%3E%3C/svg%3E") } #lost .pop { animation: pop .5s var(--pop) } @keyframes pop { 40% { transform: scale(1.07) } }
+.desk { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px clamp(28px, 5vw, 72px); align-items: center; margin-top: 24px }
+.finder { padding: 14px 14px 18px; border: 3px solid var(--ink); border-radius: 36px; background: var(--paper) } .finder .search { display: flex; width: 100%; cursor: text } .finder .search:focus-within { background: var(--blush) }
+#q { flex: 1; min-width: 0; height: 52px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; caret-color: var(--coral) } #q::placeholder { color: var(--soft); opacity: 1 }
+#hits { min-height: 288px; margin-top: 10px } #hits li { display: grid; grid-template-columns: minmax(0, 1fr) 100px 76px 126px; gap: 14px; align-items: center; height: 48px; padding: 0 14px; border-radius: 14px; font-size: 17px; cursor: default } #hits span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #hits .n { font-weight: 500 } #hits .w, #hits .d { color: var(--soft) } #hits .s { text-align: right; font-variant-numeric: tabular-nums } #hits [aria-selected=true] { background: var(--coral) } #hits [aria-selected=true] span { color: var(--ink) } #hits .held { opacity: .5 } #hits mark { background: var(--sun); color: inherit; border-radius: 4px }
+#said { padding: 12px 14px 0; font-size: 16px; color: var(--soft); font-variant-numeric: tabular-nums }
+.put { display: grid; justify-items: center; gap: 22px; text-align: center } .put .small { color: var(--soft) } .pal { width: 210px; height: auto; overflow: visible } .pal .glint { transition: transform .18s var(--out) } .eyes { transform-box: fill-box; transform-origin: center; transition: transform .16s } .eyes.shut { transform: scaleY(.1) } .lid { transform-origin: 700px 1200px } .pal.gulp { animation: gulp .6s .3s var(--out) } .pal.gulp .lid { animation: lid .7s var(--out) } .pal.hop { animation: hop .7s var(--out) }
+@keyframes gulp { 35% { transform: scale(1.09, .92) } 70% { transform: scale(.96, 1.05) } } @keyframes lid { 35%, 55% { transform: scaleY(.82) skewX(-6deg) } } @keyframes hop { 40% { transform: translateY(-34px) rotate(-5deg) } }
+.put .keys button { display: grid; justify-items: center; gap: 1px; min-width: 104px; padding: 10px 14px 9px; border: 3px solid var(--ink); border-bottom-width: 9px; border-radius: 20px; background: var(--paper); color: inherit; font: 500 16px Rubik, sans-serif; cursor: pointer; transition: transform .12s, background .2s } .put .keys b { font-size: 25px; font-weight: 700 } .put .keys button:disabled { color: var(--soft); cursor: default } .put .keys button:not(:disabled):hover { background: var(--blush) } .put .keys button:not(:disabled):active, .put .keys .down { transform: translateY(6px); border-bottom-width: 3px; margin-bottom: 6px; background: var(--sun) }
+#won { display: grid; align-content: center; justify-items: start; gap: 14px; min-height: 288px; margin-top: 10px; padding: 28px 32px; border-radius: 22px; background: var(--sun); animation: pop .5s var(--pop) } #won p { font-size: 19px; max-width: 26em } #took { font-weight: 800; font-size: clamp(30px, 3.6vw, 48px) !important; letter-spacing: -.03em; line-height: 1.05 } #won .button { margin-top: 8px }
+.fly { position: fixed; z-index: 30; padding: 10px 18px; border: 3px solid var(--ink); border-radius: 14px; background: var(--paper); font-weight: 600; font-size: 17px; white-space: nowrap; pointer-events: none }
 
 /* Three looks. */
 .looks { padding-top: clamp(80px, 9vw, 130px) !important }
 .looks .top { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 28px }
 [role=tablist] { padding: 5px; gap: 2px } [role=tab] { min-height: 44px; padding: 0 20px; border: 0; border-radius: 99px; background: none; color: inherit; font: 600 17px Rubik, sans-serif; cursor: pointer; transition: background .2s } [role=tab]:hover { background: var(--blush) } [role=tab][aria-selected=true] { background: var(--coral) }
 .window { margin-top: 38px; border: 3.5px solid var(--ink); border-radius: clamp(14px, 1.8vw, 26px); overflow: hidden; background: var(--ink) } .window img { width: 100% }
-[role=tabpanel] figcaption { padding: 18px 4px 0; color: var(--soft) }
+[role=tabpanel] figcaption { padding: 18px 0 0; color: var(--soft) }
 
 /* What it does. */
 .pair { display: grid; grid-template-columns: 5fr 7fr; gap: clamp(32px, 5vw, 80px); align-items: center } .pair .window { margin: 0 }
@@ -61,20 +79,49 @@ section.block { padding: clamp(84px, 11vw, 160px) 0 0 }
 .many { display: grid; grid-template-columns: repeat(3, 1fr); gap: 42px clamp(28px, 4vw, 60px); margin-top: 52px } .many p { margin-top: 7px; color: var(--soft); font-size: 17px }
 .many kbd, .facts kbd { padding: 1px 8px; border: 2px solid var(--ink); border-radius: 8px; font: 600 .82em Rubik, sans-serif; white-space: nowrap }
 
+/* The big jobs. */
+.heavy { margin-top: clamp(84px, 11vw, 160px); padding: clamp(72px, 9vw, 124px) 0; background: var(--sun) } .heavy .lead { color: var(--ink) } .heavy .small { margin-top: 26px }
+.heavy dl { margin-top: 48px } .heavy dl div { display: grid; grid-template-columns: 6fr 6fr; gap: 6px clamp(28px, 5vw, 80px); align-items: baseline; padding: 20px 0; border-top: var(--line) } .heavy dt { font-weight: 700; font-size: clamp(23px, 2.5vw, 33px); line-height: 1.15; letter-spacing: -.02em; text-wrap: balance } .heavy dd { font-size: 19px; max-width: 32em; text-wrap: pretty }
+.wall { margin-top: 36px; font-size: clamp(21px, 2.65vw, 36px); font-weight: 700; line-height: 1.32; letter-spacing: -.02em } .wall li { display: inline; transition: color .6s } .wall li::after { content: ', '; white-space: pre-wrap } .wall li:last-child::after { content: '.' } .wall li:hover { color: var(--coral); transition-duration: 0s }
+.many code { font: 500 .9em ui-monospace, 'SF Mono', Menlo, monospace }
+
+/* Where it came from. */
+#browser .ways { margin-top: 30px } #browser .small { margin-top: 16px; color: var(--soft) } a.window { display: block }
+.which { margin-top: clamp(56px, 7vw, 96px); font-size: clamp(28px, 3.2vw, 42px); letter-spacing: -.025em; line-height: 1.1 } .both td, .both thead th + th { width: 27% } .both td { line-height: 1.35; text-wrap: balance }
+
 table { width: 100%; margin-top: 36px; border-collapse: collapse } th, td { padding: 15px 14px; border-bottom: 2px solid #0b090a1c; text-align: left; font-weight: 400 } thead th { font-weight: 700; border-color: var(--ink) } td, thead th + th { text-align: center; width: 21% } td:last-child { font-weight: 700; background: var(--blush) } thead th:last-child { background: var(--coral); border-radius: 16px 16px 0 0 }
 
 /* Install. */
 .install { margin-top: clamp(84px, 11vw, 160px); padding: clamp(72px, 9vw, 120px) 0; background: var(--coral) } .install h2 { color: #fff } .install .lead { color: var(--ink); font-weight: 500 }
 .install .ways { margin-top: 30px } .install .button svg { flex: none }
-.other { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 44px } .panel { padding: 26px 28px 28px; border: 3px solid var(--ink); border-radius: 28px; background: var(--paper); min-width: 0 } .panel p { margin-top: 6px; font-size: 17px; color: var(--soft) }
-.panel.wide { grid-column: 1 / -1 }
-.cmd { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 7px 7px 7px 18px; border: 2.5px solid var(--ink); border-radius: 18px; background: var(--blush) } .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; font: 500 15px ui-monospace, 'SF Mono', Menlo, monospace }
+.other { display: grid; gap: 20px; margin-top: 44px } .panel { padding: 26px 28px 28px; border: 3px solid var(--ink); border-radius: 28px; background: var(--paper); min-width: 0 } .panel p { margin-top: 6px; font-size: 17px; color: var(--soft) }
+.cmd { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 7px 7px 7px 18px; border: 2.5px solid var(--ink); border-radius: 18px; background: var(--blush) } /* A command is never cut off: it wraps between its words, or after a slash. */
+.cmd code { flex: 1; min-width: 0; padding: 6px 0; font: 500 15px/1.6 ui-monospace, 'SF Mono', Menlo, monospace } .cmd code span { white-space: nowrap }
 .copy { flex: none; min-width: 78px; min-height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--ink); color: var(--paper); font: 600 15px Rubik, sans-serif; cursor: pointer }
 
+.letter { display: grid; grid-template-columns: 5fr 7fr; gap: 32px clamp(40px, 6vw, 90px) } .letter h2 { font-size: clamp(34px, 3.9vw, 56px); line-height: 1.04 } .letter p { max-width: 33em; font-size: clamp(18px, 1.5vw, 21px); text-wrap: pretty } .letter p + p { margin-top: 1em } .letter .sign { font-weight: 700 } .letter .ways { margin-top: 28px }
 .faq { display: grid; grid-template-columns: 4fr 8fr; gap: 40px } details { border-bottom: 2px solid #0b090a1c } summary { display: flex; justify-content: space-between; gap: 20px; padding: 20px 0; font-weight: 600; font-size: 20px; cursor: pointer; list-style: none } summary::-webkit-details-marker { display: none } summary::after { content: '+'; font-weight: 500; font-size: 26px; line-height: 1; transition: transform .3s var(--out) } details[open] summary::after { transform: rotate(45deg) } details p { padding: 0 40px 24px 0; color: var(--soft) }
 
-footer { margin-top: clamp(84px, 11vw, 160px); padding: 44px 0 52px; border-top: var(--line); font-size: 17px } footer .wrap { display: grid; grid-template-columns: 1fr auto; gap: 24px 60px; align-items: center } footer .who { display: flex; align-items: center; gap: 16px } footer .who img { width: 58px; height: 58px; flex: none }
-footer .who a { font-weight: 700; text-decoration-color: var(--coral) } footer nav { display: flex; flex-wrap: wrap; gap: 0 24px } footer nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-weight: 500 } footer nav a:hover { text-decoration: underline; text-decoration-color: var(--coral) }
+/* What GitHub counts. */
+.tally { display: grid; grid-template-columns: 5fr 7fr; gap: 44px clamp(40px, 6vw, 90px); margin-top: 48px; align-items: start } #tally { display: grid; grid-template-columns: 1fr 1fr; gap: 34px 28px } #tally div { display: flex; flex-direction: column-reverse; justify-content: flex-end } #tally dd { font-weight: 800; font-size: clamp(46px, 5vw, 74px); line-height: 1; letter-spacing: -.04em } #tally dt { margin-top: 6px; font-weight: 600; line-height: 1.3 } #tally small { display: block; text-wrap: balance; font-size: 16px; font-weight: 400; color: var(--soft) }
+.tally table { margin: 0 } .tally caption { padding-bottom: 10px; text-align: left; font-weight: 700; font-size: 21px } .tally tbody :is(th, td) { width: auto; padding: 5px 0; border: 0; background: none; text-align: left; font-weight: 500; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums } .tally tbody td:nth-child(2) { padding: 0 20px; font-size: 16px; font-weight: 400; color: var(--soft) } .tally td:last-child { display: flex; align-items: center; gap: 10px; width: 100% } .tally tbody th, .tally tbody td:nth-child(2) { width: 1% } .tally tbody tr { height: 37px } .tally tbody td:last-child { width: auto; height: 37px; padding: 0 44px 0 0 } .tally i { flex: none; min-width: 3px; height: 16px; border-radius: 0 5px 5px 0; background: var(--coral) } .tally tr:hover i { background: var(--deep) } .tally b { font-weight: 600 }
+
+/* Write to me. */
+.talk { margin-top: clamp(84px, 11vw, 160px); padding: clamp(72px, 9vw, 120px) 0; background: var(--sun) } .talk .lead { color: var(--ink) } .talk .ways { margin-top: 28px } .talk .small { margin-top: 18px }
+#note label { display: block; font-weight: 700 } #note label span { font-weight: 400; color: var(--soft) } #note :is(textarea, #reach) { display: block; width: 100%; margin-top: 8px; padding: 14px 18px; border: 2.5px solid var(--ink); border-radius: 18px; background: var(--blush); color: inherit; font: inherit; resize: vertical } #note textarea { min-height: 150px; field-sizing: content; max-height: 420px } #note :is(textarea, #reach):focus { outline: 3px solid var(--coral); outline-offset: 0 }
+#note .starts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 24px } .starts button { min-height: 44px; padding: 0 16px; border: 2px solid var(--ink); border-radius: 99px; background: none; color: inherit; font: 500 16px Rubik, sans-serif; cursor: pointer } .starts button:hover { background: var(--sun) } #note .button { margin-top: 22px } #note .button:disabled { opacity: .6 } #note .small { margin-top: 14px; font-size: 16px }
+
+/* Short texts: lines of about the same length, no single word left over. */
+.lead, .step p, .many p, .facts li, .across td, .small, .put p, .panel p, figcaption, .faq details p { text-wrap: balance }
+
+/* The guides. */
+.plain, html:has(.plain) { background: var(--paper) } .guide { width: min(720px, 100% - 48px); margin-inline: auto; padding-top: clamp(130px, 14vw, 190px) } .guide h1 { font-size: clamp(42px, 6vw, 76px); overflow-wrap: break-word } .guide h2 { margin-top: 60px; font-size: clamp(27px, 3.2vw, 38px); letter-spacing: -.025em; line-height: 1.12 } .guide p, .guide ol { margin-top: 18px; font-size: 19px; text-wrap: pretty } .guide .lead { margin-top: 28px; font-size: clamp(21px, 2.1vw, 25px); line-height: 1.5; color: var(--ink) } .guide ol { padding-left: 1.4em } .guide li + li { margin-top: 10px } .guide li::marker { font-weight: 700 } .guide .small { margin-top: 44px; font-size: 16px; color: var(--soft) }
+.guide kbd { padding: 1px 8px; border: 2px solid var(--ink); border-bottom-width: 4px; border-radius: 8px; font: 600 .82em Rubik, sans-serif; white-space: nowrap } .guide aside { margin-top: 60px; padding: 28px 30px 30px; border: 3px solid var(--ink); border-radius: 28px; background: var(--sun) } .guide aside p { margin: 0 } .guide aside .ways { margin-top: 20px }
+.across { margin-top: 28px; overflow-x: auto } .across table { min-width: 660px; margin: 0 } .across th, .across td { width: auto; padding: 13px 14px 13px 0; font-size: 17px; line-height: 1.4; text-align: left; vertical-align: top; background: none; font-weight: 400 } .across thead th, .across th { font-weight: 700 } .across thead th { white-space: nowrap } .across thead th:last-child { border-radius: 0; background: none }
+.more { display: flex; flex-wrap: wrap; gap: 8px 30px; margin-top: 30px; font-weight: 500 }
+
+footer { margin-top: clamp(84px, 11vw, 160px); padding: 44px 0 52px; border-top: var(--line); font-size: 17px } footer .wrap { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 24px 60px; align-items: center } footer .who { display: flex; align-items: center; gap: 16px } footer .who img { width: 58px; height: 58px; flex: none }
+footer .who a { font-weight: 700; text-decoration-color: var(--coral) } footer nav { display: flex; flex-wrap: wrap; gap: 0 24px } @media (min-width: 861px) { footer nav { justify-content: flex-end } } footer nav a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; font-weight: 500 } footer nav a:hover { text-decoration: underline; text-decoration-color: var(--coral) }
 
 @media (max-width: 860px) {
   body { font-size: 17px } .wrap { width: calc(100% - 40px) }
@@ -83,9 +130,20 @@ footer .who a { font-weight: 700; text-decoration-color: var(--coral) } footer n
   .step { padding: 0 20px 64px }
   .live .step { top: auto; bottom: max(26px, env(safe-area-inset-bottom)); width: 100%; padding: 0 20px; transform: translateY(26px) } .live .step.on { transform: none }
   h1 { font-size: clamp(44px, 13vw, 60px) } h2 { font-size: clamp(34px, 10vw, 46px) } .step p { margin-top: 13px; font-size: 17px } .step .ways { margin-top: 18px } .step .small { margin-top: 10px; font-size: 15px } .step .button { min-height: 52px; padding: 0 22px; font-size: 17px } .prop { margin-top: 16px } .search { min-height: 50px; font-size: 16px } .sizes { font-size: 17px; gap: 6px } .keys kbd { min-width: 76px; height: 54px; font-size: 21px }
-  .pair, .pair.crop, .many, .other, .faq, footer .wrap { grid-template-columns: 1fr } .many { gap: 28px } .pair .window { order: 2 }
-  .looks .window { overflow-x: auto } .looks .window img { width: 200%; max-width: none } [role=tab] { padding: 0 15px; font-size: 16px }
+  .pair, .pair.crop, .many, .letter, .faq, footer .wrap { grid-template-columns: 1fr } .many { gap: 28px } .pair .window { order: 2 }
+  #play .top, .desk, .tally, .heavy dl div { grid-template-columns: minmax(0, 1fr) } #lost { gap: 8px; margin-top: 28px } #lost li, #lost button { width: 100% } #lost button { font-size: 17px } .finder { border-radius: 30px; padding: 10px 10px 14px } #hits li { grid-template-columns: minmax(0, 1fr) 70px; font-size: 16px; padding: 0 10px } #hits .w, #hits .d { display: none } #said { min-height: 62px; padding: 10px 10px 0 } .put { grid-template-columns: 96px minmax(0, 1fr); gap: 14px 18px; justify-items: start; align-items: center; text-align: left } .pal { width: 96px } .put .small { grid-column: 1 / -1 } .put .keys button { min-width: 92px } #won { padding: 22px }
+  [role=tab] { padding: 0 15px; font-size: 16px }
   th, td { padding: 12px 6px; font-size: 16px } .panel { padding: 22px 18px }
 }
+@media (max-width: 560px) {
+  .cmd { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 10px 10px } .cmd code { flex: none; padding: 4px 8px; font-size: 14px }
+  aside .button { min-height: 52px; padding: 0 20px; font-size: 17px; white-space: nowrap }
+  /* The table of apps: one block for each app. */
+  .across table { min-width: 0 } .across :is(table, tbody, tr, th, td) { display: block; width: auto; text-align: left } .across thead { display: none }
+  .across tbody tr { padding: 16px 0; border-top: 2px solid var(--ink) } .across tbody :is(th, td) { padding: 2px 0; border: 0; background: none; font-weight: 400 } .across tbody th { font-size: 19px; font-weight: 700 }
+  .across td::before { color: var(--soft) } .across td:nth-child(2)::before { content: 'Needs: ' } .across td:nth-child(3)::before { content: 'Open source: ' } .across td:nth-child(4)::before { content: 'Best at: ' }
+}
 @media (max-width: 860px) and (max-height: 740px) { .step .small, .live .step .button.light { display: none } .step h1 { font-size: 37px } .step h2 { font-size: 32px } .step p { font-size: 16px; line-height: 1.42 } .live .step { bottom: 18px } }
+/* A phone on its side: the words beside the folder, as on a wide window. */
+@media (max-width: 860px) and (min-aspect-ratio: 11/10) { .live .stage { min-height: 340px } .live .step, .live .step.on { top: calc(50% + 30px); bottom: auto; width: 45vw; padding-right: 0; transform: translateY(-50%) } .live .step h1 { font-size: 32px } .live .step h2 { font-size: 28px } .live .step p { font-size: 15px } .step .search { padding: 0 14px; gap: 8px; font-size: 14px } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto } *, ::after { animation: none !important; transition: none !important } }
