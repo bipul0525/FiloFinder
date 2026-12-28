@@ -167,7 +167,7 @@ final class PlaceCard: NSView {
         let groups = Storage.Group.allCases.map { g in (g, segments.filter { $0.group == g }) }.filter { !$0.1.isEmpty }
         func total(_ list: [Storage.Segment]) -> Int64 { list.reduce(0) { $0 + $1.bytes } }
         if segments.isEmpty {
-            bar.parts = [(CGFloat(place.used) / capacity, place.online ? AppTheme.accent : .systemGray)]
+            bar.parts = [(CGFloat(place.used) / capacity, place.online ? AppTheme.gauge : .systemGray)]
         } else {
             // A stand-in root has no capacity of its own: the bar is then what is in it.
             let whole = place.capacity > 0 ? capacity : CGFloat(max(total(segments), 1))
@@ -224,12 +224,12 @@ final class PlaceCard: NSView {
             let text = progress == 0 ? "Reading what is on it…" : "Reading what is on it… \(progress.formatted()) items"
             stack.addArrangedSubview(UI.hstack([spinner, UI.label(text, size: 11.5)], spacing: 6))
         } else if needsAccess {
-            let button = NSButton(title: "Open Privacy Settings", target: self, action: #selector(openSettings))
+            let button = KeyButton.action("Open Privacy Settings", target: self, action: #selector(openSettings))
             button.controlSize = .small
             button.bezelStyle = .rounded
             stack.addArrangedSubview(UI.hstack([UI.label("Seeing what fills this Mac needs Full Disk Access.", size: 11.5), button], spacing: 8))
         } else if place.online && !place.indexed {
-            let button = NSButton(title: "See What’s Using Space", target: self, action: #selector(analyze))
+            let button = KeyButton.action("See What’s Using Space", target: self, action: #selector(analyze))
             button.controlSize = .small
             button.bezelStyle = .rounded
             stack.addArrangedSubview(button)
@@ -353,7 +353,7 @@ final class PlaceCard: NSView {
         // The words take the width the button leaves.
         words.setContentHuggingPriority(.init(1), for: .horizontal)
         detail.setContentHuggingPriority(.init(1), for: .horizontal)
-        let button = NSButton(title: "Review…", target: self, action: #selector(freeUp))
+        let button = KeyButton.action("Review…", target: self, action: #selector(freeUp))
         button.bezelStyle = .rounded
         button.controlSize = .regular
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -445,7 +445,7 @@ final class CloudCard: NSView {
         if let u = usage, let total, total > 0 {
             let bar = UsageBar()
             bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.parts = [(CGFloat(u.used) / CGFloat(total), u.used > total ? .systemOrange : AppTheme.accent)]
+            bar.parts = [(CGFloat(u.used) / CGFloat(total), u.used > total ? .systemOrange : AppTheme.gauge)]
             stack.addArrangedSubview(bar)
             bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             bar.heightAnchor.constraint(equalToConstant: 10).isActive = true
@@ -487,6 +487,9 @@ class SpaceTable: NSTableView {
     var onOpen: () -> Void = {}
     var onUp: () -> Void = {}
     var onClose: () -> Void = {}
+    /// ⌘C on a row; nil where there is nothing to copy.
+    var onCopy: (() -> Void)?
+    @objc func copy(_ sender: Any?) { if let onCopy { onCopy() } else { NSSound.beep() } }
     var menuProvider: (Int) -> NSMenu? = { _ in nil }
 
     override func keyDown(with event: NSEvent) {
@@ -543,7 +546,7 @@ final class SpaceCell: NSTableCellView {
         place.stringValue = row.place
         size.stringValue = ByteCountFormatter.string(fromByteCount: Int64(row.bytes), countStyle: .file)
         count.stringValue = row.isFolder ? "\(row.files.formatted()) \(row.files == 1 ? "item" : "items")" : ""
-        bar.parts = [(largest > 0 ? CGFloat(row.bytes) / CGFloat(largest) : 0, AppTheme.accent.withAlphaComponent(0.75))]
+        bar.parts = [(largest > 0 ? CGFloat(row.bytes) / CGFloat(largest) : 0, AppTheme.isStyled ? AppTheme.accent.withAlphaComponent(0.75) : NSColor.labelColor.withAlphaComponent(0.45))]
         chevron.isHidden = !(row.isFolder && !row.isPackage)
         alphaValue = row.hidden ? 0.75 : 1
         needsLayout = true
@@ -585,8 +588,8 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let subtitle = UI.label("", size: 11, color: .secondaryLabelColor)
     private let totalLabel = UI.label("", size: 13, weight: .medium, color: .labelColor)
     private lazy var backButton = UI.iconButton("chevron.left", "Back", target: self, action: #selector(goUp), size: 26)
-    private let archiveButton = PillButton("Free Up Space", symbol: "sparkles", target: nil, action: nil)
-    private let modeControl = NSSegmentedControl(labels: ["Folders", "Largest Files"], trackingMode: .selectOne, target: nil, action: nil)
+    private let archiveButton = KeyButton("Free Up Space", symbol: "internaldrive", tip: "What can go, and what it costs you", role: .main, height: 30, target: nil, action: nil)
+    private let modeControl = Segments(labels: ["Folders", "Largest Files"], trackingMode: .selectOne, target: nil, action: nil)
     private let overviewScroll = NSScrollView()
     private let cards = NSStackView()
     private let table = SpaceTable()
@@ -654,10 +657,6 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         card.translatesAutoresizingMaskIntoConstraints = false
         let shadow = NSView()
         shadow.wantsLayer = true
-        shadow.shadow = NSShadow()
-        shadow.layer?.shadowOpacity = 0
-        shadow.layer?.shadowRadius = 24
-        shadow.layer?.shadowOffset = CGSize(width: 0, height: -8)
         shadow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadow)
         shadow.addSubview(card)
@@ -677,7 +676,8 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let close = UI.closeButton(target: self, action: #selector(closeClicked))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        archiveButton.toolTip = "What can go, and what it costs you"
+        archiveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        archiveButton.setContentHuggingPriority(.required, for: .horizontal)
         archiveButton.target = fm
         archiveButton.action = #selector(FileManagerWindowController.showArchive(_:))
         let header = UI.hstack([backButton, titles, spacer, archiveButton, modeControl, totalLabel, close], spacing: 10)
@@ -837,9 +837,9 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let service = IndexService.shared
         let root = mac.root
         let home = root == "/" ? Tab.home : root
-        // A stand-in root (tests) has no capacity of its own: its total is what is used.
-        let used = root == "/" ? mac.used : Int64(service.folderSize(root)?.disk ?? 0)
         queue.async { [weak self] in
+            // A stand-in root (tests) has no capacity of its own: its total is what is used.
+            let used = root == "/" ? mac.used : Int64(service.folderSize(root)?.disk ?? 0)
             let segments = Storage.macSegments(root: root, home: home, used: used)
             let areas = root == "/" ? Storage.hiddenAreas(home: home) : []
             DispatchQueue.main.async {
@@ -858,7 +858,7 @@ final class StoragePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 if had != (growth?.items ?? []) { self.rebuildCards() }
             }
             // What can go takes longer to add up: it follows.
-            let clearable = Cleanup.items(home: home).reduce(Int64(0)) { $0 + $1.bytes }
+            let clearable = Cleanup.items(home: home).filter { $0.tier == .safe }.reduce(Int64(0)) { $0 + $1.bytes }
             DispatchQueue.main.async {
                 guard let self, gen == self.generation, self.place == nil, clearable != self.macClearable else { return }
                 self.macClearable = clearable

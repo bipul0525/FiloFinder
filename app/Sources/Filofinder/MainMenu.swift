@@ -9,7 +9,12 @@ enum MainMenu {
         let main = NSMenu()
 
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Filofinder", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let about = NSMenuItem(title: "About FiloFinder", action: #selector(AboutWindow.show(_:)), keyEquivalent: "")
+        about.target = AboutWindow.shared
+        appMenu.addItem(about)
+        let write = NSMenuItem(title: "Send an Anonymous Message…", action: #selector(AboutWindow.write(_:)), keyEquivalent: "")
+        write.target = AboutWindow.shared
+        appMenu.addItem(write)
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(Updater.showUpdate(_:)), keyEquivalent: "")
         updates.target = Updater.shared
         appMenu.addItem(updates)
@@ -27,6 +32,9 @@ enum MainMenu {
         let file = NSMenu(title: "File")
         file.addItem(withTitle: "New Window", action: #selector(AppDelegate.newWindow(_:)), keyEquivalent: "n")
         file.addItem(withTitle: "New Tab", action: #selector(FM.newTab(_:)), keyEquivalent: "t")
+        let reopen = NSMenuItem(title: "Reopen Closed Tab", action: #selector(FM.reopenClosedTab(_:)), keyEquivalent: "t")
+        reopen.keyEquivalentModifierMask = [.command, .shift]
+        file.addItem(reopen)
         file.addItem(withTitle: "Open Directory…", action: #selector(FM.openDirectory(_:)), keyEquivalent: "o")
         file.addItem(.separator())
         file.addItem(withTitle: "New Folder", action: #selector(FM.newFolder(_:)), keyEquivalent: "")
@@ -75,13 +83,17 @@ enum MainMenu {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Invert Selection", action: #selector(FM.invertSelection(_:)), keyEquivalent: "")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Find…", action: #selector(FM.showSearch(_:)), keyEquivalent: "f")
-        edit.addItem(withTitle: "Find in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
+        edit.addItem(withTitle: "Find by Name…", action: #selector(FM.showSearch(_:)), keyEquivalent: "f")
+        edit.addItem(withTitle: "Find by Name in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
+        let inside = NSMenuItem(title: "Find Text in Files…", action: #selector(FM.showTextSearch(_:)), keyEquivalent: "f")
+        inside.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(inside)
         add(edit, titled: "Edit", to: main)
 
         let view = NSMenu(title: "View")
         view.addItem(withTitle: "List View", action: #selector(FM.setListView(_:)), keyEquivalent: "1")
         view.addItem(withTitle: "Grid View", action: #selector(FM.setGridView(_:)), keyEquivalent: "2")
+        view.addItem(withTitle: "Column View", action: #selector(FM.setColumnView(_:)), keyEquivalent: "3")
         view.addItem(.separator())
         view.addItem(withTitle: "Zoom In", action: #selector(FM.zoomIn(_:)), keyEquivalent: "+")
         view.addItem(withTitle: "Zoom Out", action: #selector(FM.zoomOut(_:)), keyEquivalent: "-")
@@ -178,7 +190,8 @@ enum MainMenu {
 
     /// What each item does, shown when the pointer rests on it.
     static let tips: [String: String] = [
-        "About Filofinder": "Shows the version of FiloFinder you are using",
+        "Send an Anonymous Message…": "Tell the person who makes FiloFinder what you think. You don’t have to say who you are",
+        "About FiloFinder": "The version you are using, who made it, and a box to write to them",
         "Check for Updates…": "Looks for a newer version of FiloFinder",
         "Settings…": "Opens FiloFinder’s settings",
         "Default File Browser…": "Makes FiloFinder, or Finder again, the app that opens when another app shows a file",
@@ -209,10 +222,13 @@ enum MainMenu {
         "Copy Path": "Copies where the selected items are on the disk, as text",
         "Select All": "Selects everything in this folder",
         "Invert Selection": "Selects what is not selected, and deselects what is",
-        "Find…": "Searches the whole Mac by name",
-        "Find in This Folder…": "Searches only the folder that is open",
+        "Find by Name…": "Finds files and folders anywhere on the Mac by their names",
+        "Find by Name in This Folder…": "The same, only in the folder that is open and the folders in it",
+        "Find Text in Files…": "Finds words written inside documents, PDFs, notes and code in this folder",
         "List View": "Shows the files as a list with columns",
         "Grid View": "Shows the files as a grid of icons and previews",
+        "Column View": "The folders above, the open one and what is in the selected folder, side by side. ← and → move along.",
+        "Reopen Closed Tab": "Opens the tab you closed last, where it was.",
         "Zoom In": "Makes the icons bigger",
         "Zoom Out": "Makes the icons smaller",
         "Bigger Name Text": "Makes file names bigger",

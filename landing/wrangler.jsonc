@@ -5,6 +5,9 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "404-page", "run_worker_first": ["/get/*", "/numbers"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "404-page", "run_worker_first": ["/get/*", "/numbers", "/count"] },
+  // How many people use the app: src/people.js. Tables: people.sql. See them: npm run people
+  "d1_databases": [{ "binding": "PEOPLE", "database_name": "filofinder-people", "database_id": "2d59216b-beba-40d0-b5f0-be50fc8b11a4" }],
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "4801", "simple": { "limit": 20, "period": 60 } }],
   "routes": [{ "pattern": "filofinder.bipul.site", "custom_domain": true }]
 }

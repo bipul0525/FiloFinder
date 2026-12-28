@@ -5,19 +5,25 @@ import AppKit
 final class SettingsWindow: NSObject, NSWindowDelegate {
     static let shared = SettingsWindow()
     private var window: NSWindow?
+    private let scroll = NSScrollView()
+    /// Rows from the top down.
+    private final class Page: NSView { override var isFlipped: Bool { true } }
 
-    private let defaultBrowser = NSButton(checkboxWithTitle: "Open “Show in Finder” from other apps in Filofinder", target: nil, action: nil)
-    private let autoUpdates = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
-    private let autoInstall = NSButton(checkboxWithTitle: "Install updates automatically", target: nil, action: nil)
+    private let defaultBrowser = Tick(checkboxWithTitle: "Open “Show in Finder” from other apps in Filofinder", target: nil, action: nil)
+    private let autoUpdates = Tick(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
+    private let autoInstall = Tick(checkboxWithTitle: "Install updates automatically", target: nil, action: nil)
     private let accessState = UI.label("", size: 12, color: .labelColor)
     private let accessButton = NSButton(title: "Open System Settings…", target: nil, action: nil)
     private let textValue = UI.label("", size: 12, color: .labelColor)
     private let treeValue = UI.label("", size: 12, color: .labelColor)
-    private let theme = NSSegmentedControl(labels: AppTheme.all.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-    private let hidden = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
-    private let photos = NSButton(checkboxWithTitle: "Search inside pictures", target: nil, action: nil)
-    private let autoPreview = NSButton(checkboxWithTitle: "Open the preview when a picture or video is clicked", target: nil, action: nil)
-    private let network = NSButton(checkboxWithTitle: "Thumbnails for files on network drives", target: nil, action: nil)
+    private let theme = Segments(labels: AppTheme.all.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private let hidden = Tick(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
+    private let photos = Tick(checkboxWithTitle: "Find pictures by what they show", target: nil, action: nil)
+    private let autoPreview = Tick(checkboxWithTitle: "Open the preview when a picture or video is clicked", target: nil, action: nil)
+    private let countMe = Tick(checkboxWithTitle: "Count me among the people who use FiloFinder", target: nil, action: nil)
+    private let reopen = Tick(checkboxWithTitle: "Open the tabs from last time", target: nil, action: nil)
+    private let archives = Tick(checkboxWithTitle: "Open archives like folders", target: nil, action: nil)
+    private let network = Tick(checkboxWithTitle: "Thumbnails for files on network drives", target: nil, action: nil)
 
     private var controllers: [FileManagerWindowController] {
         NSApp.orderedWindows.compactMap { $0.windowController as? FileManagerWindowController }
@@ -27,9 +33,33 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         if window == nil { build() }
         sync()
         guard let window else { return }
-        if !window.isVisible { window.center() }
+        if !window.isVisible {
+            fit(window, into: (NSScreen.main ?? window.screen)?.visibleFrame.height ?? 800)
+            window.center()
+        }
         window.makeKeyAndOrderFront(nil)
     }
+
+    /// As tall as the page, or as the screen allows.
+    private func fit(_ window: NSWindow, into height: CGFloat) {
+        guard let page = scroll.documentView else { return }
+        page.layoutSubtreeIfNeeded()
+        let bar = window.frame.height - window.contentLayoutRect.height
+        window.setContentSize(NSSize(width: 480, height: min(page.fittingSize.height, height - bar - 16)))
+    }
+
+    #if DEBUG
+    /// The window's height on a screen this tall, and whether the last row can be brought into view.
+    func debugFit(_ height: CGFloat) -> (height: CGFloat, reachesEnd: Bool) {
+        guard let window, let page = scroll.documentView else { return (0, false) }
+        fit(window, into: height)
+        window.layoutIfNeeded()
+        page.scroll(NSPoint(x: 0, y: page.bounds.height))
+        let end = abs(scroll.contentView.bounds.maxY - page.bounds.height) < 1
+        page.scroll(.zero)
+        return (window.frame.height, end)
+    }
+    #endif
 
     func windowDidBecomeKey(_ notification: Notification) { sync() }
 
@@ -80,6 +110,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             head("General"),
             check(defaultBrowser, #selector(toggleDefault)),
             note("Downloads in your browser and “Reveal” in other apps then open here. Finder, the Desktop and Open and Save windows stay as they are. Other apps notice after they are restarted."),
+            check(reopen, #selector(toggleReopen)),
+            check(countMe, #selector(toggleCount)),
+            note("Once a day: one more person, with FiloFinder’s version, your macOS version and your country. No name, no ID, nothing about your files."),
             UI.hstack([check(autoUpdates, #selector(toggleUpdates)), spring(), button("Check Now", #selector(checkNow))], spacing: 8),
             check(autoInstall, #selector(toggleInstall)),
             note("On: a new version is downloaded when it is found and installed when you quit. Off: you are told when there is one and shown what changed, and nothing is installed until you agree."),
@@ -98,6 +131,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             note("Finds pictures by what is in them (“dog”, “receipt”). Pictures are read on this Mac only; turning it off forgets what was read."),
             check(autoPreview, #selector(toggleAutoPreview)),
             note("One click on a picture or video opens the preview pane beside it. Close the pane and it stays closed until FiloFinder is opened again; close it three times and this switches itself off."),
+            check(archives, #selector(toggleArchives)),
+            note("ZIP, RAR, 7z, tar and others: a double-click shows what is in them, and you take out what you need. Off: a double-click unpacks them."),
             check(network, #selector(toggleNetwork)),
             note("Off keeps browsing a network drive fast: each thumbnail is a read over the network."),
         ]
@@ -112,11 +147,24 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             if let l = v as? NSTextField, l.font?.pointSize == 11 { stack.setCustomSpacing(12, after: v) }
         }
         guard let content = w.contentView else { return }
-        content.addSubview(stack)
+        // On a small screen the page is taller than the window may be: then it scrolls.
+        let page = Page()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(stack)
+        scroll.documentView = page
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.verticalScrollElasticity = .none
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(scroll)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20), stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -22),
-            content.widthAnchor.constraint(equalToConstant: 480),
+            stack.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 24), stack.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: page.topAnchor, constant: 20), stack.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -22),
+            page.widthAnchor.constraint(equalToConstant: 480),
+            page.topAnchor.constraint(equalTo: scroll.contentView.topAnchor), page.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor), scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         ])
         window = w
     }
@@ -139,6 +187,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         hidden.isEnabled = fm != nil
         photos.state = PhotoIndex.shared.isEnabled ? .on : .off
         autoPreview.state = AutoPreview.enabled ? .on : .off
+        reopen.state = Sessions.reopens ? .on : .off
+        countMe.state = HeadCount.allowed ? .on : .off
+        archives.state = Packed.opensLikeFolder ? .on : .off
         network.state = fm?.networkThumbnails == true ? .on : .off
         network.isEnabled = fm != nil
     }
@@ -181,5 +232,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         if AutoPreview.enabled { AutoPreview.dismissals = 0; AutoPreview.closedByHand = false }
         sync()
     }
+    @objc private func toggleCount() { HeadCount.allowed = countMe.state == .on }
+    @objc private func toggleReopen() { Sessions.reopens = reopen.state == .on }
+    @objc private func toggleArchives() { Packed.opensLikeFolder = archives.state == .on }
     @objc private func toggleNetwork() { controllers.forEach { if $0.networkThumbnails != (network.state == .on) { $0.toggleNetworkThumbnails(nil) } }; sync() }
 }

@@ -50,7 +50,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         set { UserDefaults.standard.set(newValue, forKey: "networkThumbnails") }
     }
     /// Whether rows of `tab` may read the disk for thumbnails and icons.
-    func loadsThumbnails(for tab: Tab) -> Bool { !tab.isNetwork || networkThumbnails }
+    func loadsThumbnails(for tab: Tab) -> Bool { (!tab.isNetwork || networkThumbnails) && tab.archive == nil }
 
     @objc func toggleNetworkThumbnails(_ sender: Any?) {
         networkThumbnails.toggle()
@@ -83,6 +83,9 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     var debugTree: TreeSidebar { tree }
     /// A copied picture, while there is one: save it here or mark it up.
     private(set) lazy var clipboardCard = ClipboardCard(fm: self)
+    /// What is being done to files in this window, and the card that shows it.
+    let work = WorkList()
+    private(set) lazy var workCard = WorkCard(fm: self)
     private var leftPane: PaneView!
     // The right pane and the preview pane are built the first time they are
     // shown. Most launches never show them, and every view built before the
@@ -122,10 +125,28 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private let frameMonitor = FrameMonitor()
     private var frameText = ""
 
-    init(path: String?) {
-        let first = Tab(path: path ?? Tab.home)
-        leftTab = first
-        tabs = Self.loadPinnedTabs() + [first]
+    init(path: String?, restoring session: SessionWindow? = nil) {
+        let pinned = Self.loadPinnedTabs()
+        // The tabs from last time are only names until they are looked at: twenty of them cost
+        // what one does. The one in front is read now, so it has to be there.
+        let earlier = (session?.tabs ?? []).map { place in
+            let t = Tab(path: place.path)
+            t.back = place.back
+            return t
+        }
+        var open = pinned + earlier
+        var front = session.flatMap { open.indices.contains($0.front) ? open[$0.front] : nil } ?? Tab(path: path ?? Tab.home)
+        if session != nil, !Packed.exists(front.path) {
+            open.removeAll { $0 === front && !$0.isPinned }
+            front = Tab(path: Tab.home)
+        }
+        if !open.contains(where: { $0 === front }) { open.append(front) }
+        leftTab = front
+        tabs = open
+        if let split = session?.split, (session?.tabs.count).map({ split < pinned.count + $0 }) == true {
+            let other = (pinned + earlier)[split]
+            if other !== front, open.contains(where: { $0 === other }) { rightTab = other }
+        }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -150,6 +171,51 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         tree.waitForListings = 0
         Perf.mark("first refresh")
         trafficLights = TrafficLights(window: window, barHeight: Self.toolbarHeight)
+        if session != nil {
+            if session?.split != nil, rightTab != nil { toggleSplit(nil) }
+            dropGoneTabs(earlier.filter { $0 !== front })
+        }
+    }
+
+    // MARK: Tabs from last time
+
+    /// Folders that are not there any more lose their tab. Asked off the main thread: one on a
+    /// drive that does not answer must not hold up the window.
+    private func dropGoneTabs(_ restored: [Tab]) {
+        guard !restored.isEmpty else { return }
+        let paths = restored.map(\.path)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let gone = Set(paths.filter { !Packed.exists($0) })
+            guard !gone.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                for t in restored where gone.contains(t.path) && t !== self.leftTab && t !== self.rightTab { self.tabs.removeAll { $0 === t } }
+                self.refreshAll()
+            }
+        }
+    }
+
+    /// What it takes to have this window again. Tag views are left out: they are searches, not places.
+    var session: SessionWindow {
+        let kept = tabs.filter { !$0.isVirtual }
+        func index(_ tab: Tab?) -> Int? { kept.firstIndex { $0 === tab } }
+        return SessionWindow(tabs: kept.filter { !$0.isPinned }.map { .init(path: $0.path, back: $0.back.filter { !Tab.isPage($0) }.suffix(12)) },
+                             front: index(leftTab) ?? 0, split: splitMode ? index(rightTab) : nil)
+    }
+
+    /// Tabs closed in this window, the last one first.
+    private var closedTabs: [Tab] = []
+
+    @objc func reopenClosedTab(_ sender: Any?) {
+        guard let tab = closedTabs.popLast() else { NSSound.beep(); return }
+        tabs.append(tab)
+        tab.listing = nil
+        switchTo(tab)
+    }
+
+    /// In an archive: unpack all of it into the folder it is in.
+    @objc func extractAll(_ sender: Any?) {
+        if let archive = activeTab.archive { ops.extract(archive) }
     }
 
     @available(*, unavailable)
@@ -241,6 +307,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         clipboardCard.middle = middle
         clipboardCard.corner = corner
         NSLayoutConstraint.activate([middle, fits, clipboardCard.bottomAnchor.constraint(equalTo: panes.bottomAnchor, constant: -40)])
+        content.addSubview(workCard)
+        let foot = workCard.bottomAnchor.constraint(equalTo: panes.bottomAnchor, constant: -40)
+        workCard.foot = foot
+        NSLayoutConstraint.activate([foot, workCard.centerXAnchor.constraint(equalTo: panes.centerXAnchor),
+                                     workCard.widthAnchor.constraint(lessThanOrEqualTo: panes.widthAnchor, constant: -24)])
 
         // Light/Dark switch: colours baked into layers and labels must be
         // rebuilt right away, not on the next relaunch.
@@ -268,7 +339,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         frameMonitor.onReport = { [weak self] r in
-            self?.frameText = String(format: "· %.0f fps @ %.0f Hz · dropped %d", r.fps, r.refreshHz, r.dropped)
+            self?.frameText = String(format: "%.0f fps @ %.0f Hz · dropped %d", r.fps, r.refreshHz, r.dropped)
             self?.updateStatus()
         }
 
@@ -420,6 +491,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
     var debugCrumbs: [String] { breadcrumbs.debugCrumbs }
+    var debugPathBar: BreadcrumbBar { breadcrumbs }
 
     private var pageLeading: [NSLayoutConstraint] = []
     /// Where the file area starts, from the window's left edge.
@@ -492,8 +564,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func updateWatchers() {
-        leftWatcher.watch(leftTab.isVirtual || leftTab.accessDenied ? nil : leftTab.path)
-        rightWatcher.watch(splitMode && !(rightTab?.isVirtual ?? true) ? rightTab?.path : nil)
+        leftWatcher.watch(leftTab.isVirtual || leftTab.accessDenied ? nil : leftTab.diskFolder)
+        rightWatcher.watch(splitMode && !(rightTab?.isVirtual ?? true) ? rightTab?.diskFolder : nil)
     }
 
     /// Shows or hides the panels for the current mode.
@@ -530,14 +602,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         Perf.measure("first layout") { restoreSideWidths() }
         updateStatus()
         window?.title = activeTab.name
-        window?.representedURL = URL(fileURLWithPath: activeTab.path)
+        window?.representedURL = URL(fileURLWithPath: activeTab.archive ?? activeTab.path)
+        NotificationCenter.default.post(name: Sessions.changed, object: self)
     }
 
     private func updateStatus() {
-        let hiddenNote = showHidden ? "Hidden files shown · " : ""
-        leftPane.footer.update(tab: leftTab, timing: (focused == .left ? activity : nil) ?? (hiddenNote + leftTab.timing + frameText), tone: .left)
+        let notes = [showHidden ? "Hidden files shown" : "", frameText].filter { !$0.isEmpty }.joined(separator: " · ")
+        leftPane.footer.update(tab: leftTab, note: (focused == .left ? activity : nil) ?? notes, tone: .left)
         if splitMode, let r = rightTab {
-            rightPane.footer.update(tab: r, timing: (focused == .right ? activity : nil) ?? r.timing, tone: .right)
+            rightPane.footer.update(tab: r, note: (focused == .right ? activity : nil) ?? "", tone: .right)
         }
         breadcrumbs.search.setMatchCount(leftTab.listing.map { Int($0.count()) })
         // With something selected and the preview pane closed, a tab at the edge offers it.
@@ -555,6 +628,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     #if DEBUG
     func debugTreeRows() -> String { tree.debugRows() }
     var debugPanel: FilePanel { panel }
+    func debugOpenTab(_ path: String) { let t = Tab(path: path); tabs.append(t); switchTo(t) }
     var debugSelectedText: String? { leftPane.footer.debugSelectedText }
     var debugInspector: PreviewPaneView { preview }
     var debugPreviewTab: Bool { leftPane.previewTabShown }
@@ -902,7 +976,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     private static func loadPinnedTabs() -> [Tab] {
         (UserDefaults.standard.stringArray(forKey: pinnedKey) ?? [])
-            .filter { FileManager.default.fileExists(atPath: $0) }
+            .filter(Packed.exists)
             .map { let t = Tab(path: $0); t.pinnedPath = $0; return t }
     }
 
@@ -923,6 +997,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func close(_ tab: Tab) {
         guard !tab.isPinned, tabs.count > 1, let i = tabs.firstIndex(where: { $0 === tab }) else { return }
         tabs.remove(at: i)
+        noteClosed([tab])
         if tab === rightTab { rightTab = nil; splitMode = false; focused = .left }
         if tab === leftTab {
             leftTab = tabs[min(i, tabs.count - 1)]
@@ -933,6 +1008,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         refreshAll()
     }
 
+    private func noteClosed(_ gone: [Tab]) {
+        closedTabs += gone.filter { !$0.isVirtual }
+        if closedTabs.count > 20 { closedTabs.removeFirst(closedTabs.count - 20) }
+    }
+
     func duplicate(_ tab: Tab) {
         let copy = tab.duplicate()
         tabs.insert(copy, at: (tabs.firstIndex(where: { $0 === tab }) ?? tabs.count - 1) + 1)
@@ -940,6 +1020,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     func closeOthers(than tab: Tab) {
+        noteClosed(tabs.filter { !$0.isPinned && $0 !== tab })
         tabs = tabs.filter { $0.isPinned || $0 === tab }
         rightTab = nil
         splitMode = false
@@ -952,6 +1033,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
         let removed = tabs[(i + 1)...].filter { !$0.isPinned }
         tabs.removeAll { t in removed.contains { $0 === t } }
+        noteClosed(removed)
         if let r = rightTab, removed.contains(where: { $0 === r }) { rightTab = nil; splitMode = false; focused = .left }
         if removed.contains(where: { $0 === leftTab }) { switchTo(tab) }
         refreshAll()
@@ -1025,7 +1107,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func redoAction(_ sender: Any?) { notYet("Redo arrives in a later build") }
     /// Compress the selection into one ZIP next to it.
     @objc func createZip(_ sender: Any?) {
-        guard let paths = requireSelection() else { return }
+        guard changesAllowed(), let paths = requireSelection() else { return }
         let dest = activeTab.isVirtual ? (paths[0] as NSString).deletingLastPathComponent : activeTab.path
         ops.compress(paths, into: dest)
     }
@@ -1046,8 +1128,16 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// Tag results aren't a folder: nothing can be created or pasted there.
     private func requireRealFolder() -> Bool {
+        guard changesAllowed() else { return false }
         guard activeTab.isVirtual else { return true }
         UI.hud("This is a tag view — open a folder to add items", in: window)
+        return false
+    }
+
+    /// Nothing can be added to an archive, or changed in it.
+    private func changesAllowed() -> Bool {
+        guard activeTab.archive != nil else { return true }
+        UI.hud("Archives can be looked into, not changed. Take out what you need first.", in: window)
         return false
     }
 
@@ -1055,7 +1145,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func newFile(_ sender: Any?) { if requireRealFolder() { ops.newFile(in: activeTab.path) } }
     @objc func openInTerminal(_ sender: Any?) { if requireRealFolder() { ContextMenuBuilder.terminal(at: activeTab.path) } }
     @objc func copyItems(_ sender: Any?) { if let p = requireSelection() { ops.copy(p); panel.reloadVisible(); toolbar.update() } }
-    @objc func cutItems(_ sender: Any?) { if let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPaneIfBuilt?.panel.reloadVisible(); toolbar.update() } }
+    @objc func cutItems(_ sender: Any?) { if changesAllowed(), let p = requireSelection() { ops.cut(p); leftPane.panel.reloadVisible(); rightPaneIfBuilt?.panel.reloadVisible(); toolbar.update() } }
     @objc func pasteItems(_ sender: Any?) { if requireRealFolder() { ops.paste(into: activeTab.path) } }
     /// Edit → Paste Picture As: the copied picture becomes a file of the chosen kind.
     @objc func pastePictureAs(_ sender: NSMenuItem) {
@@ -1069,11 +1159,13 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
     /// Draw on the selected picture (arrows, circles, text), then copy it.
     @objc func markUp(_ sender: Any?) {
+        guard changesAllowed() else { return }
         guard let path = selectedPaths().first, Inspector.isImage(path) else { UI.hud("Select a picture to mark up", in: window); return }
         MarkupWindowController.show(path: path, from: self)
     }
     /// What is said in the selected video or recording, as text.
     @objc func transcribe(_ sender: Any?) {
+        guard changesAllowed() else { return }
         guard let path = selectedPaths().first, Transcription.canTranscribe(path) else { UI.hud("Select a video or a recording to transcribe", in: window); return }
         TranscriptWindowController.show(path: path, from: self)
     }
@@ -1082,16 +1174,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         let folder = (path as NSString).deletingLastPathComponent
         let name = uniqueName(dir: folder, name: (((path as NSString).lastPathComponent as NSString).deletingPathExtension) + " sound.m4a")
         let dest = (folder as NSString).appendingPathComponent(name)
-        setActivity("Taking out the sound…")
+        let job = work.begin("Taking the sound out of “\((path as NSString).lastPathComponent)”", files: [path])
         Task { @MainActor [weak self] in
             var failure: String?
             do { try await Transcription.extractAudio(from: path, to: dest) } catch { failure = error.localizedDescription }
             guard let self else { return }
-            self.setActivity(nil)
+            self.work.end(job, saying: failure == nil ? "Made “\(name)”" : nil)
             if let failure {
                 UI.hud(failure, in: self.window)
             } else {
-                UI.hud("Made “\(name)”", in: self.window)
                 self.operationFinished(select: self.activeTab.path == folder ? [name] : [])
             }
             done?(failure == nil ? dest : nil)
@@ -1130,12 +1221,13 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc(paste:) func pasteStandard(_ sender: Any?) { pasteItems(sender) }
     @objc(selectAll:) func selectAllStandard(_ sender: Any?) { selectAllItems(sender) }
     @objc func moveToBin(_ sender: Any?) {
-        guard let p = requireSelection() else { return }
+        guard changesAllowed(), let p = requireSelection() else { return }
         if activeTab.isTrash { ops.deletePermanently(p) } else { ops.moveToTrash(p) }
     }
-    @objc func deletePermanently(_ sender: Any?) { if let p = requireSelection() { ops.deletePermanently(p) } }
-    @objc func duplicateItems(_ sender: Any?) { if let p = requireSelection() { ops.duplicate(p) } }
+    @objc func deletePermanently(_ sender: Any?) { if changesAllowed(), let p = requireSelection() { ops.deletePermanently(p) } }
+    @objc func duplicateItems(_ sender: Any?) { if changesAllowed(), let p = requireSelection() { ops.duplicate(p) } }
     @objc func renameItem(_ sender: Any?) {
+        guard changesAllowed() else { return }
         let paths = selectedPaths()
         guard paths.count == 1 else { NSSound.beep(); return }
         ops.rename(paths[0])
@@ -1151,6 +1243,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// Rename several items by a rule (one item: the ordinary rename).
     @objc func renameItems(_ sender: Any?) {
+        guard changesAllowed() else { return }
         let paths = selectedPaths()
         if paths.count == 1 { ops.rename(paths[0]); return }
         guard paths.count > 1 else { NSSound.beep(); return }
@@ -1163,6 +1256,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// Names suggested from what is in the files.
     @objc func smartRename(_ sender: Any?) {
+        guard changesAllowed() else { return }
         let paths = selectedPaths()
         guard !paths.isEmpty else { NSSound.beep(); return }
         rename(paths, smart: true)
@@ -1172,6 +1266,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// The system's share menu (AirDrop, Mail, Messages…) for the selection.
     @objc func shareSelection(_ sender: Any?) {
+        guard changesAllowed() else { return }
         let urls = selectedPaths().map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty, let view = window?.contentView else { NSSound.beep(); return }
         let anchor = (sender as? NSView) ?? view
@@ -1185,19 +1280,19 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func copyText(from paths: [String], done: ((String) -> Void)? = nil) {
         let readable = paths.filter(TextReader.canRead)
         guard !readable.isEmpty else { UI.hud("Text can be copied from pictures and PDFs", in: window); return }
-        setActivity("Reading text…")
+        let job = work.begin("Reading the text in \(readable.count == 1 ? "“\((readable[0] as NSString).lastPathComponent)”" : "\(readable.count) items")", files: readable)
+        TextReader.explainWait(while: { [weak self] in self?.work.active.contains { $0 === job } ?? false }) { job.now(TextReader.firstTime) }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let text = readable.map { TextReader.lines(in: $0).joined(separator: "\n") }.filter { !$0.isEmpty }.joined(separator: "\n\n")
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.setActivity(nil)
                 if text.isEmpty {
-                    UI.hud("No text was found", in: self.window)
+                    self.work.end(job, saying: "No text was found")
                 } else {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                     let lines = text.split(whereSeparator: \.isNewline).count
-                    UI.hud("Copied \(lines) \(lines == 1 ? "line" : "lines") of text", in: self.window)
+                    self.work.end(job, saying: "Copied \(lines) \(lines == 1 ? "line" : "lines") of text")
                 }
                 done?(text)
             }
@@ -1280,6 +1375,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         ops.cutPaths.contains(path)
     }
 
+    /// On its way to the Trash or to another folder: shown faded, with a turning wheel.
+    func isLeaving(_ path: String) -> Bool { ops.leaving.contains(path) }
+
+    /// Draws the files on screen again, in both panes, after how they are marked has changed.
+    func repaintFiles() {
+        leftPane.panel.reloadVisible()
+        rightPaneIfBuilt?.panel.reloadVisible()
+    }
+
     func setActivity(_ text: String?) {
         activity = text
         toolbar.update()
@@ -1328,6 +1432,37 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     @objc func setGridView(_ sender: Any?) {
         viewMode = .grid
         refreshAll()
+    }
+
+    @objc func setColumnView(_ sender: Any?) {
+        viewMode = .columns
+        refreshAll()
+    }
+
+    /// Column view: opens `folder` with `name` selected there (or its first item), as one move.
+    func step(to folder: String, selecting name: String?, orFirst: Bool = false, then: (() -> Void)? = nil) {
+        let tab = activeTab
+        let settle = { [weak self] in
+            guard let self else { return }
+            if orFirst, tab.selection.isEmpty, let first = tab.row(0)?.name { tab.selection = [first] }
+            self.panel.applySelection()
+            if let name = tab.selection.first, let i = tab.listing?.indexOf(name: name) { self.panel.list.scrollRowToVisible(Int(i)) }
+            self.window?.makeFirstResponder(self.focusTarget)
+            self.selectionDidChange()
+            then?()
+        }
+        guard folder != tab.path else {
+            tab.selection = name.map { [$0] } ?? []
+            settle()
+            return
+        }
+        let from = tab.path
+        go(tab, to: folder) {
+            tab.back.append(from)
+            tab.forward.removeAll()
+            tab.selection = name.map { [$0] } ?? []
+            DispatchQueue.main.async(execute: settle)
+        }
     }
 
     @objc func zoomOut(_ sender: Any?) { zoomBy(-0.2) }
@@ -1463,13 +1598,12 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
-            let path = (field.stringValue.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
-                UI.hud("Folder not found", in: self?.window)
+            guard let place = TypedPath.find(TypedPath.readings(field.stringValue)), place.there else {
+                UI.hud("There is nothing at this path", in: self?.window)
                 return
             }
-            self?.navigate(to: path)
+            // A file is shown in its folder.
+            if TypedPath.isFolder(place.path) { self?.navigate(to: place.path) } else { self?.reveal([place.path]) }
         }
     }
 
@@ -1570,7 +1704,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// Whether the Space view can show a folder (its drive is in the index).
     func canShowSpace(_ folder: String) -> Bool {
-        folder.hasPrefix("/") && IndexService.shared.folderSize(folder) != nil
+        IndexService.shared.covers(folder)
     }
 
     /// What is using the space inside a folder.
@@ -1586,8 +1720,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// ⌘P: search inside the folder that is open.
     @objc func showFolderSearch(_ sender: Any?) {
-        searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.path))
+        searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.diskFolder))
     }
+
+    /// ⇧⌘F: words written inside the files of the open folder.
+    @objc func showTextSearch(_ sender: Any?) { searchPanel.open(mode: .text) }
 
     /// Search one drive (also one that is not connected: its index is kept).
     func showSearch(drive id: String) { searchPanel.open(mode: .search, scope: .volume(id)) }
@@ -1609,7 +1746,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     @objc func toggleFrameMonitor(_ sender: Any?) {
         if frameText.isEmpty {
-            frameText = "· measuring…"
+            frameText = "measuring…"
             frameMonitor.start(on: panel)
         } else {
             frameMonitor.stop()
@@ -1695,10 +1832,26 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             || (entry.kind == .symlink && FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue)
         if folderLike {
             navigate(to: path)
-        } else if Self.isZip(path) {
-            ops.extract(path) // our engine; Archive Utility stays under Open With
+        } else if tab.archive != nil {
+            openPacked([path])
+        } else if Packed.isArchive(path) {
+            openArchive(path)
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
+    /// An archive on the disk: looked into, or unpacked beside itself (Settings).
+    private func openArchive(_ path: String) {
+        if Packed.opensLikeFolder { navigate(to: path) } else { ops.extract(path) }
+    }
+
+    /// Files in an archive: real copies are opened. An archive in the archive is looked into.
+    private func openPacked(_ paths: [String]) {
+        Packed.copies(of: paths, fm: self, title: "Opening") { [weak self] real in
+            for path in real {
+                if Packed.isArchive(path) { self?.navigate(to: path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            }
         }
     }
 
@@ -1789,6 +1942,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case (24, [.command, .control]), (24, [.command, .control, .shift]): treeTextLarger(nil); return true   // ⌃⌘+ (and ⌃⌘=)
         case (27, [.command, .control]): treeTextSmaller(nil); return true          // ⌃⌘-
         case (29, [.command, .control]): treeTextDefault(nil); return true          // ⌃⌘0
+        case (124, []) where viewMode == .columns: return panel.stepColumn(into: true)     // → into the folder
+        case (123, []) where viewMode == .columns: return panel.stepColumn(into: false)    // ← out of it
         case (126, [.command]): goUp(nil); return true                              // ⌘↑
         case (125, [.command]): openSelection(); return true                        // ⌘↓
         case (96, []): refresh(nil); return true                                    // F5
@@ -1835,10 +1990,6 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         rightPaneIfBuilt?.panel.reload()
     }
 
-    static func isZip(_ path: String) -> Bool {
-        (path as NSString).pathExtension.lowercased() == "zip"
-    }
-
     /// Opens files with their default app; a single folder opens in place.
     func openPaths(_ paths: [String]) {
         var isDir: ObjCBool = false
@@ -1847,12 +1998,20 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             navigate(to: paths[0])
             return
         }
+        if activeTab.archive != nil {
+            if paths.count == 1, activeTab.listing?.indexOf(name: (paths[0] as NSString).lastPathComponent).flatMap({ activeTab.row(Int($0)) })?.kind == .folder {
+                navigate(to: paths[0])
+            } else { openPacked(paths) }
+            return
+        }
         for p in paths {
-            if Self.isZip(p) { ops.extract(p) } else { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+            if !Packed.isArchive(p) { NSWorkspace.shared.open(URL(fileURLWithPath: p)) } else if paths.count == 1 { openArchive(p) } else { ops.extract(p) }
         }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if activeTab.archive != nil, let action = item.action, Self.changing.contains(action) { return false }
+        if item.action == #selector(reopenClosedTab(_:)) { return !closedTabs.isEmpty }
         switch item.action {
         case #selector(toggleHidden(_:)): item.state = showHidden ? .on : .off
         case #selector(useDefaultTheme(_:)): item.state = AppTheme.chosen == .standard ? .on : .off
@@ -1864,6 +2023,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(toggleSplit(_:)): item.state = splitMode ? .on : .off
         case #selector(togglePreview(_:)): item.state = showPreview ? .on : .off
         case #selector(setListView(_:)): item.state = viewMode == .list ? .on : .off
+        case #selector(setColumnView(_:)): item.state = viewMode == .columns ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off
         case #selector(pasteItems(_:)), #selector(pasteStandard(_:)): return ops.canPaste && !ops.busy
         case #selector(pastePictureAs(_:)): return ops.looseKind == .picture && !ops.busy && !activeTab.isVirtual
@@ -1885,11 +2045,22 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return true
     }
 
+    /// What cannot be done in an archive.
+    private static let changing: Set<Selector> = [
+        #selector(newFolder(_:)), #selector(newFile(_:)), #selector(openInTerminal(_:)), #selector(cutItems(_:)), #selector(cutStandard(_:)),
+        #selector(pasteItems(_:)), #selector(pasteStandard(_:)), #selector(pastePictureAs(_:)), #selector(moveToBin(_:)), #selector(deletePermanently(_:)),
+        #selector(duplicateItems(_:)), #selector(createZip(_:)), #selector(renameItem(_:)), #selector(renameItems(_:)), #selector(smartRename(_:)),
+        #selector(markUp(_:)), #selector(transcribe(_:)), #selector(shareSelection(_:)), #selector(copyText(_:) as (FileManagerWindowController) -> (Any?) -> Void),
+        #selector(copyPictureAs(_:)),
+    ]
+
     func windowDidBecomeKey(_ notification: Notification) {
         window?.makeFirstResponder(panel.focusTarget)
     }
 
     func windowWillClose(_ notification: Notification) {
+        // The last window takes the app with it: its tabs are remembered while it is still here.
+        (NSApp.delegate as? AppDelegate)?.saveSession(closing: self)
         frameMonitor.stop()
     }
 }

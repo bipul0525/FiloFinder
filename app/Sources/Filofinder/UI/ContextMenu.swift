@@ -21,8 +21,12 @@ final class ContextMenuBuilder: NSObject {
         let label = single ? "“\(name)”" : "\(paths.count) Items"
         let isFolder = single && isDirectory(paths[0])
 
-        let zips = paths.allSatisfy(FileManagerWindowController.isZip)
-        add(menu, zips ? "Extract Here" : "Open", #selector(open))
+        if fm.activeTab.archive != nil { return packedMenu(menu, label: label, single: single) }
+        let archives = paths.allSatisfy(Packed.isArchive) && !paths.contains(where: isDirectory)
+        if !archives || Packed.opensLikeFolder { add(menu, "Open", #selector(open)) }
+        if archives { add(menu, "Extract Here", #selector(extractHere)) }
+        // Archives, and documents and apps that are archives underneath (.docx, .jar, .iso…).
+        if single, !isFolder, Packed.canLook(paths[0]), !(archives && Packed.opensLikeFolder) { add(menu, "Look Inside", #selector(lookInside)) }
         if let openWith = openWithMenu() {
             let item = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
             item.submenu = openWith
@@ -116,13 +120,50 @@ final class ContextMenuBuilder: NSObject {
         return menu
     }
 
+    /// In an archive: what can be done without changing it.
+    private func packedMenu(_ menu: NSMenu, label: String, single: Bool) -> NSMenu {
+        add(menu, "Open", #selector(open))
+        add(menu, single ? "Quick Look" : "Quick Look \(label)", #selector(quickLook))
+        menu.addItem(.separator())
+        add(menu, "Extract \(label)", #selector(takeOutHere)).toolTip = "Into the folder the archive is in"
+        add(menu, "Extract to…", #selector(takeOutTo))
+        add(menu, "Copy", #selector(copyAction))
+        menu.addItem(.separator())
+        add(menu, "Get Info", #selector(getInfo))
+        add(menu, "Copy Path", #selector(copyPath))
+        return menu
+    }
+
+    @objc private func extractHere() { for p in paths { fm.ops.extract(p) } }
+    @objc private func lookInside() { if let p = paths.first { fm.navigate(to: p) } }
+    @objc private func takeOutHere() { fm.ops.takeOut(paths, into: fm.activeTab.diskFolder) }
+    @objc private func takeOutTo() { let paths = paths; chooseFolder { [fm] in fm.ops.takeOut(paths, into: $0) } }
+    @objc private func extractAllHere() { fm.extractAll(nil) }
+    @objc private func extractAllTo() { if let archive = fm.activeTab.archive { chooseFolder { [fm] in fm.ops.extract(archive, into: $0) } } }
+
+    private func chooseFolder(_ then: @escaping (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: fm.activeTab.diskFolder)
+        panel.prompt = "Extract"
+        guard let window = fm.window else { return }
+        panel.beginSheetModal(for: window) { if $0 == .OK, let url = panel.url { then(url.path) } }
+    }
+
     // MARK: Background menu
 
     func backgroundMenu() -> NSMenu {
         paths = []
         let menu = NSMenu()
         menu.autoenablesItems = false
-        if fm.activeTab.isTrash {
+        let packed = fm.activeTab.archive != nil
+        if packed {
+            add(menu, "Extract All", #selector(extractAllHere))
+            add(menu, "Extract All to…", #selector(extractAllTo))
+            menu.addItem(.separator())
+        } else if fm.activeTab.isTrash {
             add(menu, "Empty Trash…", #selector(emptyTrash))
             menu.addItem(.separator())
         } else {
@@ -130,7 +171,7 @@ final class ContextMenuBuilder: NSObject {
             add(menu, "New File", #selector(newFile))
             menu.addItem(.separator())
         }
-        if fm.ops.canPaste {
+        if fm.ops.canPaste, !packed {
             add(menu, pasteTitle, #selector(paste))
             // A copied picture: the kind of file to make of it.
             if fm.ops.looseKind == .picture, !fm.activeTab.isVirtual {
@@ -162,13 +203,14 @@ final class ContextMenuBuilder: NSObject {
         let view = NSMenu()
         add(view, "Grid", #selector(asGrid)).state = fm.viewMode == .grid ? .on : .off
         add(view, "List", #selector(asList)).state = fm.viewMode == .list ? .on : .off
+        add(view, "Columns", #selector(asColumns)).state = fm.viewMode == .columns ? .on : .off
         let viewItem = NSMenuItem(title: "View As", action: nil, keyEquivalent: "")
         viewItem.submenu = view
         menu.addItem(viewItem)
         add(menu, "Show Hidden Files", #selector(toggleHidden)).state = fm.showsHidden ? .on : .off
         menu.addItem(.separator())
         add(menu, "Refresh", #selector(refresh))
-        add(menu, "Open in Terminal", #selector(openTerminalHere))
+        if !packed { add(menu, "Open in Terminal", #selector(openTerminalHere)) }
         add(menu, "Show in Finder", #selector(showFolderInFinder))
         return menu
     }
@@ -254,6 +296,7 @@ final class ContextMenuBuilder: NSObject {
     @objc private func invert() { fm.invertSelection(nil) }
     @objc private func asGrid() { fm.setGridView(nil) }
     @objc private func asList() { fm.setListView(nil) }
+    @objc private func asColumns() { fm.setColumnView(nil) }
     @objc private func toggleHidden() { fm.toggleHidden(nil) }
     @objc private func refresh() { fm.refresh(nil) }
 
@@ -281,7 +324,7 @@ final class ContextMenuBuilder: NSObject {
     }
 
     @objc private func showFolderInFinder() {
-        Finder.reveal([fm.activeTab.path])
+        Finder.reveal([fm.activeTab.archive ?? fm.activeTab.path])
     }
 
     @objc private func openTerminal() {
@@ -364,11 +407,11 @@ final class TagStrip: NSView {
     ]
     private let paths: [String]
 
-    init(paths: [String]) {
+    init(paths: [String], lead: CGFloat = 20) {
         self.paths = paths
         super.init(frame: NSRect(x: 0, y: 0, width: 230, height: 28))
         let current = Set(paths.flatMap(Self.tagNames(of:)))
-        var x: CGFloat = 20
+        var x: CGFloat = lead
         for (name, color) in Self.tags {
             let dot = TagDot(name: name, color: color, on: current.contains(name)) { [weak self] in self?.toggle(name) }
             dot.frame = NSRect(x: x, y: 5, width: 18, height: 18)

@@ -35,7 +35,7 @@ extension DebugTests {
         case "settings": after(1.0) { settings(fm) }
         case "freeup": after(1.0) { freeUp(fm) }
         case "keychain": after(0.5) { check("keychain: a secret can be stored, changed, read back and removed", CloudAccounts.debugKeychainRoundTrip()); exit(0) }
-        default: installNew(fm, env: env)
+        default: installNew(fm, env: env); installPacked(fm, env: env)
         }
     }
 
@@ -316,7 +316,7 @@ extension DebugTests {
         func poll() {
             if condition() { check(label, true); then(); return }
             waited += 0.1
-            if waited > seconds { check(label, false, "timed out"); debugOnTimeout(); exit(1) }
+            if waited > seconds { check(label, false, "timed out"); debugOnTimeout(); giveBack(); exit(1) }
             after(0.1, poll)
         }
         poll()
@@ -324,12 +324,33 @@ extension DebugTests {
 
     /// Set by a test to print what it sees when a step times out.
     nonisolated(unsafe) static var debugOnTimeout: () -> Void = {}
+    /// The clipboard belongs to whoever runs the test: what was on it is put back when the test ends, fails or is closed half-way.
+    nonisolated(unsafe) static var giveBack: () -> Void = {}
+    static func borrowClipboard() {
+        let board = NSPasteboard.general, count = board.changeCount
+        let items = (board.pasteboardItems ?? []).map { old in
+            let copy = NSPasteboardItem()
+            for t in old.types { if let d = old.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        }
+        giveBack = {
+            giveBack = {}
+            guard board.changeCount != count else { return }
+            board.clearContents()
+            if !items.isEmpty { board.writeObjects(items) }
+        }
+    }
+    static func closedEarly() {
+        log("the window was closed before the test was through → WRONG")
+        giveBack()
+    }
 
     /// Runs steps one after another: each acts, then waits for its condition.
     static func run(_ steps: [(String, () -> Void, () -> Bool)], done: @escaping () -> Void = { exit(0) }) {
         var rest = steps[...]
+        borrowClipboard()
         func next() {
-            guard let (label, action, condition) = rest.popFirst() else { done(); return }
+            guard let (label, action, condition) = rest.popFirst() else { giveBack(); done(); return }
             action()
             wait(label, seconds: 25, condition, then: next)
         }
@@ -563,6 +584,7 @@ extension DebugTests {
         run([
             ("settings: ⌘, opens one window that shows how things are set now", { s.show(nil) },
              { s.debugVisible && s.debugRows["hidden"] == false && s.debugRows["network"] == network && s.debugTextSize == "\(Int(size)) pt" }),
+            ("settings: on a small screen the window stays on it, and scrolls to the last row", {}, { let low = s.debugFit(700), tall = s.debugFit(2000); return low.height <= 700 && low.reachesEnd && tall.height > 800 && tall.reachesEnd }),
             ("settings: a tick takes effect at once", { s.debugClick("hidden") }, { fm.hiddenShown && s.debugRows["hidden"] == true }),
             ("settings: and back", { s.debugClick("hidden") }, { !fm.hiddenShown && s.debugRows["hidden"] == false }),
             ("settings: network thumbnails", { s.debugClick("network") }, { fm.networkThumbnails == !network }),
@@ -830,21 +852,44 @@ extension DebugTests {
         let copies = ["Documents/film.mov", "Documents/Backup/film copy.mov", "Pictures/film again.mov"]
         let sum = sha(root + "/" + copies[0])
         var preview: Int64 = 0, moved: Int64 = 0, trashed: [String] = [], freed: UInt64 = 0
-        var before: Int64 = 0
-        var appGone = false
+        var before: Int64 = 0, lines = 0
+        var appGone = false, goneBuild = false
+        let months = Archive.months
+        Archive.months = 6
+        func safe() -> Int64 { page.debugCleanup.filter { $0.tier == .safe }.reduce(0) { $0 + $1.bytes } }
+        let open = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier).first { !$0.hasPrefix("com.apple.") && Apps.isIdentifier($0) } ?? ""
+        // A cache of an app that is open now, whichever that is.
+        let busy = root + "/Library/Caches/" + (open.isEmpty ? "com.apple.none" : open)
+        try? fmgr.createDirectory(atPath: busy, withIntermediateDirectories: true)
+        fmgr.createFile(atPath: busy + "/in-use.db", contents: Data(repeating: 7, count: 50_000))
         var stuck: [StuckItem] = []
         debugOnTimeout = {
             log("freeup: shown \(page.debugSuggestions.map { "\($0.name)=\($0.bytes)" }) overview \(page.debugOverview.map { "\($0.title)=\($0.bytes)" })")
             log("freeup: cleanup \(page.debugCleanup.map { "\($0.title)=\($0.bytes)" }) dups \(page.debugDuplicates.map { "\($0.paths) \($0.reclaim)" }) status \(page.debugStatus) message \(page.debugMessage)")
             trashed.forEach { try? fmgr.removeItem(atPath: $0) }
+            Archive.months = months
         }
         run([
             ("freeup: the first page adds up each way of getting space back", { fm.showArchive(nil) }, {
-                let o = page.debugOverview
-                return o.map(\.title) == ["Safe to clear", "Already in the Trash", "Duplicates", "Big and not used for six months",
-                                          "Apps not opened for six months", "iPhone and iPad backups"]
-                    && o[0].bytes == page.debugCleanup.reduce(0) { $0 + $1.bytes } && o[0].bytes > 0 && o[4].bytes >= 1_500_000 && o[5].bytes >= 2_500_000
+                let o: [(title: String, bytes: Int64)] = page.debugOverview
+                func bytes(_ title: String) -> Int64 { o.first { $0.title == title }?.bytes ?? -1 }
+                let titles: [String] = ["Safe to clear", "Worth a look", "Already in the Trash", "Duplicates", "Big and not used for six months", "Downloads not used for six months",
+                                        "Apps not opened for six months", "Build folders of idle projects", "iPhone and iPad backups"]
+                guard o.map(\.title) == titles, bytes("Safe to clear") == safe() else { return false }
+                return bytes("Apps not opened for six months") >= 1_500_000 && bytes("iPhone and iPad backups") >= 2_500_000 && bytes("Build folders of idle projects") >= 1_200_000
             }),
+            ("freeup: a forgotten download is listed; the installer beside it is not (Clean Up has those)", { page.debugGo(.download) }, {
+                !page.debugLoading && page.debugSuggestions.map(\.name) == ["forgotten.bin"] && page.debugActionTitle != "Move to Trash"
+            }),
+            ("freeup: build folders come from the idle project only", { page.debugGo(.project) }, {
+                !page.debugLoading && page.debugSuggestions.map(\.path) == [root + "/Projects/idle/node_modules"] && page.debugSuggestions[0].note == "idle"
+            }),
+            ("freeup: “not used” can mean two years", { page.debugMonths(24) }, { !page.debugLoading && page.debugSuggestions.isEmpty && page.debugMessage == "No idle build folders" }),
+            ("freeup: (six months again)", { page.debugMonths(6) }, { !page.debugLoading && page.debugSuggestions.count == 1 }),
+            ("freeup: a ticked build folder goes, the project stays", {
+                page.debugTick("node_modules")
+                page.trashTicked { _, paths in goneBuild = true; paths.forEach { try? fmgr.removeItem(atPath: $0) } }
+            }, { goneBuild && !fmgr.fileExists(atPath: root + "/Projects/idle/node_modules") && fmgr.fileExists(atPath: root + "/Projects/idle/package.json") }),
             ("freeup: the apps card lists the app not opened for months, and not the fresh one", { page.debugGo(.app) }, {
                 !page.debugLoading && page.debugSuggestions.map(\.name) == ["Old Tool.app"] && page.debugActionTitle == "Move to Trash" && !page.debugActionEnabled
             }),
@@ -860,22 +905,36 @@ extension DebugTests {
             ("freeup: clicking the Old Files tab goes back to old files", { page.debugShow(.suggestions) }, {
                 !page.debugLoading && page.debugSuggestions.allSatisfy { $0.kind == .file } && page.debugActionTitle != "Move to Trash"
             }),
-            ("freeup: Clean Up lists caches and leftovers with their sizes, and not the user's own files", { fm.showArchive(nil); page.debugShow(.cleanup) }, {
-                page.debugCleanup.map(\.title) == ["App caches", "Logs"] && page.debugCleanup[0].bytes == du(root + "/Library/Caches")
+            ("freeup: Clean Up lists what is safe, then what to look at first", { fm.showArchive(nil); page.debugShow(.cleanup) }, {
+                let items: [Cleanup.Item] = page.debugCleanup
+                guard items.map(\.title) == ["App caches", "Logs", "Left behind by apps"], items.map(\.tier) == [.safe, .safe, .look] else { return false }
+                return items[2].parts.map(\.name) == ["net.gone-maker.gonetool"] && items[2].paths.count == 2
             }),
+            ("freeup: caches of macOS and of an open app are left out", {}, {
+                let names = page.debugCleanup[0].paths.map { ($0 as NSString).lastPathComponent }.sorted()
+                return names == ["com.example.app", "com.other"] && page.debugCleanup[0].bytes == du(root + "/Library/Caches/com.example.app") + du(root + "/Library/Caches/com.other")
+            }),
+            ("freeup: an item opens to show what it is made of, and its paths can be copied", {
+                lines = page.debugLines
+                page.debugOpenItem("App caches")
+                page.debugCopyPath(row: 2)
+            }, { page.debugLines == lines + 2 && NSPasteboard.general.string(forType: .string) == root + "/Library/Caches/com.example.app" }),
             ("freeup: installers count once they have sat in Downloads for a month", {}, {
                 // The files were made a moment ago, so look from six weeks ahead.
                 let later = Cleanup.items(home: root, minBytes: 1, now: Date().addingTimeInterval(42 * 86_400))
-                return later.first { $0.id == "installers" }?.paths.sorted() == [root + "/Downloads/new-setup.dmg", root + "/Downloads/old-setup.dmg"]
+                let found = later.first { $0.id == "installers" }
+                return found?.tier == .look && found?.paths.sorted() == [root + "/Downloads/new-setup.dmg", root + "/Downloads/old-setup.dmg"]
             }),
+            ("freeup: one part can be ticked alone", { page.debugTick("com.other") }, { page.debugStatus.hasPrefix("1 chosen") && page.debugActionEnabled }),
+            ("freeup: (unticked)", { page.debugShow(.cleanup) }, { !page.debugActionEnabled }),
             ("freeup: nothing is ticked for you", {}, { !page.debugActionEnabled && page.debugActionTitle == "Move to Trash" }),
             ("freeup: what is ticked goes to the Trash, and the space matches what was shown", {
                 page.debugTick("App caches"); page.debugTick("Logs")
-                preview = page.debugCleanup.reduce(0) { $0 + $1.bytes }
+                preview = safe()
                 page.clearTicked { bytes, paths in moved = bytes; trashed = paths }
             }, {
                 moved > 0 && moved == preview && trashed.reduce(Int64(0)) { $0 + du($1) } == preview
-                    && (try? fmgr.contentsOfDirectory(atPath: root + "/Library/Caches"))?.isEmpty == true && fmgr.fileExists(atPath: root + "/Downloads/old-setup.dmg")
+                    && !fmgr.fileExists(atPath: root + "/Library/Caches/com.other") && fmgr.fileExists(atPath: busy + "/in-use.db") && fmgr.fileExists(atPath: root + "/Library/HTTPStorages/net.gone-maker.gonetool") && fmgr.fileExists(atPath: root + "/Downloads/old-setup.dmg")
             }),
             ("freeup: (out of the Trash again)", { trashed.forEach { try? fmgr.removeItem(atPath: $0) } }, { trashed.allSatisfy { !fmgr.fileExists(atPath: $0) } }),
             ("freeup: what can't go to the Trash is listed with its path and a Show in Finder button", {
@@ -883,7 +942,7 @@ extension DebugTests {
                 try? fmgr.createDirectory(atPath: locked, withIntermediateDirectories: true)
                 fmgr.createFile(atPath: locked + "/keep.log", contents: Data(repeating: 1, count: 4096))
                 chmod(locked, 0o555)
-                let result = Cleanup.clear([Cleanup.Item(id: "t", title: "t", detail: "", paths: [locked + "/keep.log"], bytes: 4096)])
+                let result = Cleanup.clear([Cleanup.Item(id: "t", title: "t", detail: "", parts: [Cleanup.Part(name: "keep.log", paths: [locked + "/keep.log"], bytes: 4096)])])
                 stuck = result.stuck
                 chmod(locked, 0o755)
                 StuckSheet.show(stuck, in: fm.window)
@@ -915,7 +974,7 @@ extension DebugTests {
             }, {
                 freed == 12_000_000 && copies.allSatisfy { sha(root + "/" + $0) == sum } && before - Int64(service.folderSize(root)?.disk ?? 0) >= 11_000_000 && page.debugDuplicates.isEmpty
             }),
-        ])
+        ], done: { Archive.months = months; exit(0) })
     }
 
     // MARK: cloud
@@ -1354,7 +1413,7 @@ extension DebugTests {
              { names() == ["Annual Report 2026.pdf"] && panel.debugChips == ["PDFs", "This month"] }),
             ("search: size words too", { panel.setText("videos larger than 100 mb") },
              { names() == ["big-video.mov"] && panel.debugChips == ["Videos", "Over 100 MB"] }),
-            ("search: nothing found says so", { panel.setText("zzzzqqqq") }, { names().isEmpty && panel.debugMessage == "Nothing found" }),
+            ("search: nothing found says so", { panel.setText("zzzzqqqq") }, { names().isEmpty && panel.debugMessage == "Nothing has this name" }),
             ("search: Show in Folder goes to the file's folder and selects it", { panel.setText("annual"); after(0.5) { panel.showInFolder() } },
              { panel.isHidden && fm.activeTab.path == root + "/Documents/Reports" && fm.activeTab.selection == ["Annual Report 2026.pdf"] }),
             ("search: ⇧⌘J lists folders only", { fm.showFolderJump(nil); panel.setText("proj filo") },

@@ -4,8 +4,8 @@ import Quartz
 /// One fact in the inspector: a small caption over its value. A click
 /// copies the value.
 final class InspectorRow: NSView {
-    private let label = UI.label("", size: 9.5, weight: .medium, color: .tertiaryLabelColor)
-    private let value = UI.label("", size: 11.5, color: .labelColor)
+    private let label = UI.label("", size: 10.5, color: .secondaryLabelColor)
+    private let value = UI.label("", size: 12, color: .labelColor)
     private let icon = NSImageView(image: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy") ?? NSImage())
     private let copy: String
     private var tracking: NSTrackingArea?
@@ -18,7 +18,7 @@ final class InspectorRow: NSView {
         wide = row.value.count > 17
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        label.stringValue = row.label.uppercased()
+        label.stringValue = row.label
         value.stringValue = row.value
         value.lineBreakMode = .byTruncatingMiddle
         value.setContentCompressionResistancePriority(.init(1), for: .horizontal)
@@ -31,10 +31,10 @@ final class InspectorRow: NSView {
         for v in [label, value, icon] as [NSView] { addSubview(v) }
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 36),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: icon.leadingAnchor, constant: -2),
             label.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            value.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            value.leadingAnchor.constraint(equalTo: leadingAnchor),
             value.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
             value.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1),
             icon.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
@@ -57,62 +57,14 @@ final class InspectorRow: NSView {
     override func mouseDown(with event: NSEvent) { copyValue() }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(hovered ? 0.1 : 0.045).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        // Flat: this is there to be read. Under the pointer the value lights up, and a click copies it.
+        value.textColor = hovered ? AppTheme.accent : .labelColor
     }
 
     func copyValue() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(copy, forType: .string)
         UI.hud("Copied", in: window)
-    }
-}
-
-/// One action in the inspector: a symbol over a word, on a tile.
-final class ActionTile: NSButton {
-    private var hovered = false { didSet { needsDisplay = true } }
-    private let symbol: NSImage?
-    private let word: String
-
-    init(_ title: String, symbol: String, tip: String, target: AnyObject?, action: Selector) {
-        self.symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        word = title
-        super.init(frame: .zero)
-        self.title = title
-        self.target = target
-        self.action = action
-        isBordered = false
-        toolTip = tip
-        setAccessibilityLabel(tip)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 48).isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let pressed = isHighlighted
-        NSColor.labelColor.withAlphaComponent(pressed ? 0.16 : hovered ? 0.1 : 0.045).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-        let tint: NSColor = hovered ? AppTheme.accent : .labelColor
-        if let image = symbol?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular).applying(.init(paletteColors: [tint]))) {
-            let size = image.size
-            image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: 17 - size.height / 2, width: size.width, height: size.height),
-                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
-        let text = NSAttributedString(string: word, attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor])
-        let size = text.size()
-        text.draw(at: NSPoint(x: max(2, (bounds.width - size.width) / 2), y: bounds.height - size.height - 6))
     }
 }
 
@@ -152,13 +104,12 @@ final class PreviewPaneView: NSView {
         counter.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
         placeholder.alignment = .center
         name.lineBreakMode = .byTruncatingMiddle
-        let close = UI.iconButton("xmark", "Close Preview", target: fm, action: #selector(FileManagerWindowController.togglePreview(_:)), size: 22)
-        let prev = UI.iconButton("chevron.left", "Previous item", target: self, action: #selector(prevItem), size: 22)
-        let next = UI.iconButton("chevron.right", "Next item", target: self, action: #selector(nextItem), size: 22)
-        let open = UI.iconButton("arrow.up.forward.app", "Open with default app", target: self, action: #selector(openItem), size: 22)
+        let close = KeyButton("", symbol: "xmark", tip: "Close Preview", height: 25, width: 28, target: fm, action: #selector(FileManagerWindowController.togglePreview(_:)))
+        let steps = KeyButton.pair(KeyButton("", symbol: "chevron.left", tip: "Previous item", joint: .left, height: 25, width: 28, target: self, action: #selector(prevItem)),
+                                   KeyButton("", symbol: "chevron.right", tip: "Next item", joint: .right, height: 25, width: 28, target: self, action: #selector(nextItem)))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let header = UI.hstack([counter, spacer, prev, next, open, close], spacing: 4)
+        let header = UI.hstack([counter, spacer, steps, close], spacing: 6)
 
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -246,7 +197,25 @@ final class PreviewPaneView: NSView {
         }
         placeholder.isHidden = true
         counter.stringValue = "\(Int(index) + 1) / \(tab.rows.count)"
-        let path = tab.fullPath(previewName)
+        var path = tab.fullPath(previewName)
+        // In an archive: a real copy is made to look at. What can be done with a file is not offered for it.
+        let packed = tab.archive != nil
+        if packed {
+            let row = tab.row(Int(index))
+            if row?.kind == .folder || (row?.size ?? 0) > 200_000_000 {
+                nothing(row?.kind == .folder ? "A folder in an archive" : "Open it to see it: it is large")
+                return
+            }
+            guard let real = Packed.readyCopy(path) else {
+                nothing("Reading…")
+                Packed.copies(of: [path], fm: fm, asking: false) { [weak self] real in
+                    guard let self, self.fm.activeTab === tab, self.fm.previewName == previewName else { return }
+                    if real.isEmpty { self.nothing("Open it to see it") } else { self.update() }
+                }
+                return
+            }
+            path = real
+        }
         // The same name can be a different picture a moment later: a screenshot still
         // being written, a download finishing, an edit in another app.
         let stamp = Self.stamp(path)
@@ -255,8 +224,21 @@ final class PreviewPaneView: NSView {
             shownStamp = stamp
             draw(path)
         }
-        show(paths: selected.count > 1 ? selected : [path])
+        show(paths: packed ? [] : selected.count > 1 ? selected : [path])
     }
+
+    /// Words where the preview would be.
+    private func nothing(_ text: String) {
+        placeholder.stringValue = text
+        placeholder.isHidden = false
+        if shownPath != nil { clearPreview() }
+        ql.isHidden = true
+        pictureView.isHidden = true
+        videoView.isHidden = true
+        show(paths: [])
+    }
+
+    var debugShown: String? { shownPath }
 
     private static func stamp(_ path: String) -> String {
         var st = stat()
@@ -358,6 +340,11 @@ final class PreviewPaneView: NSView {
     override func layout() {
         super.layout()
         giveQuickLook()
+        // Dragged past the width where the keys change rows.
+        if isNarrow != builtNarrow, !inspection.paths.isEmpty {
+            builtNarrow = isNarrow
+            DispatchQueue.main.async { [weak self] in self?.rebuild() }
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -496,18 +483,36 @@ final class PreviewPaneView: NSView {
         return out
     }
 
-    private func tile(_ title: String, _ symbol: String, _ tip: String, _ action: Selector) -> ActionTile {
-        ActionTile(title, symbol: symbol, tip: tip, target: self, action: action)
+    /// A key with its name written on it; `menu` adds the mark that says it opens a list.
+    private func key(_ title: String, _ symbol: String, _ tip: String, _ action: Selector, role: KeyButton.Role = .plain,
+                     joint: KeyButton.Joint = .none, menu: Bool = false) -> KeyButton {
+        KeyButton(title, symbol: symbol, tip: tip, role: role, joint: joint, opensMenu: menu, target: self, action: action)
     }
 
-    /// A button with its name written on it; `menu` adds the mark that says it opens a list.
-    private func button(_ title: String, _ symbol: String, _ tip: String, _ action: Selector, menu: Bool = false) -> ActionButton {
-        ActionButton(title, symbol: symbol, tip: tip, opensMenu: menu, target: self, action: action)
-    }
+    /// Too narrow for three keys with their names beside one another.
+    private var isNarrow: Bool { bounds.width < 330 }
+    private var builtNarrow = false
 
-    /// A small picture-only button that sits beside the thing it acts on.
-    private func small(_ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
-        ChipButton(symbol: symbol, tip: tip, target: self, action: action)
+    /// The keys in rows that are always full: four are two and two, five are two and three. In a
+    /// narrow pane two to a row, and an odd one out comes first, as wide as the pane.
+    private func deck(_ keys: [NSView]) -> [NSView] {
+        builtNarrow = isNarrow
+        var rows: [[NSView]] = []
+        if isNarrow {
+            let odd = keys.count % 2
+            if odd == 1 { rows.append([keys[0]]) }
+            rows += stride(from: odd, to: keys.count, by: 2).map { Array(keys[$0..<$0 + 2]) }
+        } else {
+            let first = keys.count > 3 ? keys.count / 2 : keys.count
+            rows = [Array(keys.prefix(first)), Array(keys.dropFirst(first))].filter { !$0.isEmpty }
+        }
+        return rows.map { cells in
+            let row = NSStackView(views: cells)
+            row.orientation = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 7
+            return row
+        }
     }
 
     private func link(_ title: String, _ action: Selector, tag: Int = 0, tip: String = "") -> NSButton {
@@ -528,15 +533,15 @@ final class PreviewPaneView: NSView {
         guard !i.paths.isEmpty else { return }
         let single = i.paths.count == 1
 
-        // Who it is: the name (click to copy it) with Rename beside it, then kind and size,
-        // then where it is with Copy Path beside that. Each button sits next to what it acts on.
+        // Who it is: the name (click to copy it), then kind and size, then where it is with Copy beside that.
         name.stringValue = i.title
         var head: [NSView] = [InspectorTitle(i.title, copy: single ? i.title : i.paths.map { ($0 as NSString).lastPathComponent }.joined(separator: "\n"))]
-        head.append(small("pencil", single ? "Rename" : "Rename them together", #selector(rename)))
-        if !single || !i.suggestedName.isEmpty || !i.isFolder {
-            head.append(small("wand.and.stars", "Smart Rename: a name from what is inside (a title, a headline, the date taken)", #selector(smartRename)))
-        }
-        let titleRow = UI.hstack(head, spacing: 5)
+        head.append(KeyButton("", symbol: "ellipsis", tip: "More: copy the name, zip, checksum and other things to do with " + (single ? "this" : "these"), height: 25, width: 32,
+                              target: self, action: #selector(moreMenu(_:))))
+        // The name takes the room, so the key stands in line with the ones below it.
+        head[0].setContentHuggingPriority(.init(1), for: .horizontal)
+        let titleRow = UI.hstack(head, spacing: 10)
+        titleRow.distribution = .fill
         titleRow.alignment = .top
         add(titleRow)
         let about = UI.label(i.place.isEmpty ? i.subtitle : i.subtitle + " · " + i.place, size: 11.5, color: .secondaryLabelColor)
@@ -557,30 +562,38 @@ final class PreviewPaneView: NSView {
             add(SuggestedNameCard(name: i.suggestedName, why: i.suggestedWhy, target: self, action: #selector(acceptSuggestion)), gapBefore: 12)
         }
 
-        // What this kind of file is for, first; then the two things done with any file; the rest under More.
-        var actions: [NSView] = []
+        // The keys. First what this kind of file is mostly opened for, in colour; then what else
+        // fits it; then what is done with any file. The rest is behind the ••• beside the name.
+        var keys: [NSView] = []
+        let speech = single && !i.isFolder && (i.paths.first.map(Transcription.canTranscribe) ?? false)
+        let rename = key("Rename", "pencil", single ? "Give it another name" : "Rename them together", #selector(rename), joint: .left)
+        let smart = KeyButton("", symbol: "wand.and.stars", tip: "Smart Rename: a name from what is inside (a title, a headline, the date taken)",
+                              joint: .right, width: 32, target: self, action: #selector(smartRename))
+        let naming: NSView = !single || !i.suggestedName.isEmpty || !i.isFolder ? KeyButton.pair(rename, smart)
+            : key("Rename", "pencil", "Give it another name", #selector(self.rename))
         if single, i.isImage {
-            actions += [
-                button("Mark Up", "pencil.tip.crop.circle", "Draw arrows, circles and text on it, hide private details, then copy it", #selector(markUp)),
-                button("Rotate", "rotate.right", "Turn the picture a quarter to the right. This changes the picture itself.", #selector(rotatePicture)),
-                button("Convert", "arrow.triangle.2.circlepath", "Make a copy as PNG, JPEG or HEIC", #selector(convertMenu(_:)), menu: true),
+            keys = [
+                key("Mark Up", "pencil.tip.crop.circle", "Draw arrows, circles and text on it, hide private details, then copy it", #selector(markUp), role: .main),
+                key("Rotate", "rotate.right", "Turn the picture a quarter to the right. This changes the picture itself.", #selector(rotatePicture)),
+                key("Convert", "arrow.triangle.2.circlepath", "Make a copy as PNG, JPEG or HEIC", #selector(convertMenu(_:)), menu: true),
             ]
-        }
-        if single, !i.isFolder, let path = i.paths.first, Transcription.canTranscribe(path) {
-            actions.append(button("Transcribe", "captions.bubble", "Write out what is said, in the language spoken. Copy it or save subtitles.", #selector(transcribe)))
+        } else if speech {
+            keys = [key("Transcribe", "captions.bubble", "Write out what is said, in the language spoken. Copy it or save subtitles.", #selector(transcribe), role: .main)]
             if i.sections.contains(where: { $0.rows.contains { $0.label == "Dimensions" } }) {
-                actions.append(button("Save Sound", "waveform", "Save the sound as a file of its own (.m4a), beside the video", #selector(extractAudio)))
+                keys.append(key("Save Sound", "waveform", "Save the sound as a file of its own (.m4a), beside the video", #selector(extractAudio)))
             }
+        } else if single {
+            keys = [key("Open", "arrow.up.forward", i.isFolder ? "Open this folder" : "Open it with its usual app", #selector(openItem), role: .main)]
         }
-        actions += [
-            button("Copy", "doc.on.doc", "Copy the file" + (single ? "" : "s") + ", to paste somewhere else", #selector(copyFile)),
-            button("Share", "square.and.arrow.up", "Share", #selector(share(_:))),
-            button("More", "ellipsis.circle", "Copy the name, zip, checksum and other things to do with " + (single ? "this" : "these"), #selector(moreMenu(_:)), menu: true),
+        keys += [
+            naming,
+            key("Copy", "doc.on.doc", "Copy the file" + (single ? "" : "s") + ", to paste somewhere else", #selector(copyFile)),
+            key("Share", "square.and.arrow.up", "Share", #selector(share(_:))),
         ]
-        for (n, row) in grid(actions, per: 3).enumerated() { add(row, gapBefore: n == 0 ? 12 : 0) }
+        for (n, row) in deck(keys).enumerated() { add(row, gapBefore: n == 0 ? 14 : 0) }
 
         if single {
-            let tags = TagStrip(paths: i.paths)
+            let tags = TagStrip(paths: i.paths, lead: 0)
             tags.translatesAutoresizingMaskIntoConstraints = false
             tags.widthAnchor.constraint(equalToConstant: 210).isActive = true
             tags.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -784,11 +797,14 @@ final class PreviewPaneView: NSView {
     /// Works out the file's SHA-256, copies it and shows it with the other facts.
     @objc func checksum() {
         guard let path = paths.first, !inspection.isFolder else { return }
-        if inspection.sections.contains(where: { $0.title == "Checksum" }) == false { UI.hud("Working out the checksum…", in: window) }
+        var job: Work?
+        if inspection.sections.contains(where: { $0.title == "Checksum" }) == false { job = fm.work.begin("Working out the checksum of “\((path as NSString).lastPathComponent)”", files: [path]) }
         queue.async { [weak self] in
             let sum = Inspector.sha256(path)
             DispatchQueue.main.async {
-                guard let self, self.paths.first == path else { return }
+                guard let self else { return }
+                if let job { self.fm.work.end(job) }
+                guard self.paths.first == path else { return }
                 guard let sum else { UI.hud("The file could not be read", in: self.window); return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(sum, forType: .string)
@@ -803,10 +819,12 @@ final class PreviewPaneView: NSView {
     /// Makes a changed copy of the picture beside it and selects it.
     func picture(_ action: ImageActions.Action, done: ((String?) -> Void)? = nil) {
         guard let path = paths.first else { return }
+        let job = fm.work.begin("Working on “\((path as NSString).lastPathComponent)”", files: [path])
         queue.async { [weak self] in
             let result = Result { try ImageActions.perform(action, on: path) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.fm.work.end(job)
                 switch result {
                 case .success(let made):
                     let name = (made as NSString).lastPathComponent
@@ -838,7 +856,8 @@ final class PreviewPaneView: NSView {
     @objc private func prevItem() { fm.stepPreview(-1) }
     @objc private func nextItem() { fm.stepPreview(1) }
     @objc private func openItem() {
-        if let n = fm.previewName { NSWorkspace.shared.open(URL(fileURLWithPath: fm.activeTab.fullPath(n))) }
+        guard let path = paths.first else { return }
+        if inspection.isFolder, !NSWorkspace.shared.isFilePackage(atPath: path) { fm.navigate(to: path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
     }
 
     #if DEBUG
@@ -859,118 +878,6 @@ final class PreviewPaneView: NSView {
     }
     func debugRow(_ label: String) -> InspectorRow? { shownRows.last { $0.0 == label }?.1 }
     #endif
-}
-
-/// A button in the preview pane: its picture and its name on one line.
-final class ActionButton: NSButton {
-    private var hovered = false { didSet { needsDisplay = true } }
-    private let symbol: NSImage?
-    private let word: String
-    private let opensMenu: Bool
-
-    init(_ title: String, symbol: String, tip: String, opensMenu: Bool, target: AnyObject?, action: Selector) {
-        self.symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        word = title
-        self.opensMenu = opensMenu
-        super.init(frame: .zero)
-        self.title = title
-        self.target = target
-        self.action = action
-        isBordered = false
-        toolTip = tip
-        setAccessibilityLabel(title)
-        setAccessibilityHelp(tip)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 28).isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.16 : hovered ? 0.1 : 0.055).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        let text = NSAttributedString(string: word, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.labelColor])
-        let image = symbol?.withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular).applying(.init(paletteColors: [hovered ? AppTheme.accent : .secondaryLabelColor])))
-        let mark = opensMenu ? NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 7.5, weight: .semibold).applying(.init(paletteColors: [.tertiaryLabelColor]))) : nil
-        let iconW = image?.size.width ?? 0, markW = mark.map { $0.size.width + 4 } ?? 0
-        // The words give way first when the pane is narrow.
-        let textW = min(text.size().width, max(bounds.width - iconW - markW - 5 - 12, 0))
-        var x = ((bounds.width - (iconW + 5 + textW + markW)) / 2).rounded()
-        if let image {
-            image.draw(in: NSRect(x: x, y: (bounds.height - image.size.height) / 2, width: iconW, height: image.size.height),
-                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            x += iconW + 5
-        }
-        let h = text.size().height
-        text.draw(with: NSRect(x: x, y: (bounds.height - h) / 2, width: textW, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        x += textW + 4
-        if let mark {
-            mark.draw(in: NSRect(x: x, y: (bounds.height - mark.size.height) / 2, width: mark.size.width, height: mark.size.height),
-                      from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
-    }
-}
-
-/// A small button with only a picture, beside the thing it acts on. It has a
-/// plate behind it so it reads as a button, and lights up under the pointer.
-final class ChipButton: NSButton {
-    private var hovered = false { didSet { needsDisplay = true } }
-    private let symbol: NSImage?
-
-    init(symbol: String, tip: String, target: AnyObject?, action: Selector) {
-        self.symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
-        super.init(frame: .zero)
-        title = ""
-        self.target = target
-        self.action = action
-        isBordered = false
-        toolTip = tip
-        setAccessibilityLabel(tip)
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 30).isActive = true
-        heightAnchor.constraint(equalToConstant: 24).isActive = true
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // The accent colour says "this can be pressed"; under the pointer the plate takes it too.
-        let accent = AppTheme.accent
-        let plate = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
-        (hovered || isHighlighted ? accent.withAlphaComponent(isHighlighted ? 0.34 : 0.22) : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
-        plate.fill()
-        (hovered ? accent.withAlphaComponent(0.5) : NSColor.labelColor.withAlphaComponent(0.16)).setStroke()
-        plate.lineWidth = 1
-        plate.stroke()
-        let tint = accent
-        guard let image = symbol?.withSymbolConfiguration(.init(pointSize: 13, weight: .semibold).applying(.init(paletteColors: [tint]))) else { return }
-        let size = image.size
-        image.draw(in: NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height),
-                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-    }
 }
 
 /// Where the selection is: the path on a plate, with a Copy button at its end.
@@ -994,33 +901,14 @@ final class PathField: NSView {
         label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         label.setContentHuggingPriority(.init(1), for: .horizontal)
         toolTip = path + "\n" + tip
-        let button = NSButton(title: "Copy", target: target, action: copy)
-        button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-        button.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
-        button.imagePosition = .imageLeading
-        button.isBordered = false
-        button.font = .systemFont(ofSize: 11.5, weight: .medium)
-        button.contentTintColor = AppTheme.accent
-        button.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: AppTheme.accent])
-        button.toolTip = copyTip
-        button.setAccessibilityLabel(copyTip)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let line = NSBox()
-        line.boxType = .custom
-        line.borderWidth = 0
-        line.fillColor = NSColor.labelColor.withAlphaComponent(0.14)
-        line.translatesAutoresizingMaskIntoConstraints = false
-        for v in [icon, label, line, button] as [NSView] { addSubview(v) }
+        let button = KeyButton("", symbol: "doc.on.doc", tip: copyTip, height: 25, width: 32, target: target, action: copy)
+        for v in [icon, label, button] as [NSView] { addSubview(v) }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 28),
+            heightAnchor.constraint(equalToConstant: 34),
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9), icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6), label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: line.leadingAnchor, constant: -8),
-            line.widthAnchor.constraint(equalToConstant: 1), line.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6), line.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -8),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10), button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -8),
+            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5), button.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityElement(false)
     }
@@ -1037,11 +925,24 @@ final class PathField: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false }
 
     override func draw(_ dirtyRect: NSRect) {
-        let plate = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
-        NSColor.labelColor.withAlphaComponent(hovered ? 0.09 : 0.055).setFill()
+        // Sunk into the pane, as the keys stand out of it.
+        let filo = AppTheme.isFilo, inset: CGFloat = filo ? 0.8 : 0.5
+        let plate = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: 10, yRadius: 10)
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        (filo ? Filo.blush : NSColor.black.withAlphaComponent((dark ? 0.24 : 0.045) + (hovered ? 0.05 : 0))).setFill()
         plate.fill()
-        NSColor.labelColor.withAlphaComponent(0.12).setStroke()
-        plate.lineWidth = 1
+        if !filo {
+            // A shadow falls in from the upper edge.
+            NSGraphicsContext.saveGraphicsState()
+            plate.addClip()
+            let shade = NSBezierPath(roundedRect: bounds.insetBy(dx: -0.5, dy: -0.5).offsetBy(dx: 0, dy: isFlipped ? 1.5 : -1.5), xRadius: 10, yRadius: 10)
+            shade.lineWidth = 2
+            NSColor.black.withAlphaComponent(dark ? 0.35 : 0.07).setStroke()
+            shade.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        (filo ? Filo.ink : NSColor.labelColor.withAlphaComponent(0.13)).setStroke()
+        plate.lineWidth = filo ? 1.6 : 1
         plate.stroke()
     }
 
@@ -1103,10 +1004,8 @@ final class SuggestedNameCard: NSView {
         reason.lineBreakMode = .byWordWrapping
         reason.maximumNumberOfLines = 2
         reason.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let button = NSButton(title: "Rename", target: target, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.toolTip = "Rename to “\(name)”"
+        let button = KeyButton("Use This Name", symbol: "checkmark", tip: "Rename to “\(name)”", role: .main, height: 28, target: target, action: action)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.setAccessibilityLabel("Rename to \(name)")
         let column = NSStackView(views: [head, title, reason, button])
         column.orientation = .vertical

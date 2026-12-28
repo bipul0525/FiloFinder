@@ -33,7 +33,7 @@ enum DiskAccess {
 final class DiskAccessSheet: NSWindowController {
     private var observer: NSObjectProtocol?
     private var poll: Timer?
-    private let dontAsk = NSButton(checkboxWithTitle: "Don’t show this again", target: nil, action: nil)
+    private let dontAsk = Tick(checkboxWithTitle: "Don’t show this again", target: nil, action: nil)
     var onGranted: () -> Void = {}
 
     init() {

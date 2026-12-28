@@ -75,10 +75,32 @@ the app. What is in it:
 | Yours | A picture of your own behind the files (blur, strength, behind the folder tree too); Settings window; FiloFinder's mark on tabs |
 | Updates | Told, shown what changed, installed on agreement |
 
+## Built, in the next release
+
+| Area | What |
+|---|---|
+| Text in Files | Find words inside your documents and code, folder by folder, next to the search by name |
+| Archives as folders | ZIP, RAR, 7z, tar and others open like a folder: sizes, thumbnails, preview, drag or copy out only what you need |
+| Zipping and unzipping | Rewritten to use every core. Names with accents or Japanese letters in ZIPs made by Finder come out right, dates stay right, and unpacked files keep macOS's "downloaded" mark |
+| Column view | ⌘3. The folders above, the open folder and what is in the selected one, side by side; ← and → move along, and every folder keeps its scroll place |
+| Free up space, wider | What is safe to clear and what to look at first are kept apart, and every line opens to its real folders. Lists of downloads, apps, files and build folders not used for 3, 6, 12 or 24 months. Caches of open apps are left alone |
+| Paste a path | Search takes a path as Finder, Terminal, a browser or an error message writes it and shows where it leads; if it is gone, things with the same name and the closest folder |
+| About | Who makes FiloFinder, and a box to write to them without giving a name |
+| Head count | Once a day: one more person, with version, macOS and country, no ID. A switch in Settings turns it off |
+| Look | macOS's new window buttons on macOS 26 and later; no more blue on switched-on buttons in the Default theme |
+| Small windows | The list keeps all its columns in view, also in split view, and a long path folds its middle folders away behind “…” so the folder you are in is always named |
+| Tabs | All windows and tabs come back on launch; ⇧⌘T reopens a closed tab |
+| Disk index | Survives a crash, a full disk and being quit half-way, and catches up without starting over |
+
+The counts arrive at `https://filofinder.bipul.site/count` ([landing/src/people.js](../landing/src/people.js)); `npm run people` in `landing/` shows them.
+
 ## Next
 
+- SFTP servers, next to S3 and WebDAV.
+- Compare two folders and bring them in line.
+- More languages.
+
 - Cloud files in Find, like drives.
-- Restore all tabs and the split state on launch.
 - Whole-UI zoom; Tab and ⇧Tab move focus between the tree and the list.
 - iCloud status badges on rows (today: Get Info and the Download Now / Remove Download commands).
 

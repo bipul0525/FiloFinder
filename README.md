@@ -78,7 +78,8 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 <p align="center"><img src="docs/free-up-space.webp" alt="Free Up Space: one total, and a list that says what each kind of clearing costs you" width="900"></p>
 
 - **One number, split by what it costs you:** safe to clear, already in the Trash, duplicates, your own old files, apps you have not opened for six months, iPhone and iPad backups.
-- **Clean Up** moves caches, logs, build leftovers and old installers to the Trash after you tick them.
+- **Clean Up** keeps two lists apart. *Safe to clear*: caches, logs and build leftovers that are made again when needed; what belongs to macOS or to an app that is open is left out. *Look first*: old installers, downloaded AI models, and what removed apps left behind. Open any line to see the folders in it, tick what should go, and it moves to the Trash.
+- **Not Used** lists big files, downloads, apps and the build folders (`node_modules`, `target`, …) of projects you have not touched for three months, six months, a year or two years.
 - **Duplicates** keeps every copy where it is and stores the bytes once.
 - **Archive** moves big things you have not used for six months to another drive, checks each copy against the original, and remembers where it went. *Bring Back* returns it.
 - Nothing is chosen for you and nothing is deleted: what you tick goes to the Trash.
@@ -86,9 +87,12 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 ### Find anything as you type
 
 - **Find (⌘F)** searches the whole Mac in a few milliseconds. Plain words work as filters: *pdfs in downloads this month*, *videos larger than 1 gb*.
-- **Find in This Folder (⌘P)** and **Jump to Folder (⇧⌘J)**.
+- **Text in Files (⇧⌘F)** finds words written inside the files of a folder: PDFs, Word, Excel and PowerPoint files, notes and code. Each result shows the line, with the page or line number.
+- **Paste a path** and it shows where that file or folder is, also as Terminal, a browser or an error message writes it. If it is gone, you get things with the same name and the closest folder.
+- One window for all of it, with three choices at the top: **Names**, **Text in Files** and **Folders** (⇥ switches). The field says what it looks through, and where.
+- **Only in this folder (⌘P)** and **Jump to Folder (⇧⌘J)**.
 - Drives stay searchable after you unplug them, marked with when they were last seen.
-- Optional: search inside pictures ("beach", "receipt"). Off until you turn it on; pictures are read on your Mac only.
+- Optional: find pictures by what they show ("beach", "receipt"). Off until you turn it on; pictures are read on your Mac only.
 
 ### Know a file at a glance
 
@@ -117,9 +121,11 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **Copies you can watch:** progress in bytes, pause and cancel.
 - **When something can’t go to the Trash**, FiloFinder lists it with its full path and a Show in Finder button: Finder can ask for your password or Touch ID and remove it there.
 - **Nothing is overwritten silently.** A name clash asks: Keep Both, Replace or Skip. A move to another drive removes the original only after the copy has been compared with it.
-- **Tabs**, pinned tabs, workspaces of tabs, and a **split view** (⌘M) with two folders side by side.
+- **Tabs** that are still there when you open the app again, pinned tabs, workspaces of tabs, ⇧⌘T for a tab closed by mistake, and a **split view** (⌘M) with two folders side by side.
 - **A folder tree** in the sidebar: folders open under their parent, and one branch stays open at a time. Drag and drop between folders, panes and other apps.
-- **Clean ZIP extraction:** fast, and without `__MACOSX` and `.DS_Store` junk.
+- **Column view** (⌘3), beside the grid (⌘2) and the list (⌘1): walk through folders with the arrow keys, and drop files into any column.
+- **Archives open like folders:** double-click a ZIP, RAR, 7z or tar to see what is in it, with folder sizes and picture thumbnails, and drag or copy out only what you need. ZIPs with a password too. Right-click *Look Inside* does the same for `.docx`, `.jar`, `.iso` and others.
+- **Fast zipping and unzipping** on every core, without `__MACOSX` and `.DS_Store` junk. On an Apple silicon Mac, 20,000 small files unzip in 0.7 seconds (macOS's own `ditto`: 3.6), and 800 MB of text and video zips in 1.8 seconds (`ditto`: 15).
 - **New File** (⌥⌘N), **Open in Terminal** (⌥⌘T), **Copy Path** (⌥⌘C), colour tags, and a Trash with Put Back.
 
 ### Cloud storage as folders
@@ -145,7 +151,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 ### Fast and small
 
 - A native Mac app: AppKit on a Rust core. A folder of 100,000 items lists in about a tenth of a second and scrolls without dropped frames.
-- About 11 MB. No account, no telemetry, no background service.
+- About 14 MB. No account, no ads, no background service.
 
 ## FiloFinder and Finder
 
@@ -159,6 +165,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 | Cloud buckets (R2, B2, S3, WebDAV) as folders | ✗ | ✓ |
 | Folder tree sidebar and split view | ✗ | ✓ |
 | Clean ZIP extraction | ✗ | ✓ |
+| Look inside ZIP, RAR and 7z without unpacking | ✗ | ✓ |
 | Tabs, Quick Look, tags, Trash | ✓ | ✓ |
 | Open source | ✗ | ✓ |
 
@@ -179,13 +186,14 @@ FiloFinder runs alongside Finder. It is a free alternative to paid Finder replac
 | Space | Quick Look |
 | ⌘M · ⇥ | Split view · Switch pane |
 | ⌘T · ⌘W | New tab · Close window |
-| ⌘1 · ⌘2 | List · Grid |
+| ⌘1 · ⌘2 · ⌘3 | List · Grid · Columns |
 | ⌘+ · ⌘− | Zoom icons |
 | ⌥⌘+ · ⌥⌘− | Name text size |
 | ⌃⌘+ · ⌃⌘− | Sidebar text and icon size |
 | ⇧⌘. | Show hidden files |
 | ⇧⌘H · ⇧⌘G | Home · Go to folder |
-| ⌘F · ⌘P · ⇧⌘J | Find · Find in this folder · Jump to folder |
+| ⌘F · ⌘P | Find by name · Find by name in this folder |
+| ⇧⌘F · ⇧⌘J | Find text in files · Jump to folder |
 | ⇧⌘S | Storage |
 | ⌥⌘N · ⌥⌘T | New file · Open in Terminal |
 | ⌘, | Settings |
@@ -205,7 +213,7 @@ cd core && cargo test             # core test suite
 ```
 
 The project has three parts:
-- `core/` holds the Rust engine: listing, file operations, the disk index and ZIP.
+- `core/` holds the Rust engine: listing, file operations, the disk index and archives.
 - `app/` holds the Swift/AppKit interface, connected to the core through [UniFFI](https://github.com/mozilla/uniffi-rs).
 - `landing/` is the website, [filofinder.bipul.site](https://filofinder.bipul.site).
 
@@ -227,11 +235,22 @@ See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 **Does anything get deleted automatically?** No. Free Up Space only suggests; what you tick goes to the Trash (or, for duplicates, stays in place and shares storage).
 
-**Why does macOS say the app "is damaged"?** It isn't notarised by Apple, because that requires a paid developer account. See [Install](#install) for the one-time fix.
+**Why does macOS say the app "is damaged"?** It isn't. Apple hasn't checked it, because that takes a developer account at $99 a year, and FiloFinder is a free side project that earns nothing. See [Install](#install) for the one-time fix. If you can help get it notarised, please [open an issue](https://github.com/bipul0525/FiloFinder/issues).
+
+## Tell me anything
+
+I'm [Bipul](https://bipul.site), and I make FiloFinder alone. What do you use it for? What broke? What is missing? [Write to me on my portfolio](https://bipul.site), or from **FiloFinder → Send an Anonymous Message…**. It goes straight to my Telegram, and you don't have to say who you are.
 
 ## Privacy
 
-Filofinder has no account and no telemetry. It uses the network for two things only: the update check against this repository's GitHub Releases, and the cloud storage accounts you connect yourself (straight to that service, with your keys, which stay in your Keychain). The search index, the archive catalog and what was read from pictures are files on your Mac and never leave it.
+Filofinder has no account, and it never sends anything about your files. It uses the network for:
+
+- **Updates:** a check against this repository's GitHub Releases.
+- **Your cloud storage:** the accounts you connect yourself, straight to that service. Your keys stay in your Keychain.
+- **Counting people:** once a day it tells filofinder.bipul.site that one more person used it, with FiloFinder's version, your macOS version and whether it is the first time ever, this week or this month. The country is worked out from the connection when it arrives; the IP address is not stored. No name, no ID. I make this alone, and it is how I learn how many people use it and where. Switch it off in **Settings → General**.
+- **Messages you choose to send** from About FiloFinder. They go through bipul.site to my Telegram with what you wrote, FiloFinder's version and your country.
+
+The search index, the archive catalog and what was read from pictures are files on your Mac and never leave it.
 
 Because the app is not notarised by Apple, you are trusting this repository's code and release signature. Both are open: the install script verifies the checksum and signature, and you can build it yourself.
 

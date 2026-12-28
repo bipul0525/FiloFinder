@@ -46,6 +46,18 @@ final class Tab {
         self.path = path
     }
 
+    /// The archive this tab is looking into, if it is: things there can be opened and taken out, not changed.
+    var archive: String? {
+        if archiveFor != path {
+            archiveFor = path
+            archiveFound = Packed.place(path)?.archive
+        }
+        return archiveFound
+    }
+    private var archiveFor: String?, archiveFound: String?
+    /// The folder on the disk: the open one, or the one the archive is in.
+    var diskFolder: String { archive.map { ($0 as NSString).deletingLastPathComponent } ?? path }
+
     /// A tag-results tab ("tag:Red"): rows are files from anywhere.
     var isVirtual: Bool { Tags.tag(fromPath: path) != nil }
 
@@ -116,5 +128,5 @@ enum Side {
 }
 
 enum ViewMode: String {
-    case list, grid
+    case list, grid, columns
 }

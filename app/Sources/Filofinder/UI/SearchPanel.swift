@@ -31,15 +31,16 @@ enum SmartFolder: String, CaseIterable {
     }
 }
 
-/// Search across the whole Mac (⌘F), and "jump to folder" (⇧⌘J).
+/// Everything that finds things, in one place: by name (⌘F, ⌘P), by the text inside files (⇧⌘F),
+/// and folders to go to (⇧⌘J).
 ///
-/// A card over the window: one field, a scope menu, the results. Results
-/// come from the disk index, so every keystroke answers in a few
-/// milliseconds, and files on drives that are not connected are listed too
-/// (dimmed, with where they are).
+/// A card over the window: one field, what is searched, where, the results. Names come from the
+/// disk index, so every keystroke answers in a few milliseconds, and files on drives that are not
+/// connected are listed too (dimmed, with where they are). Text inside files is read when it is
+/// asked for (see `TextSearch`), so rows join the list as they are found.
 final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, QLPreviewPanelDataSource {
     enum Mode {
-        case search, folders
+        case search, text, folders
     }
 
     enum Scope: Equatable {
@@ -57,13 +58,15 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     private let field = NSTextField()
     private let scopeButton = NSPopUpButton()
     private let chips = NSStackView()
+    private let modes = Segments(labels: ["Names", "Text in Files", "Folders"], trackingMode: .selectOne, target: nil, action: nil)
     private let table = SearchTable()
     private let scroll = NSScrollView()
     private let status = UI.label("", size: 11, color: .secondaryLabelColor)
     private let hints = UI.label("", size: 11, color: .tertiaryLabelColor)
     private let message = SearchMessage()
     private var rows: [SearchRow] = []
-    private var generation = 0
+    private var generation = 0 { didSet { newest.set(generation) } }
+    private let newest = Newest()
     private let queue = DispatchQueue(label: "app.filofinder.search", qos: .userInitiated)
     private var folderAtOpen = ""
     /// Order for a saved search (plain searches are ordered by relevance).
@@ -77,7 +80,8 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         isHidden = true
         build()
         observers.append(NotificationCenter.default.addObserver(forName: IndexService.changed, object: nil, queue: .main) { [weak self] _ in
-            guard let self, !self.isHidden else { return }
+            // Text in files does without the index, which can be busy for seconds after many changes.
+            guard let self, !self.isHidden, self.mode != .text else { return }
             // A drive came, went, or joined the index: the scope menu names them.
             let drives = IndexService.shared.otherVolumes().map { "\($0.id)\($0.online)" }.joined()
             if drives != self.scopeSignature { self.rebuildScopes() }
@@ -154,6 +158,15 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         self.scopeBox = scopeBox
         let top = UI.hstack([glass, field, scopeBox], spacing: 10)
 
+        modes.target = self
+        modes.action = #selector(modeChosen)
+        for (i, tip) in ["Files and folders, by their names (⌘F)", "Words written inside documents, PDFs, notes and code (⇧⌘F)",
+                         "Type part of a folder’s name and go there (⇧⌘J)"].enumerated() { modes.setToolTip(tip, forSegment: i) }
+        message.onOffer = { [weak self] in
+            guard let self else { return }
+            self.setMode(self.mode == .text ? .search : .text)
+        }
+
         chips.orientation = .horizontal
         chips.spacing = 6
         chips.alignment = .centerY
@@ -187,7 +200,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let footer = UI.hstack([status, spacer, hints], spacing: 8)
 
-        for v in [top, chips, line, scroll, message, line2, footer] as [NSView] {
+        for v in [top, modes, chips, line, scroll, message, line2, footer] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(v)
         }
@@ -205,9 +218,11 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             top.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
             top.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
             top.heightAnchor.constraint(equalToConstant: 30),
-            chips.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 42),
-            chips.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 4),
-            line.topAnchor.constraint(equalTo: chips.bottomAnchor, constant: 8),
+            modes.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 40),
+            modes.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 6),
+            chips.leadingAnchor.constraint(equalTo: modes.trailingAnchor, constant: 10),
+            chips.centerYAnchor.constraint(equalTo: modes.centerYAnchor),
+            line.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 10),
             line.leadingAnchor.constraint(equalTo: card.leadingAnchor), line.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: line.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
@@ -253,21 +268,78 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     func open(mode: Mode, scope: Scope? = nil, text: String = "", sort: SearchSort? = nil) {
         self.mode = mode
         presetSort = sort
-        folderAtOpen = fm.activeTab.isVirtual ? "" : fm.activeTab.path
+        folderAtOpen = fm.activeTab.isVirtual ? "" : fm.activeTab.diskFolder
         self.scope = scope ?? .everywhere
-        field.placeholderString = mode == .folders ? "Jump to a folder" : "Search"
-        hints.stringValue = mode == .folders ? "↩ Open   esc Close" : "↩ Open   ⌘↩ Show in Folder   ⌥⌘C Copy Path"
+        nameScope = self.scope
+        if mode == .text { self.scope = scope ?? .folder(textRoot) }
         field.stringValue = text
-        rebuildScopes()
+        modeChanged()
         isHidden = false
         window?.makeFirstResponder(field)
         // Searching one other drive does not need the Mac's own index.
-        if otherDriveScope == nil { IndexService.shared.ensureBootIndex() }
+        if mode != .text, otherDriveScope == nil { IndexService.shared.ensureBootIndex() }
         search()
+    }
+
+    // MARK: What is searched
+
+    /// Where names were being searched, to go back to after a look inside files.
+    private var nameScope: Scope = .everywhere
+    /// Text is looked for in the open folder; from a page that is no folder, in the home folder.
+    private var textRoot: String { folderAtOpen.isEmpty ? Tab.home : folderAtOpen }
+
+    @objc private func modeChosen() {
+        setMode([.search, .text, .folders][modes.selectedSegment])
+    }
+
+    /// Switches between names, text in files and folders; what was typed stays.
+    func setMode(_ new: Mode) {
+        guard new != mode else { return }
+        if new == .text { nameScope = scope; scope = .folder(textRoot) } else if mode == .text { scope = nameScope }
+        mode = new
+        presetSort = nil
+        modeChanged()
+        window?.makeFirstResponder(field)
+        if mode != .text, otherDriveScope == nil { IndexService.shared.ensureBootIndex() }
+        search()
+    }
+
+    /// With a path the question is where the thing is, so ↩ goes there instead of opening it.
+    private func describeKeys() {
+        hints.stringValue = (pastedPath ? "↩ Show in Folder" : mode == .folders ? "↩ Open" : "↩ Open   ⌘↩ Show in Folder") + "   ⇥ Switch   esc Close"
+    }
+
+    private func modeChanged() {
+        modes.selectedSegment = mode == .search ? 0 : mode == .text ? 1 : 2
+        describeKeys()
+        rows = []
+        textHits = [:]
+        table.reloadData()
+        table.rowHeight = mode == .text ? 62 : 44
+        setChips([])
+        rebuildScopes()
+    }
+
+    /// The field says what it looks through, and where.
+    private func describeField() {
+        let place: String
+        switch scope {
+        case .everywhere: place = "everywhere"
+        case .thisMac: place = "on this Mac"
+        case .volume(let id): place = "on “\(IndexService.shared.volumeName(id))”"
+        case .folder(let path): place = "in \(Self.folderName(path))"
+        }
+        field.placeholderString = (mode == .text ? "Find text inside files " : mode == .folders ? "Find a folder by name, " : "Find by name or paste a path, ") + place
+    }
+
+    private static func folderName(_ path: String) -> String {
+        path == Tab.home ? "your home folder" : path == "/" ? "the whole disk" : "“\((path as NSString).lastPathComponent)”"
     }
 
     func close() {
         guard !isHidden else { return }
+        textSearch?.cancel()
+        textSearch = nil
         isHidden = true
         generation += 1
         rows = []
@@ -280,10 +352,24 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     private var photoHits: [String: String] = [:]
 
     private func rebuildScopes() {
+        defer { describeField() }
+        scopeButton.removeAllItems()
+        if mode == .text {
+            // Reading files takes time, so it is done in a folder, never everywhere at once.
+            var places = [textRoot, Tab.home] + DriveRegistry.shared.drives.filter { $0.kind != .startup && DriveRegistry.shared.isConnected($0.id) }.map(\.root)
+            if case .folder(let path) = scope { places.insert(path, at: 0) }
+            var seen = Set<String>()
+            for path in places where seen.insert(path).inserted {
+                let item = NSMenuItem(title: path == Tab.home ? "In Your Home Folder" : path == "/" ? "On the Whole Disk" : "In “\((path as NSString).lastPathComponent)”", action: nil, keyEquivalent: "")
+                item.representedObject = Scope.folder(path)
+                scopeButton.menu?.addItem(item)
+                if scope == .folder(path) { scopeButton.select(item) }
+            }
+            return
+        }
         scopeSignature = IndexService.shared.otherVolumes().map { "\($0.id)\($0.online)" }.joined()
         // A drive that was forgotten cannot stay the scope.
         if case .volume(let id) = scope, id != IndexService.shared.boot.id, DriveRegistry.shared.drive(id)?.indexed != true { scope = .everywhere }
-        scopeButton.removeAllItems()
         var items: [(String, Scope)] = [("Everywhere", .everywhere), ("This Mac", .thisMac)]
         for drive in IndexService.shared.otherVolumes() {
             items.append((drive.name + (drive.online ? "" : " (not connected)"), .volume(drive.id)))
@@ -301,7 +387,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         }
         // Finding pictures by what is in them: off until asked for.
         scopeButton.menu?.addItem(.separator())
-        let photos = NSMenuItem(title: "Search Inside Pictures", action: nil, keyEquivalent: "")
+        let photos = NSMenuItem(title: "Find Pictures by What They Show", action: nil, keyEquivalent: "")
         photos.representedObject = "photos:toggle"
         photos.state = PhotoIndex.shared.isEnabled ? .on : .off
         photos.toolTip = "Pictures are looked at on this Mac, once each. Nothing is downloaded or sent anywhere."
@@ -333,6 +419,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             return
         }
         if let s = scopeButton.selectedItem?.representedObject as? Scope { scope = s }
+        describeField()
         search()
     }
 
@@ -355,13 +442,145 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         return nil
     }
 
+    // MARK: Text in files
+
+    private var textSearch: TextSearch?
+    /// Where the words are in each file found, by path.
+    private var textHits: [String: TextSearch.Hit] = [:]
+
+    private func searchInFiles() {
+        textSearch?.cancel()
+        textSearch = nil
+        let root: String
+        if case .folder(let path) = scope { root = path } else { root = textRoot }
+        let where_ = Self.folderName(root)
+        let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
+        // One letter is in every file; one character of Chinese or Japanese can be a word.
+        guard typed.count > 1 || typed.unicodeScalars.contains(where: { $0.value > 0x2E80 }) else {
+            clearRows()
+            show(.note("Type words that are written inside a file",
+                       "Looks through documents, PDFs, Word, Excel and PowerPoint files, notes and code in \(where_) and the folders in it."))
+            return
+        }
+        let search = TextSearch(root: root, words: typed, onHits: { [weak self] in self?.addHits($0) }, onDone: { [weak self] outcome in
+            guard let self else { return }
+            self.textSearch = nil
+            // Nothing arrived: what is still listed belongs to the search before.
+            if self.freshSearch { self.clearRows() }
+            #if DEBUG
+            self.debugOutcome = outcome
+            #endif
+            var left: [String] = []
+            if outcome.inCloud > 0 { left.append("\(outcome.inCloud.formatted()) only in the cloud") }
+            if outcome.unreadable > 0 { left.append("\(outcome.unreadable.formatted()) could not be read") }
+            if outcome.tooLong > 0 { left.append("\(outcome.tooLong.formatted()) too long") }
+            let read = "\(outcome.read.formatted()) \(outcome.read == 1 ? "file" : "files") read"
+            let skipped = left.isEmpty ? "" : " · skipped: " + left.joined(separator: ", ")
+            if self.rows.isEmpty {
+                self.show(.offer("“\(typed)” is not inside any file in \(where_)",
+                                 "\(read)\(skipped). Hidden files and pictures are not looked into.", "Search Names Instead"))
+                self.status.stringValue = ""
+            } else {
+                self.status.stringValue = (outcome.reachedLimit ? "First " : "") + "\(self.rows.count.formatted()) \(self.rows.count == 1 ? "file has" : "files have") it"
+                    + (outcome.reachedLimit ? " · type more to narrow it down" : " · \(read)\(skipped)")
+            }
+        })
+        textSearch = search
+        freshSearch = true
+        status.stringValue = "Reading files…"
+        if rows.isEmpty { show(.looking("Reading the files in \(where_)…")) }
+        search.start(hidden: fm.hiddenShown, after: 0.2)
+    }
+
+    /// The rows of the search before stay until the first new ones arrive.
+    private var freshSearch = false
+
+    private func addHits(_ hits: [TextSearch.Hit]) {
+        if freshSearch { clearRows() }
+        let first = rows.count
+        for hit in hits { textHits[Self.path(of: hit.row)] = hit }
+        rows += hits.map(\.row)
+        show(nil)
+        table.insertRows(at: IndexSet(first..<rows.count))
+        if first == 0 {
+            table.selectRowIndexes([0], byExtendingSelection: false)
+            table.scrollRowToVisible(0)
+        }
+        status.stringValue = "\(rows.count.formatted()) so far · reading files…"
+    }
+
+    private func clearRows() {
+        freshSearch = false
+        rows = []
+        textHits = [:]
+        table.reloadData()
+    }
+
+    /// A path was typed or pasted, not a name: the one thing it leads to is shown, whatever is being searched.
+    private var pastedPath = false
+
+    private func findPath(_ readings: [String]) {
+        textSearch?.cancel()
+        textSearch = nil
+        textHits = [:]
+        photoHits = [:]
+        freshSearch = false
+        let gen = generation, newest = newest, store = IndexService.shared.store
+        describeKeys()
+        // Off the queue the names are searched on: a drive that has gone to sleep may take seconds to answer.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard newest.value == gen, let place = TypedPath.find(readings) else { return }
+            func row(_ path: String) -> SearchRow {
+                var info = stat()
+                lstat(path, &info)
+                let folder = TypedPath.isFolder(path), name = (path as NSString).lastPathComponent
+                let bytes = folder ? store.folderSize(path: path)?.size ?? 0 : UInt64(max(0, info.st_size))
+                return SearchRow(name: path == "/" ? "/" : name, parent: path == "/" ? "" : (path as NSString).deletingLastPathComponent, size: bytes,
+                                 modified: UInt32(max(0, info.st_mtimespec.tv_sec)), isFolder: folder, isPackage: folder && NSWorkspace.shared.isFilePackage(atPath: path),
+                                 hidden: false, dataless: false, class: 0, volumeId: "", online: true)
+            }
+            var rows = [row(place.there ? place.path : place.nearest)]
+            var moved = 0
+            if !place.there {
+                // It may only have been moved: things with exactly this name come first.
+                let name = (place.path as NSString).lastPathComponent
+                let same = store.search(query: SearchQuery(text: name, foldersOnly: false, filesOnly: false, classes: [], exts: [], minSize: 0, maxSize: 0, after: 0, before: 0,
+                                                           under: "", volumes: [], skipBuried: false, sort: nil, limit: 100, boost: [], home: Tab.home,
+                                                           now: UInt32(Date().timeIntervalSince1970))).rows
+                    .filter { $0.name.compare(name, options: .caseInsensitive) == .orderedSame && $0.parent + "/" + $0.name != place.path }.prefix(20)
+                moved = same.count
+                rows = same + rows
+            }
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation, !self.isHidden else { return }
+                self.rows = rows
+                self.show(nil)
+                self.table.reloadData()
+                self.table.selectRowIndexes([0], byExtendingSelection: false)
+                self.table.scrollRowToVisible(0)
+                self.setChips([place.there ? "Path" : "Not there any more"])
+                let name = (place.path as NSString).lastPathComponent, drive = place.path.split(separator: "/").prefix(2).map(String.init)
+                self.status.stringValue = place.there ? "" : drive.count == 2 && drive[0] == "Volumes" && place.nearest == "/Volumes" ? "“\(drive[1])” is not connected"
+                    : moved > 0 ? "Not at that path. \(moved == 1 ? "One thing" : "\(moved) things") named “\(name)” elsewhere, then the closest folder"
+                    : "“\(name)” is not there. This is the closest folder that is"
+            }
+        }
+    }
+
     private func search() {
         generation += 1
+        let readings = TypedPath.readings(field.stringValue)
+        pastedPath = !readings.isEmpty
+        if pastedPath { findPath(readings); return }
+        describeKeys()
+        if mode == .text { searchInFiles(); return }
+        textSearch?.cancel()
+        textSearch = nil
         let gen = generation
         let service = IndexService.shared
         if let id = otherDriveScope {
             // First walk of a drive: nothing to search yet.
-            if case .building(let items) = service.states[id], !service.store.volumes().contains(where: { $0.id == id }) {
+            if case .building(let items) = service.states[id], service.roster[id] == nil {
                 show(.reading(service.volumeName(id), items))
                 return
             }
@@ -388,7 +607,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             table.reloadData()
             setChips([])
             status.stringValue = ""
-            show(.note(mode == .folders ? "Type part of a folder’s name" : "Type a name, or try “pdfs in downloads this month”", nil))
+            show(.note(mode == .folders ? "Type part of a folder’s name" : "Type a name, or try “pdfs in downloads this month”", mode == .folders ? nil : "Paste a path to see where it leads. To find words written inside a file, choose Text in Files."))
             return
         }
         let now = UInt32(Date().timeIntervalSince1970)
@@ -407,7 +626,10 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         let from = parsed.from
         let store = service.store
         let scopeNow = scope
+        let newest = newest
         queue.async { [weak self] in
+            // More was typed while this one waited for its turn.
+            guard newest.value == gen else { return }
             var results = store.search(query: query)
             if !from.isEmpty, results.rows.isEmpty, query.text.isEmpty {
                 // Only "from <site>" was typed: everything downloaded from there.
@@ -448,7 +670,11 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
                 self.table.reloadData()
                 self.setChips(parsed.chips)
                 if results.rows.isEmpty {
-                    self.show(.note("Nothing found", "Names are searched on every indexed drive, hidden and system files included."))
+                    if self.mode == .folders {
+                        self.show(.note("No folder has this name", nil))
+                    } else {
+                        self.show(.offer("Nothing has this name", "The words may be inside a file instead.", "Look Inside Files in \(Self.folderName(self.textRoot))"))
+                    }
                     self.status.stringValue = ""
                 } else {
                     self.show(nil)
@@ -477,7 +703,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for text in labels {
             let chip = Chip()
-            chip.set(text, tone: .left)
+            chip.set(text)
             chips.addArrangedSubview(chip)
         }
     }
@@ -485,14 +711,15 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     // MARK: Table
 
     static func path(of row: SearchRow) -> String {
-        row.parent == "/" ? "/" + row.name : row.parent + "/" + row.name
+        row.parent.isEmpty ? row.name : row.parent == "/" ? "/" + row.name : row.parent + "/" + row.name
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: SearchCell.id, owner: self) as? SearchCell ?? SearchCell()
-        cell.configure(rows[index], terms: field.stringValue)
+        cell.configure(rows[index], terms: mode == .text ? "" : field.stringValue)
+        if let hit = textHits[Self.path(of: rows[index])] { cell.showText(hit) }
         if let label = photoHits[Self.path(of: rows[index])] { cell.markPhoto(label) }
         return cell
     }
@@ -517,8 +744,16 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         case #selector(NSResponder.moveUp(_:)): move(-1); return true
         case #selector(NSResponder.insertNewline(_:)): openSelected(); return true
         case #selector(NSResponder.cancelOperation(_:)): close(); return true
+        case #selector(NSResponder.insertTab(_:)): stepMode(1); return true
+        case #selector(NSResponder.insertBacktab(_:)): stepMode(-1); return true
         default: return false
         }
+    }
+
+    /// ⇥ and ⇧⇥ go through Names, Text in Files and Folders.
+    private func stepMode(_ by: Int) {
+        let all: [Mode] = [.search, .text, .folders]
+        setMode(all[((all.firstIndex(of: mode) ?? 0) + by + all.count) % all.count])
     }
 
     private func move(_ delta: Int) {
@@ -549,6 +784,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
             return
         }
         let path = Self.path(of: row)
+        if pastedPath, !row.isFolder || row.isPackage { showInFolder(); return }
         close()
         if row.isFolder && !row.isPackage {
             fm.navigate(to: path)
@@ -557,6 +793,12 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         } else {
             fm.openPaths([path])
         }
+    }
+
+    @objc private func openFromMenu() {
+        guard pastedPath, let row = selected, !row.isFolder || row.isPackage else { openSelected(); return }
+        close()
+        fm.openPaths([Self.path(of: row)])
     }
 
     @objc func showInFolder() {
@@ -592,7 +834,7 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
         }
         menu.autoenablesItems = false
         let online = rows[row].online
-        add("Open", #selector(openSelected), enabled: online)
+        add("Open", #selector(openFromMenu), enabled: online)
         add("Show in Folder", #selector(showInFolder), enabled: online)
         add("Copy Path", #selector(copyPath))
         menu.addItem(.separator())
@@ -626,6 +868,15 @@ final class SearchPanel: NSView, NSTextFieldDelegate, NSTableViewDataSource, NST
     var debugChips: [String] { chips.arrangedSubviews.count == 0 ? [] : chips.arrangedSubviews.map { ($0 as? Chip)?.debugText ?? "" } }
     var debugMessage: String { message.debugText }
     var debugStatus: String { status.stringValue }
+    var debugPlaceholder: String { field.placeholderString ?? "" }
+    var debugScopes: [String] { scopeButton.itemTitles }
+    var debugHints: String { hints.stringValue }
+    private(set) var debugOutcome: TextSearch.Outcome?
+    var debugBusy: Bool { textSearch != nil }
+    func debugHit(_ name: String) -> TextSearch.Hit? { textHits.values.first { $0.row.name == name } }
+    func debugOffer() { message.onOffer() }
+    func debugTab(_ back: Bool = false) { stepMode(back ? -1 : 1) }
+    func debugScope(_ title: String) { scopeButton.selectItem(withTitle: title); scopeChosen() }
     #endif
 }
 
@@ -681,6 +932,8 @@ final class SearchCell: NSTableCellView {
     private let place = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let badge = NSImageView()
+    /// The line the words were found on, in a search for text in files.
+    private let line = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -696,7 +949,8 @@ final class SearchCell: NSTableCellView {
         badge.symbolConfiguration = .init(pointSize: 10, weight: .regular)
         badge.contentTintColor = .secondaryLabelColor
         icon.unregisterDraggedTypes()
-        for v in [icon, name, place, detail, badge] as [NSView] { addSubview(v) }
+        line.lineBreakMode = .byTruncatingTail
+        for v in [icon, name, line, place, detail, badge] as [NSView] { addSubview(v) }
         imageView = icon
         textField = name
     }
@@ -712,6 +966,23 @@ final class SearchCell: NSTableCellView {
         needsLayout = true
     }
 
+    /// Found by what is written in the file: shows the words where they are.
+    func showText(_ hit: TextSearch.Hit) {
+        let font = NSFont.systemFont(ofSize: 12)
+        let s = NSMutableAttributedString(string: hit.match.before, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        s.append(NSAttributedString(string: hit.match.hit, attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor,
+            .backgroundColor: NSColor.systemYellow.withAlphaComponent(0.35),
+        ]))
+        s.append(NSAttributedString(string: hit.match.after, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+        line.attributedStringValue = s
+        line.isHidden = false
+        // Pages are not counted through to the end, so only lines say how often.
+        let more = hit.match.count > 1 && hit.match.line > 0 ? "\(hit.match.count.formatted()) times" : ""
+        detail.stringValue = [hit.place, more, FileDates.short(seconds: hit.row.modified)].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        needsLayout = true
+    }
+
     func setIcon(_ image: NSImage?) {
         if let image { icon.image = image }
     }
@@ -721,6 +992,7 @@ final class SearchCell: NSTableCellView {
         let kind: EntryKind = row.isPackage ? .package : row.isFolder ? .folder : .file
         let entry = EntryRow(name: row.name, kind: kind, size: row.size, modifiedMs: Int64(row.modified) * 1000, createdMs: 0, addedMs: 0,
                              hidden: row.hidden, sizeKnown: true)
+        line.isHidden = true
         icon.image = row.online ? Icons.icon(for: entry, path: path, pixels: 56) : Icons.icon(for: entry)
         name.attributedStringValue = Self.highlighted(row.name, terms: terms)
         let service = IndexService.shared
@@ -772,9 +1044,13 @@ final class SearchCell: NSTableCellView {
         let left: CGFloat = 54
         let right = detail.frame.minX - 12
         let badgeWidth: CGFloat = badge.image == nil ? 0 : 16
-        name.frame = NSRect(x: left, y: b.height / 2 - 1, width: max(0, right - left), height: 17)
-        badge.frame = NSRect(x: left, y: b.height / 2 - 17, width: badgeWidth, height: 14)
-        place.frame = NSRect(x: left + (badgeWidth > 0 ? badgeWidth + 3 : 0), y: b.height / 2 - 17, width: max(0, right - left - badgeWidth - 3), height: 14)
+        // With a line of text between the name and the place, those two move apart; the line may use the whole width.
+        let apart: CGFloat = line.isHidden ? 0 : 9
+        if apart > 0 { detail.frame.origin.y = b.height / 2 + apart }
+        name.frame = NSRect(x: left, y: b.height / 2 - 1 + apart, width: max(0, right - left), height: 17)
+        line.frame = NSRect(x: left, y: b.height / 2 - 8, width: max(0, b.width - 16 - left), height: 16)
+        badge.frame = NSRect(x: left, y: b.height / 2 - 17 - apart, width: badgeWidth, height: 14)
+        place.frame = NSRect(x: left + (badgeWidth > 0 ? badgeWidth + 3 : 0), y: b.height / 2 - 17 - apart, width: max(0, right - left - badgeWidth - 3), height: 14)
     }
 }
 
@@ -783,6 +1059,9 @@ final class SearchCell: NSTableCellView {
 final class SearchMessage: NSView {
     enum State {
         case note(String, String?)
+        /// Nothing found, and a button for the other way to look.
+        case offer(String, String, String)
+        case looking(String)
         case building(UInt64)
         /// A drive is being read for the first time: its name, items so far.
         case reading(String, UInt64)
@@ -794,6 +1073,8 @@ final class SearchMessage: NSView {
     private let body = UI.label("", size: 11.5, color: .tertiaryLabelColor)
     private let spinner = NSProgressIndicator()
     private let button = NSButton(title: "Open Privacy Settings", target: nil, action: nil)
+
+    var onOffer: () -> Void = {}
 
     var state: State? {
         didSet { apply() }
@@ -814,7 +1095,7 @@ final class SearchMessage: NSView {
         body.preferredMaxLayoutWidth = 420
         button.bezelStyle = .rounded
         button.target = self
-        button.action = #selector(openSettings)
+        button.action = #selector(pressed)
         let stack = NSStackView(views: [icon, spinner, title, body, button])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -840,6 +1121,15 @@ final class SearchMessage: NSView {
         case .note(let t, let b):
             title.stringValue = t
             body.stringValue = b ?? ""
+        case .offer(let t, let b, let action):
+            title.stringValue = t
+            body.stringValue = b
+            button.title = action
+            button.isHidden = false
+        case .looking(let what):
+            spinner.startAnimation(nil)
+            title.stringValue = what
+            body.stringValue = ""
         case .building(let items):
             spinner.startAnimation(nil)
             title.stringValue = items == 0 ? "Getting this Mac ready to search…" : "Getting this Mac ready to search… \(items.formatted()) items"
@@ -853,13 +1143,16 @@ final class SearchMessage: NSView {
             icon.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: nil)
             title.stringValue = "Searching the whole Mac needs Full Disk Access"
             body.stringValue = "In System Settings → Privacy & Security → Full Disk Access, turn on Filofinder. Nothing leaves your Mac."
+            button.title = "Open Privacy Settings"
             button.isHidden = false
         case nil: break
         }
         body.isHidden = body.stringValue.isEmpty
     }
 
-    @objc private func openSettings() { NSWorkspace.shared.open(DiskAccess.settingsURL) }
+    @objc private func pressed() {
+        if case .needsAccess = state { NSWorkspace.shared.open(DiskAccess.settingsURL) } else { onOffer() }
+    }
 
     #if DEBUG
     var debugText: String { isHidden ? "" : title.stringValue }
@@ -896,4 +1189,12 @@ enum DownloadSources {
         }
         return out
     }
+}
+
+/// The number of the latest search, readable from the thread that searches.
+private final class Newest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+    var value: Int { lock.withLock { number } }
+    func set(_ n: Int) { lock.withLock { number = n } }
 }

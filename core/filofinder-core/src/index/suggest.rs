@@ -92,6 +92,83 @@ fn visit(vol: &Volume, dir: DirRef, path: &str, top: bool, min_disk: u64, before
     seen
 }
 
+/// Is `name`, beside these other names, something the project's own tools
+/// make again from what stays? Only pairs that leave no doubt: a `build`
+/// folder counts beside a Gradle file and nowhere else. Python's virtual
+/// environments are left out: people install things in them by hand.
+fn made_again(name: &str, has: &dyn Fn(&str) -> bool) -> bool {
+    match name {
+        "node_modules" | ".next" | ".nuxt" | ".svelte-kit" | ".parcel-cache" | ".turbo" => has("package.json"),
+        "target" => has("Cargo.toml") || has("pom.xml"),
+        ".build" => has("Package.swift"),
+        "build" | ".gradle" => has("build.gradle") || has("build.gradle.kts") || has("settings.gradle") || has("settings.gradle.kts"),
+        "Pods" => has("Podfile.lock"),
+        ".dart_tool" => has("pubspec.yaml"),
+        _ => false,
+    }
+}
+
+/// Folders inside code projects that building makes again, where nothing
+/// else in the whole project has changed since `before` (its files, or
+/// anything git did). `newest` is when the project last changed. The
+/// outermost project decides: one busy part keeps all of it off the list.
+pub fn build_folders(vol: &Volume, roots: &[String], min_disk: u64, before: u32, limit: usize) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    for root in roots {
+        if let Some(dir) = vol.resolve_dir(root) {
+            leftovers(vol, dir, root, false, min_disk, before, &mut out);
+        }
+    }
+    out.sort_unstable_by(|a, b| b.disk.cmp(&a.disk).then_with(|| a.path.cmp(&b.path)));
+    out.truncate(limit);
+    out
+}
+
+/// The newest change below `dir`, build folders apart, and the build
+/// folders of the project it belongs to.
+fn leftovers(vol: &Volume, dir: DirRef, path: &str, inside: bool, min_disk: u64, before: u32, out: &mut Vec<Candidate>) -> (u32, Vec<Candidate>) {
+    let kids = vol.children_with_sizes(dir);
+    let starts = !inside && kids.iter().any(|(name, ..)| is_project_marker(name));
+    let has = |want: &str| kids.iter().any(|(name, ..)| name == want);
+    let (mut newest, mut found) = (0u32, Vec::new());
+    for (name, flags, totals, mtime) in &kids {
+        if flags & F_SYMLINK != 0 || name == ".DS_Store" {
+            continue;
+        }
+        if flags & F_DIR == 0 || flags & F_PACKAGE != 0 {
+            newest = newest.max(*mtime);
+            continue;
+        }
+        let here = join(path, name);
+        if (starts || inside) && made_again(name, &has) {
+            if totals.disk >= min_disk {
+                found.push(Candidate { path: here, is_dir: true, disk: totals.disk, files: totals.files as u64, newest: 0 });
+            }
+            continue;
+        }
+        let Some(child) = vol.child_dir(dir, name) else { continue };
+        if name == ".git" {
+            // Its own files say when git last did something; the thousands below add nothing.
+            newest = vol.children_with_sizes(child).iter().filter(|k| k.1 & F_DIR == 0).fold(newest, |n, k| n.max(k.3));
+            continue;
+        }
+        // Outside a project, hidden folders are tools' own places, not the user's work.
+        if !starts && !inside && flags & F_HIDDEN != 0 {
+            continue;
+        }
+        let (below, more) = leftovers(vol, child, &here, starts || inside, min_disk, before, out);
+        newest = newest.max(below);
+        found.extend(more);
+    }
+    if starts {
+        if newest < before {
+            out.extend(found.into_iter().map(|c| Candidate { newest, ..c }));
+        }
+        return (newest, Vec::new());
+    }
+    (newest, found)
+}
+
 fn collect_files(vol: &Volume, dir: DirRef, path: &str, min_size: u64, out: &mut Vec<(u64, String)>) {
     let kids = vol.children_with_sizes(dir);
     if kids.iter().any(|(name, ..)| is_project_marker(name)) {

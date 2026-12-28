@@ -107,13 +107,13 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         state = .followsWindowActiveState
 
         let title = UI.label("EXPLORER", size: 10, weight: .semibold, color: .secondaryLabelColor)
-        let refresh = UI.iconButton("arrow.clockwise", "Refresh tree", target: self, action: #selector(refreshTree), size: 22)
-        let newFolder = UI.iconButton("folder.badge.plus", "New Folder", target: fm,
-                                      action: #selector(FileManagerWindowController.newFolder(_:)), size: 22)
+        let refresh = HoverButton(symbol: "arrow.clockwise", tooltip: "Refresh tree", target: self, action: #selector(refreshTree), size: 22, pointSize: 12)
+        let newFolder = HoverButton(symbol: "folder.badge.plus", tooltip: "New Folder", target: fm,
+                                      action: #selector(FileManagerWindowController.newFolder(_:)), size: 22, pointSize: 12)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let textSize = UI.iconButton("textformat.size", "Sidebar text and icon size", target: self, action: #selector(showTextSizeMenu(_:)), size: 22)
-        let header = UI.hstack([title, spacer, smallerButton, largerButton, previewsButton, textSize, refresh, newFolder], spacing: 2)
+        let textSize = HoverButton(symbol: "textformat.size", tooltip: "Sidebar text and icon size", target: self, action: #selector(showTextSizeMenu(_:)), size: 22, pointSize: 12)
+        let header = UI.hstack([title, spacer, smallerButton, largerButton, previewsButton, textSize, refresh, newFolder], spacing: 0)
 
         let column = NSTableColumn(identifier: .init("tree"))
         outline.addTableColumn(column)
@@ -130,7 +130,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.action = #selector(rowClicked)
         outline.selectionHighlightStyle = AppTheme.isStyled ? .none : .sourceList
         outline.backgroundColor = .clear
-        outline.registerForDraggedTypes([.fileURL])
+        outline.registerForDraggedTypes([.fileURL, Packed.pasteboardType])
         outline.draggingDestinationFeedbackStyle = .sourceList
         let scroll = firstScroll
         scroll.documentView = outline
@@ -184,9 +184,21 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         build.translatesAutoresizingMaskIntoConstraints = false
         build.setAccessibilityIdentifier("buildLabel")
         addSubview(build)
+        let about = HoverButton(symbol: "info.circle", tooltip: "About FiloFinder", target: AboutWindow.shared,
+                                action: #selector(AboutWindow.show(_:)), size: 22, pointSize: 11.5, weight: .regular)
+        about.cornerRadius = 10
+        about.setAccessibilityIdentifier("aboutButton")
+        addSubview(about)
+        let write = HoverButton(symbol: "bubble.left", tooltip: "Send Bipul, who makes FiloFinder, an anonymous message", target: AboutWindow.shared,
+                                action: #selector(AboutWindow.write(_:)), size: 22, pointSize: 11.5, weight: .regular)
+        write.cornerRadius = 10
+        write.setAccessibilityIdentifier("writeButton")
+        addSubview(write)
         NSLayoutConstraint.activate([
+            about.leadingAnchor.constraint(equalTo: build.trailingAnchor, constant: 3), about.centerYAnchor.constraint(equalTo: build.centerYAnchor),
+            write.leadingAnchor.constraint(equalTo: about.trailingAnchor), write.centerYAnchor.constraint(equalTo: build.centerYAnchor),
+            write.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -6),
             build.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            build.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -8),
             build.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
             header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -565,7 +577,6 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         previewsButton.toolTip = showPreviews ? "Hide folder previews" : "Show folder previews"
         previewsButton.image = NSImage(systemSymbolName: showPreviews ? "photo.on.rectangle.angled" : "photo.on.rectangle",
                                        accessibilityDescription: previewsButton.toolTip)
-        previewsButton.contentTintColor = showPreviews ? AppTheme.accent : nil
         smallerButton.isHidden = !showPreviews
         largerButton.isHidden = !showPreviews
         smallerButton.isEnabled = previewSize > 16
@@ -1338,19 +1349,23 @@ final class TreeCell: NSTableCellView {
         var right = bounds.width - 4 - 20
         addButton?.frame = NSRect(x: right, y: centred(16), width: 20, height: 16)
         right -= 2
-        for thumb in thumbs.reversed() {
-            thumb.frame = NSRect(x: right - shownSize, y: centred(shownSize), width: shownSize, height: shownSize)
-            right -= shownSize + 3
-        }
-        if !thumbs.isEmpty { right -= 3 }
         if !badge.isHidden {
             // A plain number at the row's edge, where the New Folder button comes on hover.
             let w = ceil(badge.attributedStringValue.size().width) + 4
             badge.frame = NSRect(x: bounds.width - 6 - w, y: centred(14), width: w, height: 14)
-            right = badge.frame.minX - 4
+            right = thumbs.isEmpty ? badge.frame.minX - 4 : min(right, badge.frame.minX - 4)
         }
         // A drive's name sits a little higher, above its bar.
         let x = 5 + side
+        // The name comes first: only as many pictures as leave it whole.
+        let free = right - x - ceil(label.intrinsicContentSize.width) - 4
+        let fitting = min(thumbs.count, max(0, Int((free / (shownSize + 3)).rounded(.down))))
+        for (i, thumb) in thumbs.enumerated() { thumb.isHidden = i >= fitting }
+        for thumb in thumbs.prefix(fitting).reversed() {
+            thumb.frame = NSRect(x: right - shownSize, y: centred(shownSize), width: shownSize, height: shownSize)
+            right -= shownSize + 3
+        }
+        if fitting > 0 { right -= 3 }
         label.frame = NSRect(x: x, y: centred(labelHeight) + (usage == nil ? 0 : AppTheme.isFilo ? 3 : 2), width: max(0, right - x), height: labelHeight)
     }
 

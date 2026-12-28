@@ -12,6 +12,9 @@ import CryptoKit
 ///   autopreview one click on a picture or video opens the preview pane; not for several items, not once closed by hand
 ///   clipboard   a copied picture, link or text becomes a file; a picture file is copied as PNG or JPEG
 ///   markup      marks are drawn into the copied and the saved picture; the original stays
+///   textsearch  words inside text files, a PDF, an RTF and a Word file are found, and the panel says what it searches
+///   textspeed   FILOFINDER_WORDS=<words>: how long looking inside the files of the open folder takes
+///   work        the card over the files: progress, Cancel and Undo for the Trash, deleting, zipping and unzipping
 ///   transcribe  FILOFINDER_SPEECH=<a spoken English .aiff> becomes text and subtitles
 extension DebugTests {
     static func installNew(_ fm: FileManagerWindowController, env: [String: String]) {
@@ -23,9 +26,137 @@ extension DebugTests {
         case "autopreview": after(1.0) { autoPreviewTest(fm) }
         case "clipboard": after(1.0) { clipboardTest(fm) }
         case "markup": after(1.0) { markupTest(fm) }
+        case "work": after(1.0) { workTest(fm) }
+        case "textspeed": after(8.0) { textSpeed(fm, words: env["FILOFINDER_WORDS"] ?? "invoice") }
+        case "textsearch": after(1.0) { textSearchTest(fm) }
         case "transcribe": after(1.0) { transcribeTest(fm, speech: env["FILOFINDER_SPEECH"] ?? "") }
         default: break
         }
+    }
+
+    /// Run in an empty scratch folder. Its own files go to the Trash and come back, or are deleted.
+    private static func workTest(_ fm: FileManagerWindowController) {
+        let dir = fm.activeTab.path, files = FileManager.default, card = fm.workCard
+        guard dir != Tab.home, (try? files.contentsOfDirectory(atPath: dir))?.isEmpty == true else { log("work: needs an empty scratch folder → WRONG"); exit(1) }
+        func path(_ n: String) -> String { dir + "/" + n }
+        func there(_ n: String) -> Bool { files.fileExists(atPath: path(n)) }
+        func ls() -> [String] { ((try? files.contentsOfDirectory(atPath: dir)) ?? []).sorted() }
+        func press(_ title: String) { fm.window?.attachedSheet?.contentView.map { v in
+            func walk(_ v: NSView) -> [NSButton] { ((v as? NSButton).map { [$0] } ?? []) + v.subviews.flatMap(walk) }
+            walk(v).first { $0.title == title }?.performClick(nil)
+        } }
+        let three = ["ff-one.mov", "ff-two.mov", "ff-three.mov"]
+        for n in three { files.createFile(atPath: path(n), contents: Data(repeating: 7, count: 3_000_000)) }
+        // Hard to pack, so zipping it takes a moment.
+        var noise = Data(count: 160_000_000)
+        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        files.createFile(atPath: path("ff-noise.bin"), contents: noise)
+        for i in 0..<400 { try? files.createDirectory(atPath: path("ff-many/\(i % 20)"), withIntermediateDirectories: true); files.createFile(atPath: path("ff-many/\(i % 20)/\(i)"), contents: Data("x".utf8)) }
+        var fractions: [Double] = []
+        let watch = Timer(timeInterval: 0.03, repeats: true) { _ in if let f = card.debugFraction { fractions.append(f) } }
+        RunLoop.main.add(watch, forMode: .common)
+        run([
+            ("work: (the files are listed)", { fm.refresh(nil) }, { fm.activeTab.rows.count == 5 }),
+            ("work: moving to the Trash shows at once in the list, and on the card with Cancel", { FileOps.debugSlow = 0.8; fm.ops.performMoveToTrash(three.map(path)) }, {
+                card.isOut && card.debugText.title == "Moving 3 items to the Trash" && card.debugText.detail.contains("of 3 · ff-") && card.debugKeys == ["Cancel"]
+                    && fm.debugPanel.debugLeaving.count == 3
+            }),
+            ("work: when it is through the card says so and offers Undo", {}, { !fm.ops.busy && card.isOut && card.debugText.title == "Moved 3 items to the Trash" && card.debugKeys == ["Undo"] && three.allSatisfy { !there($0) } }),
+            ("work: Undo on the card puts them back, no longer marked", { FileOps.debugSlow = 0; card.undoIt() }, { !fm.ops.busy && three.allSatisfy(there) && fm.activeTab.rows.count == 5 && fm.debugPanel.debugLeaving.isEmpty }),
+            ("work: Cancel stops after the one it is at", { FileOps.debugSlow = 0.7; fm.ops.performMoveToTrash(three.map(path)); after(0.35) { card.cancel() } }, {
+                !fm.ops.busy && card.debugText.title == "Moved “ff-one.mov” to the Trash" && card.debugKeys == ["Undo"] && !there("ff-one.mov") && there("ff-two.mov") && fm.debugPanel.debugLeaving.isEmpty
+            }),
+            ("work: (put back)", { FileOps.debugSlow = 0; card.undoIt() }, { !fm.ops.busy && three.allSatisfy(there) }),
+            ("work: one file says its size", { FileOps.debugSlow = 0.6; fm.ops.performMoveToTrash([path("ff-two.mov")]) }, { card.isOut && card.debugText.title == "Moving “ff-two.mov” to the Trash" && card.debugText.detail == "3 MB" && card.debugFraction == nil }),
+            ("work: (put back)", {}, { !fm.ops.busy && card.debugKeys == ["Undo"] }),
+            ("work: (put back)", { FileOps.debugSlow = 0; card.undoIt() }, { !fm.ops.busy && there("ff-two.mov") }),
+            ("work: in the list view the leaving row is marked too", { fm.setListView(nil); FileOps.debugSlow = 0.6; fm.ops.performMoveToTrash([path("ff-one.mov")]) }, { fm.debugPanel.debugLeaving == ["ff-one.mov"] }),
+            ("work: (put back)", {}, { !fm.ops.busy && card.debugKeys == ["Undo"] }),
+            ("work: (put back)", { FileOps.debugSlow = 0; card.undoIt(); fm.setGridView(nil) }, { !fm.ops.busy && there("ff-one.mov") }),
+            ("work: zipping fills the bar bit by bit", { fractions = []; Work.debugSlow = 0.25; fm.ops.compress([path("ff-noise.bin")], into: dir) }, {
+                !fm.ops.busy && there("ff-noise.bin.zip") && fractions.filter { $0 > 0.02 && $0 < 0.98 }.count > 3 && fractions == fractions.sorted()
+            }),
+            ("work: Cancel leaves no half-made zip", { fm.ops.compress([path("ff-noise.bin")], into: dir); after(0.4) { card.cancel() } }, {
+                !fm.ops.busy && card.debugText.title.hasPrefix("Compressing was stopped") && ls().filter { $0.contains("zip") } == ["ff-noise.bin.zip"]
+            }),
+            ("work: unzipping gives the same file back", { Work.debugSlow = 0; fm.ops.extract(path("ff-noise.bin.zip")) }, {
+                !fm.ops.busy && files.contents(atPath: path("ff-noise 2.bin/ff-noise.bin")) == noise
+            }),
+            ("work: something short only says it is done", { fm.ops.duplicate([path("ff-one.mov")]) }, { !fm.ops.busy && ls().contains("ff-one 2.mov") }),
+            ("work: deleting for good asks first", { fm.ops.deletePermanently([path("ff-many")]) }, { fm.window?.attachedSheet != nil && there("ff-many") }),
+            ("work: and then deletes all of it", { press("Delete") }, { !fm.ops.busy && !there("ff-many") }),
+        ], done: {
+            for n in ls() where n.hasPrefix("ff-") { try? files.removeItem(atPath: path(n)) }
+            exit(0)
+        })
+    }
+
+    private static func textSpeed(_ fm: FileManagerWindowController, words: String) {
+        let panel = fm.searchPanel, began = CFAbsoluteTimeGetCurrent()
+        var first = 0.0, slowest = 0.0, slowestAt = 0.0, last = began
+        fm.showTextSearch(nil)
+        panel.setText(words)
+        // How long the main thread is ever kept busy: this timer should come round every 5 ms.
+        Timer.scheduledTimer(withTimeInterval: 0.005, repeats: true) { _ in
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - last > slowest { slowest = now - last; slowestAt = last - began }
+            last = now
+            if first == 0, !panel.debugRows.isEmpty { first = now - began }
+            guard !panel.debugBusy, let o = panel.debugOutcome else { return }
+            log(String(format: "textspeed: %d files have it, %d read, %d cloud, %d unreadable, %d too long · first rows %.2f s after typing · read in %.2f s · longest pause of the window %.0f ms, at %.2f s",
+                       panel.debugRows.count, o.read, o.inCloud, o.unreadable, o.tooLong, first, o.seconds, slowest * 1000, slowestAt))
+            exit(0)
+        }
+    }
+
+    /// Run in an empty scratch folder.
+    private static func textSearchTest(_ fm: FileManagerWindowController) {
+        let dir = fm.activeTab.path, files = FileManager.default, panel = fm.searchPanel
+        guard dir != Tab.home, (try? files.contentsOfDirectory(atPath: dir))?.isEmpty == true else { log("textsearch: needs an empty scratch folder → WRONG"); exit(1) }
+        try? files.createDirectory(atPath: dir + "/Trip/Papers", withIntermediateDirectories: true)
+        try? "Plan\nThe tram leaves at nine.\nTram again.\n".write(toFile: dir + "/Trip/plan.txt", atomically: true, encoding: .utf8)
+        try? "nothing here".write(toFile: dir + "/Tram tickets.txt", atomically: true, encoding: .utf8)
+        try? "the tram".write(toFile: dir + "/.secret", atomically: true, encoding: .utf8)
+        let words = NSAttributedString(string: "A ride on the yellow tram\nin Lisbon", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        let all = NSRange(location: 0, length: words.length)
+        for (name, type) in [("letter.rtf", NSAttributedString.DocumentType.rtf), ("old.doc", .docFormat), ("new.docx", .officeOpenXML)] {
+            files.createFile(atPath: dir + "/Trip/Papers/" + name, contents: try? words.data(from: all, documentAttributes: [.documentType: type]))
+        }
+        // Two pages: the words are on the second.
+        let pdf = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let ctx = CGContext(consumer: CGDataConsumer(data: pdf)!, mediaBox: &box, nil)!
+        for text in ["Cover", "Fare for one tram ride"] {
+            ctx.beginPDFPage(nil)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            (text as NSString).draw(at: NSPoint(x: 40, y: 150), withAttributes: [.font: NSFont.systemFont(ofSize: 20)])
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        files.createFile(atPath: dir + "/fares.pdf", contents: pdf as Data)
+        let folder = (dir as NSString).lastPathComponent
+        func names() -> [String] { panel.debugRows.map(\.name).sorted() }
+        run([
+            ("textsearch: ⇧⌘F says it looks inside files, and in which folder", { fm.showTextSearch(nil) },
+             { !panel.isHidden && panel.debugPlaceholder == "Find text inside files in “\(folder)”" && Array(panel.debugScopes.prefix(2)) == ["In “\(folder)”", "In Your Home Folder"] }),
+            ("textsearch: one letter is not searched for", { panel.setText("t") }, { !panel.debugBusy && panel.debugMessage.hasPrefix("Type words") }),
+            ("textsearch: finds text, PDF, RTF, old and new Word files, not names or hidden files", { panel.setText("TRAM") },
+             { !panel.debugBusy && names() == ["fares.pdf", "letter.rtf", "new.docx", "old.doc", "plan.txt"] }),
+            ("textsearch: a text file says the line and how often", {}, {
+                let hit = panel.debugHit("plan.txt")
+                return hit?.place == "Line 2" && hit?.match.count == 2 && hit?.match.before == "The " && hit?.match.hit == "tram" }),
+            ("textsearch: a PDF says the page", {}, { panel.debugHit("fares.pdf")?.place == "Page 2" }),
+            ("textsearch: words that run over a line end are found in documents", { panel.setText("tram in lisbon") },
+             { !panel.debugBusy && names() == ["letter.rtf", "new.docx", "old.doc"] }),
+            ("textsearch: nothing found offers to search names", { panel.setText("tickets") },
+             { !panel.debugBusy && names().isEmpty && panel.debugMessage == "“tickets” is not inside any file in “\(folder)”" }),
+            ("textsearch: the offer switches to names and keeps what was typed", { panel.debugOffer() }, { panel.mode == .search && panel.debugPlaceholder == "Find by name or paste a path, everywhere" }),
+            ("textsearch: Tab goes to text in files, and back", { panel.debugTab(); panel.debugTab(true) }, { panel.mode == .search }),
+            ("textsearch: typing quickly shows only the last search", { panel.setMode(.text); for t in ["ye", "yel", "yellow", "nine"] { panel.setText(t) } },
+             { !panel.debugBusy && names() == ["plan.txt"] }),
+            ("textsearch: Show in Folder selects the file", { panel.showInFolder() },
+             { panel.isHidden && fm.activeTab.path == dir + "/Trip" && fm.activeTab.selection == ["plan.txt"] }),
+        ])
     }
 
     /// A white picture with a line of black text, exactly `width` × `height` pixels.
@@ -261,7 +392,14 @@ extension DebugTests {
         func ls() -> [String] { ((try? fmgr.contentsOfDirectory(atPath: dir)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
         func first(_ prefix: String, _ ext: String) -> String? { ls().first { $0.hasPrefix(prefix) && $0.hasSuffix(ext) } }
         let pb = NSPasteboard.general
-        let before = pb.string(forType: .string)
+        let card = fm.clipboardCard
+        func mouse(_ type: NSEvent.EventType, at p: NSPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: fm.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        func send(_ e: NSEvent?) { if let e { NSApp.sendEvent(e) } }
+        var out: Bool { card.isShown && !card.isHidden && !card.isChip && card.frame.width > 250 }
+        var aside: Bool { card.isChip && !card.isHidden && abs(card.frame.width - ClipboardCard.chipSide) < 1 && abs(card.frame.height - ClipboardCard.chipSide) < 1
+            && card.frame.maxX > (card.superview?.bounds.width ?? 0) * 0.5 }
         var idle: Bool { Transfers.shared.active.isEmpty && !fm.ops.busy }
         debugOnTimeout = { log("clipboard: card shown \(fm.clipboardCard.isShown) hidden \(fm.clipboardCard.isHidden) chip \(fm.clipboardCard.isChip) frame \(fm.clipboardCard.frame), unexplained \(MainMenu.unexplainedAtBuild) files \(ls().map { "\($0) \(pixels(dir + "/" + $0))" }), kind \(String(describing: fm.ops.looseKind)), types \(pb.types ?? [])") }
         run([
@@ -271,8 +409,17 @@ extension DebugTests {
             }, { fm.ops.looseKind == .picture && fm.ops.canPaste }),
             ("clipboard: it is offered over the file area, to save or mark up", { fm.clipboardCard.check() },
              { fm.clipboardCard.isShown && !fm.clipboardCard.isHidden && !fm.clipboardCard.isChip && fm.clipboardCard.frame.height > 50 && fm.clipboardCard.frame.width > 250 }),
-            ("clipboard: left alone it draws back to a chip in the corner", { fm.clipboardCard.setChip(true, animated: false) },
-             { fm.clipboardCard.isChip && !fm.clipboardCard.isHidden && fm.clipboardCard.frame.width < 80 }),
+            ("clipboard: a click on the card itself leaves it there", { mouse(.leftMouseDown, at: card.convert(NSPoint(x: 20, y: 20), to: nil)).map(card.noticed) }, { out }),
+            ("clipboard: a click anywhere else sends it to the corner, as the icon", { send(mouse(.leftMouseDown, at: NSPoint(x: 5, y: 5))); send(mouse(.leftMouseUp, at: NSPoint(x: 5, y: 5))) }, { aside }),
+            ("clipboard: other things done leave it there", { fm.refresh(nil); fm.setListView(nil); fm.setGridView(nil); card.check() }, { aside }),
+            ("clipboard: a click on the icon brings it out again", { mouse(.leftMouseDown, at: .zero).map(card.mouseDown) }, { out }),
+            ("clipboard: its cross only puts it aside", { card.debugCross() }, { aside }),
+            ("clipboard: in the corner it is the logo and nothing round it", {}, { card.debugOnlyLogo }),
+            ("clipboard: (out once more)", { mouse(.leftMouseDown, at: .zero).map(card.mouseDown) }, { out }),
+            ("clipboard: a key sends it back too", {
+                NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: fm.window?.windowNumber ?? 0, context: nil,
+                                 characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125).map(card.noticed)
+            }, { aside }),
             ("clipboard: every item in the menu bar says what it does", {}, { MainMenu.unexplainedAtBuild == [] && NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.item(withTitle: "Paste")?.toolTip != nil }),
             ("clipboard: Paste makes a PNG file of it, and selects it", { fm.pasteItems(nil) },
              { idle && first("Pasted Image", ".png").map { pixels(dir + "/" + $0) == "300x200 public.png" && fm.activeTab.selection == [$0] } == true }),
@@ -299,7 +446,6 @@ extension DebugTests {
                       let s = CGImageSourceCreateWithData(data as CFData, nil), let i = CGImageSourceCreateImageAtIndex(s, 0, nil) else { return false }
                 return (CGImageSourceGetType(s) as String?) == "public.jpeg" && i.width == 640 && i.height == 360 && pb.data(forType: .png) != nil
             }),
-            ("clipboard: (put back)", { pb.clearContents(); if let before { pb.setString(before, forType: .string) } }, { true }),
         ])
     }
 

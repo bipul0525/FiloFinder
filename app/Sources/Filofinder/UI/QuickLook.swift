@@ -16,6 +16,15 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
+        } else if fm.activeTab.archive != nil {
+            // Real copies first; the panel comes up when they are there.
+            let paths = fm.selectedPaths()
+            guard !paths.isEmpty else { NSSound.beep(); return }
+            Packed.copies(of: paths, fm: fm, title: "Reading") { [weak self] real in
+                guard let self, !real.isEmpty, self.fm.selectedPaths() == paths else { return }
+                self.refreshItems()
+                panel.makeKeyAndOrderFront(nil)
+            }
         } else {
             refreshItems()
             guard !items.isEmpty else { NSSound.beep(); return }
@@ -32,7 +41,15 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     }
 
     private func refreshItems() {
-        items = fm.selectedPaths().map { URL(fileURLWithPath: $0) }
+        let paths = fm.selectedPaths()
+        guard fm.activeTab.archive != nil else { items = paths.map { URL(fileURLWithPath: $0) }; return }
+        items = paths.compactMap(Packed.readyCopy).map { URL(fileURLWithPath: $0) }
+        guard items.count < paths.count, QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible else { return }
+        Packed.copies(of: paths, fm: fm, asking: false) { [weak self] real in
+            guard let self, !real.isEmpty, self.fm.selectedPaths() == paths, panel.dataSource === self else { return }
+            self.items = real.map { URL(fileURLWithPath: $0) }
+            panel.reloadData()
+        }
     }
 
     func begin(_ panel: QLPreviewPanel) {
@@ -72,7 +89,8 @@ enum DragDrop {
     static func paths(from info: NSDraggingInfo) -> [String] {
         let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                        options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return urls?.map(\.path) ?? []
+        let packed = Packed.paths(on: info.draggingPasteboard)
+        return packed.isEmpty ? urls?.map(\.path) ?? [] : packed
     }
 
     /// Finder semantics: same volume → move, other volume → copy, ⌥ → copy.
@@ -82,6 +100,9 @@ enum DragDrop {
             log.notice("refused: no file URLs on pasteboard \(info.draggingPasteboard.types?.map(\.rawValue) ?? [], privacy: .public)")
             return []
         }
+        // Into an archive nothing can be put, and out of one things are always copied.
+        if Packed.place(dest) != nil { return [] }
+        if sources.contains(where: Packed.isInside) { return info.draggingSourceOperationMask.contains(.copy) ? .copy : [] }
         // Never into itself, never onto its own folder as a no-op move.
         for src in sources where dest == src || dest.hasPrefix(src + "/") { return [] }
         let allowed = info.draggingSourceOperationMask

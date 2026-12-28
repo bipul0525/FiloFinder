@@ -188,12 +188,12 @@ enum MarkRenderer {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
+        guard let lines = TextReader.perform(request, on: VNImageRequestHandler(cgImage: image)) else { return [] }
         let patterns = [#"[A-Z0-9a-z._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, #"(?:\+?\d[\s\-().]{0,2}){7,}\d"#]
             .compactMap { try? NSRegularExpression(pattern: $0) }
         var found: [CGRect] = []
         let (w, h) = (CGFloat(image.width), CGFloat(image.height))
-        for line in request.results ?? [] {
+        for line in lines {
             guard let best = line.topCandidates(1).first else { continue }
             let string = best.string
             for pattern in patterns {
@@ -597,8 +597,8 @@ final class MarkupWindowController: NSWindowController, NSWindowDelegate {
         sourcePath = path
         self.fm = fm
         let images = MarkTool.allCases.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.tip) ?? NSImage() }
-        tools = NSSegmentedControl(images: images, trackingMode: .selectOne, target: nil, action: nil)
-        weights = NSSegmentedControl(images: [3, 5.5, 9].map(Self.dot), trackingMode: .selectOne, target: nil, action: nil)
+        tools = Segments(images: images, trackingMode: .selectOne, target: nil, action: nil)
+        weights = Segments(images: [3, 5.5, 9].map(Self.dot), trackingMode: .selectOne, target: nil, action: nil)
 
         // As big as the picture needs, within the screen.
         let screen = (fm.window?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -647,19 +647,19 @@ final class MarkupWindowController: NSWindowController, NSWindowDelegate {
 
         undoButton = UI.iconButton("arrow.uturn.backward", "Undo (⌘Z)", target: self, action: #selector(undoMark))
         redoButton = UI.iconButton("arrow.uturn.forward", "Redo (⇧⌘Z)", target: self, action: #selector(redoMark))
-        let hide = NSButton(title: "Hide Private Info", target: self, action: #selector(hidePrivate))
+        let hide = KeyButton.action("Hide Private Info", target: self, action: #selector(hidePrivate))
         hide.bezelStyle = .rounded
         hide.toolTip = "Finds e-mail addresses, phone numbers and card numbers in the picture and hides them"
         hideButton = hide
-        uncropButton = NSButton(title: "Remove Crop", target: self, action: #selector(removeCrop))
+        uncropButton = KeyButton.action("Remove Crop", target: self, action: #selector(removeCrop))
         uncropButton.bezelStyle = .rounded
         uncropButton.isHidden = true
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let save = NSButton(title: "Save a Copy", target: self, action: #selector(saveCopy))
+        let save = KeyButton.action("Save a Copy", target: self, action: #selector(saveCopy))
         save.bezelStyle = .rounded
         save.toolTip = "Saves the marked-up picture as a new file. The original is left as it is. (⌘S)"
-        let copy = NSButton(title: "Copy", target: self, action: #selector(copyPicture))
+        let copy = KeyButton.action("Copy", main: true, target: self, action: #selector(copyPicture))
         copy.bezelStyle = .rounded
         copy.keyEquivalent = "\r"
         copy.toolTip = "Copies the marked-up picture, ready to paste anywhere. Nothing is saved. (⌘C)"
@@ -717,9 +717,11 @@ final class MarkupWindowController: NSWindowController, NSWindowDelegate {
     @objc private func removeCrop() { canvas.setCrop(nil) }
 
     @objc func hidePrivate() {
-        // Reading the picture can take a while the first time after an update.
         hideButton.isEnabled = false
         hideButton.title = "Looking…"
+        TextReader.explainWait(while: { [weak self] in self?.hideButton.isEnabled == false }) { [weak self] in
+            self?.hideButton.title = "First time: about a minute…"
+        }
         canvas.hidePrivate { [weak self] count in
             self?.hideButton.isEnabled = true
             self?.hideButton.title = "Hide Private Info"

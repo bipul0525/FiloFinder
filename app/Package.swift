@@ -15,7 +15,7 @@ let package = Package(
         .target(
             name: "filofinder_ffiFFI",
             path: "Sources/FilofinderFFI",
-            linkerSettings: [.linkedLibrary("filofinder_ffi")]
+            linkerSettings: [.linkedLibrary("filofinder_ffi"), .linkedLibrary("archive")]
         ),
         .executableTarget(
             name: "Filofinder",

@@ -26,6 +26,7 @@ struct FileInfo {
     /// Reads everything about `path`. Touches the disk, the index and
     /// Spotlight: off the main thread.
     static func load(_ path: String) -> FileInfo {
+        if Packed.isInside(path) { return packed(path) }
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .localizedTypeDescriptionKey, .fileSizeKey, .totalFileAllocatedSizeKey,
                                          .creationDateKey, .contentModificationDateKey, .contentAccessDateKey, .tagNamesKey,
@@ -61,6 +62,19 @@ struct FileInfo {
             }
         }
         return info
+    }
+
+    /// What an archive says about something in it.
+    private static func packed(_ path: String) -> FileInfo {
+        let name = (path as NSString).lastPathComponent
+        let row = (try? listDir(path: (path as NSString).deletingLastPathComponent, showHidden: true, backend: .bulk)).flatMap { l in
+            l.indexOf(name: name).flatMap { l.row(index: $0) }
+        }
+        let isFolder = row?.kind == .folder
+        let kind = isFolder ? "Folder" : UTType(filenameExtension: (name as NSString).pathExtension)?.localizedDescription ?? "Document"
+        return FileInfo(path: path, name: name, kind: kind + ", in an archive", isFolder: isFolder, size: row.map { Int64($0.size) }, onDisk: nil, items: nil,
+                        created: nil, modified: row.flatMap { $0.modifiedMs > 0 ? Date(timeIntervalSince1970: Double($0.modifiedMs) / 1000) : nil },
+                        lastOpened: nil, downloadedFrom: [], tags: [], access: "You can open it or take it out, not change it", cloud: "")
     }
 
     /// The download source recorded on the file itself (Spotlight may not

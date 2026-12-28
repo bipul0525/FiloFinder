@@ -12,6 +12,8 @@ use crate::natural::natural_cmp;
 
 /// `UF_HIDDEN` from <sys/stat.h> (`chflags hidden`).
 pub(crate) const UF_HIDDEN: u32 = 0x8000;
+/// `SF_DATALESS` from <sys/stat.h>: the contents are not on this Mac.
+pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Directories macOS presents as a single document.
 const PACKAGE_EXTS: &[&str] = &[
@@ -108,6 +110,8 @@ pub struct Listing {
     /// Folders whose size is in `sizes` (by column); empty until
     /// `set_folder_sizes`.
     sized: Vec<bool>,
+    /// A folder inside an archive: its folder sizes come from the archive, not from the index.
+    pub sealed: bool,
     /// Display order: indexes into the columns above.
     order: Vec<u32>,
     /// Entries the OS refused to describe (permissions, races).
@@ -158,6 +162,9 @@ impl Listing {
     /// folders it does not name stay unknown. Returns whether anything a
     /// view shows changed. Call `set_view` again if the sort is by size.
     pub fn set_folder_sizes(&mut self, sizes: &std::collections::HashMap<String, u64>) -> bool {
+        if self.sealed {
+            return false;
+        }
         let mut changed = false;
         let mut sized = vec![false; self.kinds.len()];
         for col in 0..self.kinds.len() {
@@ -219,6 +226,19 @@ impl Listing {
         self.added.push(e.added_ms);
         self.hidden.push(hidden);
         self.file_ids.push(e.file_id);
+    }
+
+    /// An entry of an archive: folders bring their size with them, and packages are folders.
+    pub(crate) fn push_sealed(&mut self, e: RawEntry, show_hidden: bool, size_known: bool) {
+        self.sealed = true;
+        let (kind, size) = (e.kind, e.size);
+        let before = self.kinds.len();
+        self.push(e, show_hidden);
+        if self.kinds.len() > before {
+            self.kinds[before] = kind;
+            self.sizes[before] = size;
+            self.sized.push(size_known);
+        }
     }
 
     fn ext_at(&self, col: usize) -> &str {
@@ -363,10 +383,12 @@ pub fn debug_index_attrs(path: &str) -> Vec<String> {
 
 pub fn list_dir(path: &str, show_hidden: bool, backend: Backend) -> Result<Listing, ListError> {
     let err = |message: String| ListError { path: path.to_string(), message };
-    let dir: PathBuf = fs::canonicalize(path).map_err(|e| err(e.to_string()))?;
-    if !dir.is_dir() {
-        return Err(err("not a folder".into()));
-    }
+    // A path that leads into an archive is not there for the system, or is a file.
+    let dir: PathBuf = match fs::canonicalize(path) {
+        Ok(dir) if dir.is_dir() => dir,
+        Ok(_) => return crate::archive::list(path, show_hidden).unwrap_or_else(|| Err(err("not a folder".into()))),
+        Err(e) => return crate::archive::list(path, show_hidden).unwrap_or_else(|| Err(err(e.to_string()))),
+    };
 
     let mut listing = Listing {
         path: dir.to_string_lossy().into_owned(),
@@ -398,6 +420,9 @@ pub fn list_dir(path: &str, show_hidden: bool, backend: Backend) -> Result<Listi
 /// dropped as they are read and never stored or sorted.
 pub fn list_subfolders(path: &str, show_hidden: bool) -> Result<Vec<String>, ListError> {
     let err = |message: String| ListError { path: path.to_string(), message };
+    if let Some(inside) = crate::archive::subfolders(path, show_hidden) {
+        return inside;
+    }
     let dir: PathBuf = fs::canonicalize(path).map_err(|e| err(e.to_string()))?;
     let mut names: Vec<String> = Vec::new();
     let mut unreadable = 0u32;

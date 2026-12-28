@@ -61,10 +61,11 @@ final class Archive {
         let files: Int
         /// The latest sign of use: changed, read, or opened.
         let lastUsed: Date
-        /// An old file or folder of the user's, an app not opened for months, or a device backup.
-        enum Kind { case file, app, backup }
+        /// An old file or folder of the user's, a forgotten download, an app not opened for months,
+        /// a build folder of an idle project, or a device backup.
+        enum Kind: Int, CaseIterable { case file, download, app, project, backup }
         var kind: Kind = .file
-        /// For a backup, the device's name; for an app, a remark about its last use.
+        /// For a backup, the device's name; for an app, a remark about its last use; for a build folder, its project.
         var note: String?
         var name: String { (path as NSString).lastPathComponent }
     }
@@ -86,23 +87,49 @@ final class Archive {
         }
     }
 
+    /// How many months without a sign of use make something "not used": the user's choice.
+    static let periods = [3, 6, 12, 24]
+    static var months: Int {
+        get { periods.contains(UserDefaults.standard.integer(forKey: "unusedMonths")) ? UserDefaults.standard.integer(forKey: "unusedMonths") : 6 }
+        set { UserDefaults.standard.set(newValue, forKey: "unusedMonths") }
+    }
+    static func words(_ months: Int) -> String {
+        [3: "three months", 6: "six months", 12: "a year", 24: "two years"][months] ?? "\(months) months"
+    }
+
+    private static let monthFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMM yyyy")
+        return f
+    }()
+    static func monthYear(_ date: Date) -> String { monthFormat.string(from: date) }
+
+    /// The newest sign that something was used. No single date can be trusted: "last opened" is
+    /// often missing, and a copy keeps its old "changed" date, so whichever is latest counts.
+    static func lastSign(_ path: String, isFolder: Bool, changed: Date) -> Date? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        var used = changed
+        if !isFolder { used = max(used, Date(timeIntervalSince1970: Double(info.st_atimespec.tv_sec))) }
+        if let md = MDItemCreate(nil, path as CFString) {
+            for name in [kMDItemLastUsedDate, kMDItemDateAdded] {
+                if let date = MDItemCopyAttribute(md, name) as? Date { used = max(used, date) }
+            }
+        }
+        return used
+    }
+
     /// Big things not used for a long time. Reads the index and looks at
-    /// each candidate on disk: call it off the main thread.
-    static func suggestions(home: String, minBytes: Int64 = 50_000_000, days: Int = 180, now: Date = Date()) -> [Suggestion] {
+    /// each candidate on disk: call it off the main thread. Downloads have
+    /// a list of their own (`Unused.downloads`).
+    static func suggestions(home: String, minBytes: Int64 = 50_000_000, days: Int = Archive.months * 30, now: Date = Date()) -> [Suggestion] {
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-        let found = IndexService.shared.store.oldAndBig(roots: roots(home: home), minBytes: UInt64(minBytes),
+        let found = IndexService.shared.store.oldAndBig(roots: roots(home: home).filter { $0 != home + "/Downloads" }, minBytes: UInt64(minBytes),
                                                          before: UInt32(max(0, cutoff.timeIntervalSince1970)), limit: 300)
         var out: [Suggestion] = []
         for item in found {
             // The index knows when it last changed. Reading and opening count as use too.
-            var used = Date(timeIntervalSince1970: Double(item.newest))
-            var info = stat()
-            guard lstat(item.path, &info) == 0 else { continue }
-            if !item.isFolder { used = max(used, Date(timeIntervalSince1970: Double(info.st_atimespec.tv_sec))) }
-            if let md = MDItemCreate(nil, item.path as CFString), let opened = MDItemCopyAttribute(md, kMDItemLastUsedDate) as? Date {
-                used = max(used, opened)
-            }
-            guard used < cutoff else { continue }
+            guard let used = lastSign(item.path, isFolder: item.isFolder, changed: Date(timeIntervalSince1970: Double(item.newest))), used < cutoff else { continue }
             out.append(Suggestion(path: item.path, isFolder: item.isFolder, bytes: Int64(item.disk), files: Int(item.files), lastUsed: used))
         }
         return out

@@ -8,8 +8,10 @@ use filofinder_core as core;
 uniffi::setup_scaffolding!();
 
 mod cloud;
+mod content;
 mod index;
 pub use cloud::*;
+pub use content::*;
 pub use index::*;
 
 #[derive(uniffi::Enum, Clone, Copy)]
@@ -79,12 +81,16 @@ pub enum FfiError {
     InvalidName { message: String },
     /// The user stopped it; whatever was not finished is as it was.
     Cancelled { message: String },
+    /// An archive that opens only with a password.
+    NeedsPassword { message: String },
+    WrongPassword { message: String },
 }
 
 impl std::fmt::Display for FfiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } | Self::Cancelled { message } => {
+            Self::Io { message } | Self::Exists { message } | Self::IntoItself { message } | Self::InvalidName { message } | Self::Cancelled { message }
+            | Self::NeedsPassword { message } | Self::WrongPassword { message } => {
                 f.write_str(message)
             }
         }
@@ -99,6 +105,8 @@ impl From<core::ops::OpError> for FfiError {
             core::ops::OpError::IntoItself(_) => Self::IntoItself { message },
             core::ops::OpError::InvalidName(_) => Self::InvalidName { message },
             core::ops::OpError::Cancelled => Self::Cancelled { message },
+            core::ops::OpError::NeedsPassword => Self::NeedsPassword { message },
+            core::ops::OpError::WrongPassword => Self::WrongPassword { message },
             core::ops::OpError::Io(..) => Self::Io { message },
         }
     }
@@ -414,6 +422,13 @@ pub fn delete_permanently(path: String) -> Result<(), FfiError> {
     Ok(core::ops::delete_permanently(Path::new(&path))?)
 }
 
+/// The same, reporting 1 for each file, folder and link removed
+/// (`transfer_size` counts them as `items`). A cancel stops it where it is.
+#[uniffi::export]
+pub fn delete_tracked(path: String, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<(), FfiError> {
+    Ok(core::ops::delete_tracked(Path::new(&path), &control.inner, &|n| progress.advanced(n))?)
+}
+
 /// Finder-style free name in `dir` ("photo.jpg" → "photo 2.jpg").
 #[uniffi::export]
 pub fn unique_name(dir: String, name: String) -> String {
@@ -437,10 +452,10 @@ pub struct ExtractSummary {
     pub failed: Vec<String>,
 }
 
-/// Extracts a ZIP next to it (Filofinder's own engine: parallel, clean, safe).
+/// Unpacks a whole archive (ZIP, RAR, 7z, tar…) into `dest_dir`: clean, safe, whole or not at all.
 #[uniffi::export]
-pub fn extract_zip(archive: String, dest_dir: String) -> Result<ExtractSummary, FfiError> {
-    let r = core::unzip::extract_zip(Path::new(&archive), Path::new(&dest_dir))?;
+pub fn extract_archive(archive: String, dest_dir: String, password: Option<String>, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<ExtractSummary, FfiError> {
+    let r = core::unzip::extract_zip_tracked(Path::new(&archive), Path::new(&dest_dir), password.as_deref(), &control.inner, &|n| progress.advanced(n))?;
     Ok(ExtractSummary {
         output: r.output.to_string_lossy().into_owned(),
         files: r.files,
@@ -450,6 +465,71 @@ pub fn extract_zip(archive: String, dest_dir: String) -> Result<ExtractSummary, 
         skipped_unsafe: r.skipped_unsafe,
         failed: r.failed,
     })
+}
+
+// MARK: Inside archives. A place in one is written as if the archive were a folder.
+
+#[derive(uniffi::Record)]
+pub struct PackedPlace {
+    pub archive: String,
+    /// Where in it; empty for its top.
+    pub inner: String,
+}
+
+/// The archive a path leads into; None for ordinary paths.
+#[uniffi::export]
+pub fn packed_locate(path: String) -> Option<PackedPlace> {
+    core::archive::locate(&path).map(|(a, i)| PackedPlace { archive: a.to_string(), inner: i.to_string() })
+}
+
+/// Whether a double-click on a file of this name opens it like a folder.
+#[uniffi::export]
+pub fn packed_opens(name: String) -> bool {
+    core::archive::opens_as_folder(&name)
+}
+
+/// Whether a file of this name can be looked into (also documents and apps that are ZIPs underneath).
+#[uniffi::export]
+pub fn packed_can_look(name: String) -> bool {
+    core::archive::can_look_inside(&name)
+}
+
+/// Bytes that taking these items out writes. Given an archive itself: all of it.
+#[uniffi::export]
+pub fn packed_size(paths: Vec<String>) -> u64 {
+    core::archive::size_of(&paths)
+}
+
+#[derive(uniffi::Record)]
+pub struct TakenOut {
+    pub outputs: Vec<String>,
+    pub files: u64,
+    pub skipped_unsafe: u64,
+    pub failed: Vec<String>,
+}
+
+/// Takes items out of archives and puts them in `dest_dir`; never replaces anything there.
+#[uniffi::export]
+pub fn packed_take_out(paths: Vec<String>, dest_dir: String, password: Option<String>, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<TakenOut, FfiError> {
+    let r = core::archive::extract(&paths, Path::new(&dest_dir), password.as_deref(), &control.inner, &|n| progress.advanced(n))?;
+    Ok(TakenOut {
+        outputs: r.outputs.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        files: r.files,
+        skipped_unsafe: r.skipped_unsafe,
+        failed: r.failed,
+    })
+}
+
+/// A write-protected real copy of an item in an archive, kept in `cache`.
+#[uniffi::export]
+pub fn packed_open_copy(path: String, cache: String, password: Option<String>, control: Arc<TransferControl>) -> Result<String, FfiError> {
+    Ok(core::archive::open_copy(&path, Path::new(&cache), password.as_deref(), &control.inner)?.to_string_lossy().into_owned())
+}
+
+/// A small file in a ZIP, without writing it anywhere (thumbnails).
+#[uniffi::export]
+pub fn packed_peek(path: String, max: u64) -> Option<Vec<u8>> {
+    core::archive::peek(&path, max)
 }
 
 #[derive(uniffi::Record)]
@@ -463,9 +543,9 @@ pub struct ZipSummary {
 
 /// Compresses items into one ZIP in `dest_dir` (never replaces a file).
 #[uniffi::export]
-pub fn create_zip(items: Vec<String>, dest_dir: String) -> Result<ZipSummary, FfiError> {
+pub fn create_zip(items: Vec<String>, dest_dir: String, control: Arc<TransferControl>, progress: Box<dyn TransferProgress>) -> Result<ZipSummary, FfiError> {
     let items: Vec<std::path::PathBuf> = items.into_iter().map(Into::into).collect();
-    let r = core::zipwrite::create_zip(&items, Path::new(&dest_dir))?;
+    let r = core::zipwrite::create_zip_tracked(&items, Path::new(&dest_dir), &control.inner, &|n| progress.advanced(n))?;
     Ok(ZipSummary { output: r.output.to_string_lossy().into_owned(), files: r.files, folders: r.folders, bytes: r.bytes })
 }
 

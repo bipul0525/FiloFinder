@@ -122,6 +122,51 @@ fn old_and_big_offers_whole_old_folders_and_skips_projects() {
     fs::remove_dir_all(d).unwrap();
 }
 
+#[test]
+fn build_folders_of_idle_projects_only() {
+    use super::suggest::build_folders;
+    let (d, root) = tree("buildfolders");
+    let old = filetime(2020);
+    let put = |p: &str, bytes: usize, old_one: bool| {
+        let p = root.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, vec![1u8; bytes]).unwrap();
+        if old_one {
+            set_mtime(&p, old);
+        }
+    };
+    // Idle: its build folder is new, which says nothing about the project.
+    put("Code/idle/Cargo.toml", 10, true);
+    put("Code/idle/src/main.rs", 10, true);
+    put("Code/idle/target/debug/big", 90_000, false);
+    // Worked on, in a part far from the build folder.
+    put("Code/busy/package.json", 10, true);
+    put("Code/busy/node_modules/x/big.js", 90_000, true);
+    put("Code/busy/packages/a/src/new.ts", 10, false);
+    // git did something lately.
+    put("Code/pulled/package.json", 10, true);
+    put("Code/pulled/.git/FETCH_HEAD", 10, false);
+    put("Code/pulled/node_modules/big.js", 90_000, true);
+    // Names alone prove nothing.
+    put("Documents/build/plans.pdf", 90_000, true);
+    put("Documents/target/list.pdf", 90_000, true);
+    put("Code/site/package.json", 10, true);
+    put("Code/site/build/hand-made.psd", 90_000, true);
+    // A part of an idle project has its own.
+    put("Code/mono/package.json", 10, true);
+    put("Code/mono/apps/web/package.json", 10, true);
+    put("Code/mono/apps/web/node_modules/big.js", 70_000, true);
+    let file = d.join("v.ffidx");
+    build(&root, &file);
+    let vol = Volume::open("v", &file).unwrap();
+    let found = build_folders(&vol, &[root.display().to_string()], 50_000, filetime(2024), 50);
+    let base = format!("{}/Code/", root.display());
+    let names: Vec<&str> = found.iter().map(|c| c.path.strip_prefix(&base).unwrap_or(&c.path)).collect();
+    assert_eq!(names, ["idle/target", "mono/apps/web/node_modules"], "{found:?}");
+    assert!(found.iter().all(|c| c.newest == old));
+    fs::remove_dir_all(d).unwrap();
+}
+
 /// Unix seconds of 1 January of `year`.
 fn filetime(year: i64) -> u32 {
     ((year - 1970) * 31_557_600) as u32
@@ -298,5 +343,79 @@ fn recursive_rescan_and_store() {
     assert_eq!(search(&store.volumes, &query("q3")).rows[0].parent, "/Volumes/Elsewhere/Documents/Reports");
     store.forget("vol-1");
     assert!(store.volumes.is_empty() && !store.file_for("vol-1").exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_new_folder_does_not_mean_reading_everything_around_it() {
+    let (d, root) = tree("newfolder");
+    let file = d.join("v.ffidx");
+    build(&root, &file);
+    let vol = std::cell::RefCell::new(Volume::open("v", &file).unwrap());
+    let root_s = root.to_str().unwrap().to_string();
+    let ctx = ScanCtx::new(&root_s, vec![], &[]);
+    fs::create_dir_all(root.join("Unpacked/a/b")).unwrap();
+    fs::write(root.join("Unpacked/a/b/deep.txt"), b"abc").unwrap();
+    // "Look at everything below Unpacked", which the index does not know yet.
+    let mut listed = Vec::new();
+    rescan(&format!("{root_s}/Unpacked"), true, &ctx, &|p| vol.borrow().to_list(p), &mut |at, l, deep, todo| {
+        listed.push(at.trim_start_matches(&root_s).to_string());
+        vol.borrow_mut().merge(at, l, deep, todo);
+        true
+    });
+    assert_eq!(listed, ["", "/Unpacked", "/Unpacked/a", "/Unpacked/a/b"]);
+    let vol = vol.into_inner();
+    let t = vol.totals(vol.resolve_dir(&format!("{root_s}/Unpacked")).unwrap());
+    assert_eq!((t.size, t.files), (3, 1));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_file_that_keeps_changing_stays_one_entry() {
+    let (d, root) = tree("log");
+    let file = d.join("v.ffidx");
+    build(&root, &file);
+    let mut vol = Volume::open("v", &file).unwrap();
+    let root_s = root.to_str().unwrap().to_string();
+    let ctx = ScanCtx::new(&root_s, vec![], &[]);
+    let docs = format!("{root_s}/Documents");
+    let mut weight = 0;
+    for i in 1..50usize {
+        fs::write(root.join("Documents/notes.md"), vec![b'x'; i * 10]).unwrap();
+        assert_eq!(vol.reconcile(&docs, false, &ctx), 1);
+        if i == 1 {
+            weight = vol.over.weight;
+        }
+    }
+    assert_eq!(vol.over.weight, weight, "the overlay grew with every change of one file");
+    assert_eq!(vol.totals(vol.resolve_dir(&docs).unwrap()).size, 20_000 + 5 + 490);
+    let fresh = d.join("fresh.ffidx");
+    build(&root, &fresh);
+    vol.compact(5).unwrap();
+    assert_eq!(vol.totals(DirRef::Base(0)), Volume::open("f", &fresh).unwrap().totals(DirRef::Base(0)));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn two_copies_of_the_app_do_not_spoil_each_others_file() {
+    let (d, root) = tree("two");
+    let file = d.join("v.ffidx");
+    build(&root, &file);
+    let mut one = Volume::open("v", &file).unwrap();
+    let mut two = Volume::open("v", &file).unwrap();
+    // The second one saves a bigger index under the same name; a crash left half a file from long ago.
+    fs::write(root.join("Documents/another.txt"), b"abc").unwrap();
+    let old = d.join("v.ffidx-partial-1");
+    fs::write(&old, b"half").unwrap();
+    set_mtime(&old, filetime(2024));
+    let root_s = root.to_str().unwrap().to_string();
+    two.reconcile(&format!("{root_s}/Documents"), false, &ScanCtx::new(&root_s, vec![], &[]));
+    two.compact(100).unwrap();
+    assert!(!old.exists());
+    // The first one still has the old file open and may not write into the new one.
+    assert!(one.stamp_event(200).is_err());
+    let now = Volume::open("v", &file).unwrap();
+    assert_eq!((now.event_id(), now.base.entries().len()), (100, 21));
+    assert_eq!(search(&[now], &query("another")).total, 1);
     fs::remove_dir_all(d).unwrap();
 }

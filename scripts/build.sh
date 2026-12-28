@@ -95,6 +95,13 @@ step "Bundle"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources" "$BUNDLE/Contents/Frameworks"
 lipo -create "${BINS[@]}" -output "$BUNDLE/Contents/MacOS/Filofinder"
+# Naming the oldest macOS as the target makes the linker write that down as the SDK too, and
+# macOS then draws the window's buttons and other controls as that old version did. This writes
+# down the SDK the app is really built with; it still runs from macOS 13 on.
+vtool -set-build-version macos 13.0 "$(xcrun --show-sdk-version)" -replace \
+  -output "$BUNDLE/Contents/MacOS/Filofinder.stamped" "$BUNDLE/Contents/MacOS/Filofinder" 2>/dev/null
+mv "$BUNDLE/Contents/MacOS/Filofinder.stamped" "$BUNDLE/Contents/MacOS/Filofinder"
+chmod +x "$BUNDLE/Contents/MacOS/Filofinder"
 cp "$APP_PKG/Info.plist" "$BUNDLE/Contents/Info.plist"
 # A build made here says so in its window and on its Dock icon, with the commit it
 # was built from ("+" when there were uncommitted changes), so it is never mistaken

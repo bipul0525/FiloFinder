@@ -81,9 +81,9 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     private let message = SearchMessage()
     private let status = UI.label("", size: 11.5, color: .secondaryLabelColor)
     private let meter = UsageBar()
-    private let downloadButton = NSButton(title: "Download", target: nil, action: nil)
-    private let shareButton = NSButton(title: "Share Link", target: nil, action: nil)
-    private let deleteButton = NSButton(title: "Delete", target: nil, action: nil)
+    private let downloadButton = KeyButton.action("Download")
+    private let shareButton = KeyButton.action("Share Link")
+    private let deleteButton = KeyButton.action("Delete")
     private let form = NSView()
     private var observers: [NSObjectProtocol] = []
     private var generation = 0
@@ -105,7 +105,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     private let bucketField = NSTextField()
     private let helpLabel = UI.label("", size: 11, color: .secondaryLabelColor)
     private let formError = UI.label("", size: 11.5, color: .systemRed)
-    private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
+    private let connectButton = KeyButton.action("Connect", main: true)
     private let spinner = NSProgressIndicator()
     private var regionRow: NSView!
     private var bucketRow: NSView!
@@ -140,10 +140,6 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
         card.translatesAutoresizingMaskIntoConstraints = false
         let shadow = NSView()
         shadow.wantsLayer = true
-        shadow.shadow = NSShadow()
-        shadow.layer?.shadowOpacity = 0
-        shadow.layer?.shadowRadius = 24
-        shadow.layer?.shadowOffset = CGSize(width: 0, height: -8)
         shadow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadow)
         shadow.addSubview(card)
@@ -480,7 +476,7 @@ final class CloudPage: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
             if free > 0 {
                 text += " · \(Storage.text(free)) are free"
                 meter.isHidden = false
-                meter.parts = [(CGFloat(u.used) / CGFloat(free), u.used > free ? .systemOrange : AppTheme.accent)]
+                meter.parts = [(CGFloat(u.used) / CGFloat(free), u.used > free ? .systemOrange : AppTheme.gauge)]
             } else if let left = u.available {
                 text += " · \(Storage.text(left)) left"
             }

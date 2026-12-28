@@ -90,7 +90,7 @@ final class BackdropPanel: NSObject {
     static let shared = BackdropPanel()
     private var panel: NSPanel?
     private let preview = DropImageView()
-    private let sidebar = NSButton(checkboxWithTitle: "Also behind the folder tree", target: nil, action: nil)
+    private let sidebar = Tick(checkboxWithTitle: "Also behind the folder tree", target: nil, action: nil)
     private let blur = NSSlider(value: 14, minValue: 0, maxValue: 40, target: nil, action: nil)
     private let strength = NSSlider(value: 35, minValue: 5, maxValue: 100, target: nil, action: nil)
     private let blurValue = UI.label("", size: 11, color: .secondaryLabelColor)

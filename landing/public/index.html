@@ -185,21 +185,20 @@
   </div>
 </div></section>
 
-<section class="block" id="why"><div class="wrap letter">
-  <h2>Your Mac may call it “damaged”. It isn’t.</h2>
+<section class="block" id="why"><div class="wrap pair">
   <div>
-    <p>macOS says that about downloaded apps Apple hasn’t checked. Having them checked takes a developer account, and that costs $99&nbsp;a&nbsp;year.</p>
-    <p>FiloFinder earns nothing. It’s one of my side projects, and I’m not a rich guy, so for now I’m not paying that bill. I’ve seen many apps like this sold for a one-time price. I didn’t make this one for money, and I’m not going to sell it.</p>
-    <p>So you get the whole app for free, and one extra step the first time you open it.</p>
-    <p>If you’d like to help get it approved by Apple, or listed somewhere people will find it, I’d be really happy to hear from you. And if you just like using it, tell a friend. That means a&nbsp;lot&nbsp;too.</p>
-    <p class="sign">Bipul</p>
-    <p class="ways"><a class="button" href="#talk">Offer to help</a><a class="button light" href="https://github.com/bipul0525/FiloFinder">Star it on GitHub</a></p>
+    <h2>Your Mac may call it “damaged”. It isn’t.</h2>
+    <p class="lead">Apple charges $99&nbsp;a&nbsp;year to check an app. I’d rather not. Run this once in Terminal, and it opens.</p>
+    <div class="cmd"><code><span>xattr</span> <span>-dr</span> <span>com.apple.quarantine</span> <span>/Applications/</span><wbr><span>Filofinder.app</span></code><button class="copy" type="button">Copy</button></div>
+  </div>
+  <div class="mac" role="img" aria-label="A Mac with the warning: “Filofinder” is damaged and can’t be opened. You should move it to the Trash.">
+    <div class="screen"><div class="alert"><img src="/apple-touch-icon.png" alt="" width="64" height="64" loading="lazy"><b>“Filofinder” is damaged and can’t be opened.</b><span>You should move it to the Trash.</span><div><i>Move to Trash</i><i>Cancel</i></div></div></div>
   </div>
 </div></section>
 
 <section class="block" id="numbers" hidden><div class="wrap">
   <h2>Still small. All real.</h2>
-  <p class="lead">These come live from GitHub, which does the counting. I can’t change them. You can.</p>
+  <p class="lead">These come live from GitHub, which does the counting. I can’t change them. <a href="https://github.com/bipul0525/FiloFinder">You can</a>.</p>
   <div class="tally">
     <dl id="tally"></dl>
     <table><caption>Downloads of each version</caption><thead class="unseen"><tr><th scope="col">Version</th><th scope="col">Released</th><th scope="col">Downloads</th></tr></thead><tbody id="versions"></tbody></table>
@@ -228,14 +227,14 @@
 <section class="block" id="faq"><div class="wrap faq">
   <div><h2>Questions</h2><p class="more"><a href="/guides/cut-and-paste-files-on-mac">How to cut and paste files on a Mac</a><a href="/guides/see-folder-sizes-on-mac">How to see folder sizes on a Mac</a><a href="/guides/free-finder-alternatives-for-mac">Free Finder alternatives for Mac</a></p></div>
   <div>
-    <details><summary>Why does macOS say the app “is damaged”?</summary><p>It isn’t. Apple hasn’t checked it, because that needs a developer account at $99 a year and FiloFinder earns nothing (<a href="#why">the whole story</a>). So macOS blocks a downloaded copy the first time. The command under Disk image removes the “downloaded from the internet” mark. Without Terminal: open the app once, then go to System Settings, Privacy &amp; Security, and click Open Anyway.</p></details>
+    <details><summary>Why does macOS say the app “is damaged”?</summary><p>It isn’t. Apple hasn’t checked it, because that needs a developer account at $99 a year and FiloFinder earns nothing. So macOS blocks a downloaded copy the first time. The command under Disk image removes the “downloaded from the internet” mark. Without Terminal: open the app once, then go to System Settings, Privacy &amp; Security, and click Open Anyway.</p></details>
     <details><summary>Is it really free?</summary><p>Yes, all of it: no price, no trial, no paid version. The code is open too, under the MIT license.</p></details>
     <details><summary>Can I cut and paste files on a Mac with it?</summary><p>Yes. ⌘X then ⌘V moves files, as in Windows, and ⌘Z puts them back.</p></details>
     <details><summary>Does it replace Finder?</summary><p>It runs alongside Finder, which macOS needs. You can make FiloFinder your default file browser in its Settings, so “Show in Finder” in other apps opens it instead.</p></details>
     <details><summary>Will it delete anything by itself?</summary><p>No. Free Up Space only suggests. What you tick goes to the Trash.</p></details>
     <details><summary>Will it drain my battery?</summary><p>There is no background service. The list it searches is brought up to date while the app is open, from the changes macOS already records. When you quit the app, nothing of it keeps running.</p></details>
     <details><summary>I’m not on a Mac. Can I use it?</summary><p>The Mac app needs macOS 13 or newer. The <a href="https://captools.bipul.site/tools/filemanager">browser version</a> opens folders in Chrome and Edge on Windows, Linux and ChromeOS too.</p></details>
-    <details><summary>What does it send?</summary><p>No account and no telemetry. It uses the network to check GitHub for updates, and for cloud accounts you connect yourself.</p></details>
+    <details><summary>What does it send?</summary><p>Nothing about your files, and there is no account. It checks GitHub for updates, talks to cloud accounts you connect yourself, and sends a message when you write me one. From version 0.5.0 it also counts people: once a day it says “one more”, with its version, your macOS version and your country. No name, no ID, and a switch in Settings turns it off.</p></details>
     <details><summary>Why does it ask for Full Disk Access?</summary><p>So it can show every folder and search the whole Mac. You switch it on once in System Settings. Without it, the rest still works.</p></details>
   </div>
 </div></section>

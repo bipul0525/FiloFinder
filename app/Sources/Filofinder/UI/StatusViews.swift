@@ -13,6 +13,8 @@ final class StatusBarView: NSView {
         info.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        // Short of room, the note on the right is shortened, never the count.
+        info.setContentCompressionResistancePriority(.init(240), for: .horizontal)
         let row = UI.hstack([count, selected, spacer, info], spacing: 8)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -47,7 +49,7 @@ final class StatusBarView: NSView {
     var debugSelectedSize: String { selectedSize }
     #endif
 
-    func update(tab: Tab, timing: String, tone: Tone = .left) {
+    func update(tab: Tab, note: String, tone: Tone = .left) {
         guard let listing = tab.listing else {
             count.stringValue = ""
             selected.isHidden = true
@@ -70,14 +72,18 @@ final class StatusBarView: NSView {
             if s.unknown == 0 { size = " · " + ByteCountFormatter.string(fromByteCount: Int64(s.bytes), countStyle: .file) }
         }
         selectedSize = size
-        selected.set(selectedText + size, tone: tone)
-        info.stringValue = "\(c.images.formatted()) images · \(c.files.formatted()) files · \(c.folders.formatted()) folders   \(timing)"
+        selected.set(selectedText + size)
+        // Only what there is: "3 images · 9 files · 1 folder". How long it took is in the tooltip.
+        let kinds = [(Int(c.images), "image"), (Int(c.files), "file"), (Int(c.folders), "folder")].filter { $0.0 > 0 }
+            .map { "\($0.0.formatted()) \($0.1)\($0.0 == 1 ? "" : "s")" }.joined(separator: " · ")
+        info.stringValue = [kinds, note].filter { !$0.isEmpty }.joined(separator: "   ")
+        info.toolTip = tab.timing.isEmpty ? nil : tab.timing
     }
 }
 
-/// Tone-coloured pill ("N selected").
+/// A quiet pill ("N selected", what a search was narrowed to).
 final class Chip: NSView {
-    private let label = UI.label("", size: 10, weight: .semibold, color: .white)
+    private let label = UI.label("", size: 10, weight: .medium, color: .labelColor)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -100,9 +106,11 @@ final class Chip: NSView {
     var debugText: String { label.stringValue }
     #endif
 
-    func set(_ text: String, tone: Tone) {
-        label.stringValue = text
-        layer?.backgroundColor = tone.color.cgColor
+    func set(_ text: String) { label.stringValue = text }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = (AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.1) : NSColor.labelColor.withAlphaComponent(0.1)).cgColor
     }
 }
 

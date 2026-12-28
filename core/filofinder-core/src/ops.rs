@@ -13,6 +13,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::transfer::Control;
+
 #[derive(Debug)]
 pub enum OpError {
     /// The destination name is taken; nothing was changed.
@@ -22,6 +24,9 @@ pub enum OpError {
     InvalidName(String),
     /// The user stopped it; whatever was not finished is as it was.
     Cancelled,
+    /// An archive that opens only with a password, and none was given.
+    NeedsPassword,
+    WrongPassword,
     Io(PathBuf, io::Error),
 }
 
@@ -32,6 +37,8 @@ impl std::fmt::Display for OpError {
             Self::IntoItself(p) => write!(f, "“{}” can’t be moved or copied into itself", name_of(p)),
             Self::InvalidName(n) => write!(f, "“{n}” isn’t a valid name"),
             Self::Cancelled => write!(f, "cancelled"),
+            Self::NeedsPassword => write!(f, "it is protected with a password"),
+            Self::WrongPassword => write!(f, "that password does not open it"),
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
         }
     }
@@ -208,6 +215,26 @@ pub fn delete_permanently(path: &Path) -> OpResult<()> {
     remove_any(path).map_err(io_err(path))
 }
 
+/// The same, saying how it goes: `progress` is called with 1 for each file,
+/// folder and link removed (`transfer::measure` counts them the same way).
+/// Cancelling stops it there: what is already deleted stays deleted.
+pub fn delete_tracked(path: &Path, control: &Control, progress: &(dyn Fn(u64) + Sync)) -> OpResult<()> {
+    if !control.carry_on() {
+        return Err(OpError::Cancelled);
+    }
+    // Links are never followed: a link to a folder is removed as the link it is.
+    if fs::symlink_metadata(path).map_err(io_err(path))?.is_dir() {
+        for entry in fs::read_dir(path).map_err(io_err(path))? {
+            delete_tracked(&entry.map_err(io_err(path))?.path(), control, progress)?;
+        }
+        fs::remove_dir(path).map_err(io_err(path))?;
+    } else {
+        fs::remove_file(path).map_err(io_err(path))?;
+    }
+    progress(1);
+    Ok(())
+}
+
 pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
@@ -223,6 +250,37 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn tracked_delete_counts_everything_and_leaves_what_links_point_to() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let d = tmp("tracked");
+        fs::create_dir_all(d.join("gone/sub/empty")).unwrap();
+        fs::write(d.join("gone/a.txt"), b"a").unwrap();
+        fs::write(d.join("gone/sub/b.txt"), b"b").unwrap();
+        fs::create_dir(d.join("kept")).unwrap();
+        fs::write(d.join("kept/c.txt"), b"c").unwrap();
+        symlink(d.join("kept"), d.join("gone/link")).unwrap();
+        let expected = crate::transfer::measure(&[d.join("gone")]).items;
+
+        // Cancelled before it starts: nothing is touched.
+        let stopped = Control::new();
+        stopped.cancel();
+        assert!(matches!(delete_tracked(&d.join("gone"), &stopped, &|_| {}), Err(OpError::Cancelled)));
+        assert!(d.join("gone/a.txt").exists());
+
+        // Cancelled under way: it stops, and the folder is still there.
+        let half = Control::new();
+        assert!(matches!(delete_tracked(&d.join("gone"), &half, &|_| half.cancel()), Err(OpError::Cancelled)));
+        assert!(d.join("gone").exists());
+
+        let done = AtomicU64::new(0);
+        delete_tracked(&d.join("gone"), &Control::new(), &|n| { done.fetch_add(n, Ordering::Relaxed); }).unwrap();
+        assert!(!d.join("gone").exists());
+        assert_eq!(fs::read(d.join("kept/c.txt")).unwrap(), b"c");
+        assert_eq!(done.load(Ordering::Relaxed), expected - 1, "all but the one removed before the cancel");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

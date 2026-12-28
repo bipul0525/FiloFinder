@@ -79,7 +79,6 @@ enum Storage {
     static func places() -> [StoragePlace] {
         let registry = DriveRegistry.shared
         let service = IndexService.shared
-        let indexed = Set(service.store.volumes().map(\.id))
         var out: [StoragePlace] = []
         for drive in registry.drives {
             let online = registry.isConnected(drive.id)
@@ -93,7 +92,7 @@ enum Storage {
             guard online || drive.indexed else { continue }
             let symbol = !online ? "externaldrive.badge.xmark" : drive.kind == .network ? "network" : drive.kind == .external ? "externaldrive" : "internaldrive"
             out.append(StoragePlace(id: drive.id, name: drive.name, symbol: symbol, root: drive.root, capacity: drive.capacity,
-                                    available: drive.available, online: online, indexed: indexed.contains(drive.id), isMac: false,
+                                    available: drive.available, online: online, indexed: service.roster[drive.id] != nil, isMac: false,
                                     lastSeen: online ? "" : service.lastSeenText(drive.id)))
         }
         return out

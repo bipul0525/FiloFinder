@@ -16,9 +16,12 @@ final class TrafficLights {
     private var keyValueObservers: [NSKeyValueObservation] = []
     private var placing = false
     /// Left edge of the close button and the step between buttons, as in
-    /// Mac apps that have a toolbar.
-    private let leading: CGFloat = 13
-    private let step: CGFloat = 20
+    /// Mac apps that have a toolbar. The glassy buttons of macOS 26 stand
+    /// a little further apart.
+    private static let leading: CGFloat = 13
+    private static let step: CGFloat = if #available(macOS 26.0, *) { 23 } else { 20 }
+    /// Where the toolbar's own buttons can begin.
+    static let end: CGFloat = leading + 2 * step + 14 + 13
 
     init(window: NSWindow, barHeight: CGFloat) {
         self.window = window
@@ -79,7 +82,7 @@ final class TrafficLights {
             container.frame = frame
         }
         for (i, button) in buttons.enumerated() {
-            let origin = NSPoint(x: leading + CGFloat(i) * step, y: ((titlebar.bounds.height - button.frame.height) / 2).rounded())
+            let origin = NSPoint(x: Self.leading + CGFloat(i) * Self.step, y: ((titlebar.bounds.height - button.frame.height) / 2).rounded())
             if button.frame.origin != origin { button.setFrameOrigin(origin) }
         }
     }

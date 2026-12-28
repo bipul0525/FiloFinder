@@ -107,8 +107,12 @@ final class ThumbnailLoader {
         // Same for other cloud drives (Dropbox, OneDrive, Google Drive…):
         // a file whose contents are not on this Mac is marked "dataless".
         var info = stat()
-        if lstat(path, &info) == 0, info.st_flags & Self.datalessFlag != 0 { return nil }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+        let there = lstat(path, &info) == 0
+        if there, info.st_flags & Self.datalessFlag != 0 { return nil }
+        let plain = [kCGImageSourceShouldCache: false] as CFDictionary
+        // A picture in a ZIP is read from there, without unpacking it to the disk.
+        let packed = there ? nil : packedPeek(path: path, max: 60_000_000)
+        guard let source = packed.map({ CGImageSourceCreateWithData($0 as CFData, plain) }) ?? CGImageSourceCreateWithURL(url as CFURL, plain)
         else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: true,

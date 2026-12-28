@@ -46,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.build()
         BuildInfo.markDock()
         Updater.shared.start()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            // A moment later: opening the window comes first.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { HeadCount.tick() }
+        }
         IndexService.shared.start()
         Backdrop.shared.load()
         // Once a day, remember how big the main folders are, so Storage can say what grew.
@@ -65,8 +69,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A folder passed on the command line opens in the first tab;
         // otherwise start at the empty state, like captools.
         let start = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("-") }
-        openWindow(path: start)
-        if #available(macOS 14.0, *) {
+        let earlier = start == nil && remembersTabs ? Sessions.load() : []
+        openWindow(path: start, restoring: earlier.first)
+        if NSApp.activationPolicy() == .accessory {
+            // A test that stays in the background (see main.swift).
+        } else if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
             NSApp.activate(ignoringOtherApps: true)
@@ -78,6 +85,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Perf.mark("disk access checked")
         launched = true
         if let paths = pendingReveal { pendingReveal = nil; reveal(paths) }
+        // The other windows from last time come behind the first, once it is up.
+        if earlier.count > 1 {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for w in earlier.dropFirst().prefix(5) { self.openWindow(path: nil, restoring: w, behind: true) }
+            }
+        }
+        if start == nil, remembersTabs {
+            NotificationCenter.default.addObserver(forName: Sessions.changed, object: nil, queue: .main) { [weak self] _ in self?.saveSessionSoon() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 40) { Packed.clearOldCopies() }
+    }
+
+    // MARK: Tabs from last time
+
+    /// Not in tests, and not for a window that was opened on a folder from Terminal.
+    private var remembersTabs: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["FILOFINDER_TEST"] == nil && env["FILOFINDER_SNAPSHOT"] == nil
+            && !CommandLine.arguments.dropFirst().contains { !$0.hasPrefix("-") }
+    }
+    private var saveWaiting = false
+
+    /// A moment after the last change: going through ten folders writes once.
+    private func saveSessionSoon() {
+        guard !saveWaiting else { return }
+        saveWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.saveWaiting = false
+            self?.saveSession()
+        }
+    }
+
+    /// `closing` is about to go: its tabs count only when it is the last window.
+    func saveSession(closing: FileManagerWindowController? = nil) {
+        guard launched, remembersTabs else { return }
+        let open = windows.filter { $0.window?.isVisible == true || $0.window?.isMiniaturized == true }
+        let kept = open.count > 1 ? open.filter { $0 !== closing } : open
+        // The window in front comes first, so it is the first one back.
+        let order = NSApp.orderedWindows
+        Sessions.save(kept.sorted { a, b in (order.firstIndex { $0 === a.window } ?? .max) < (order.firstIndex { $0 === b.window } ?? .max) }.map(\.session))
     }
 
     private var accessSheet: DiskAccessSheet?
@@ -115,11 +163,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FILOFINDER_TEST"] != nil { DebugTests.closedEarly() }
+        #endif
+        saveSession()
         IndexService.shared.shutdown()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// Quitting (or closing the last window) in the middle of a copy would cut it off without a word.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let jobs = windows.flatMap(\.work.active).map(\.title) + Transfers.shared.active.map(\.title)
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FILOFINDER_SNAPSHOT"] != nil { return .terminateNow }
+        #endif
+        guard let first = jobs.first else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = jobs.count == 1 ? "Something is still being done" : "\(jobs.count) things are still being done"
+        alert.informativeText = first + (jobs.count > 1 ? ", and \(jobs.count - 1) more" : "") + ". Quitting now stops it: what is done stays done, and nothing that was not finished is lost."
+        alert.addButton(withTitle: "Keep Going")
+        alert.addButton(withTitle: "Quit Anyway")
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            // The last window was closed, not the app quit: it comes back, so the job can be seen.
+            if !windows.contains(where: { $0.window?.isVisible == true }) { windows.last?.window?.makeKeyAndOrderFront(nil) }
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 
     /// Clicking the Dock icon with no visible window opens one (Finder behaviour).
@@ -132,9 +204,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openWindow(path: nil)
     }
 
-    private func openWindow(path: String?) {
-        let controller = FileManagerWindowController(path: path)
+    private func openWindow(path: String?, restoring: SessionWindow? = nil, behind: Bool = false) {
+        let controller = FileManagerWindowController(path: path, restoring: restoring)
         windows.append(controller)
+        if behind {
+            if let front = windows.first?.window { controller.window?.order(.below, relativeTo: front.windowNumber) }
+            return
+        }
+        #if DEBUG
+        if NSApp.activationPolicy() == .accessory {
+            controller.window?.orderBack(nil)
+            installTestHooks(controller)
+            return
+        }
+        #endif
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         #if DEBUG
@@ -207,11 +290,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DebugTests.install(controller, env: env)
         // Snapshot hook: FILOFINDER_OPEN_SEARCH=<text> opens the search panel
-        // with that text (FILOFINDER_SEARCH_MODE=folders for folder jump).
+        // with that text (FILOFINDER_SEARCH_MODE=folders or text for the other two).
         if let text = env["FILOFINDER_OPEN_SEARCH"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 if let smart = SmartFolder(rawValue: text) { controller.showSmartFolder(smart); return }
-                if env["FILOFINDER_SEARCH_MODE"] == "folders" { controller.showFolderJump(nil) } else { controller.showSearch(nil) }
+                switch env["FILOFINDER_SEARCH_MODE"] {
+                case "folders": controller.showFolderJump(nil)
+                case "text": controller.showTextSearch(nil)
+                default: controller.showSearch(nil)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.searchPanel.setText(text) }
             }
         }
@@ -260,6 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.selectionDidChange()
             }
         }
+        // Snapshot hook: FILOFINDER_ASIDE=1 puts the copied-picture card aside, as any click would.
+        if env["FILOFINDER_ASIDE"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { controller.clipboardCard.stepAside() } }
         // Snapshot hook: FILOFINDER_INSPECT=<file name in the open folder> selects it with the inspector pane open.
         if let name = env["FILOFINDER_INSPECT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -310,8 +399,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // Snapshot hook: FILOFINDER_OPEN_ARCHIVE=1 opens the Archive page.
-        if env["FILOFINDER_OPEN_ARCHIVE"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.showArchive(nil) }
+        // =cleanup opens Clean Up with its first item open; =file, download, app, project or backup that list of Not Used.
+        if let what = env["FILOFINDER_OPEN_ARCHIVE"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                controller.showArchive(nil)
+                let kinds: [String: Archive.Suggestion.Kind] = ["file": .file, "download": .download, "app": .app, "project": .project, "backup": .backup]
+                if let kind = kinds[what] { controller.archivePage.debugGo(kind) }
+                if what == "cleanup" {
+                    controller.archivePage.debugShow(.cleanup)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        controller.archivePage.debugOpenItem("App caches")
+                        controller.archivePage.debugTick(controller.archivePage.debugCleanup.first?.parts.first?.name ?? "")
+                    }
+                }
+            }
+        }
+        // Snapshot hook: FILOFINDER_OPEN_ABOUT=1 opens the About window (its picture is taken instead of the main window's).
+        if env["FILOFINDER_OPEN_ABOUT"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { AboutWindow.shared.show(nil) }
         }
         // Test hook: FILOFINDER_HITTEST="x,y;x,y" (window points, origin
         // bottom-left) prints which view a click at each point would reach.
@@ -350,8 +455,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let english = await Transcription.languages().first(where: { $0.id == "en_US" }) { TranscriptWindowController.open.first?.start(english) }
             }
         }
+        // Test hook: FILOFINDER_WORK=trash|done shows the card over the files, for a picture. "trash" stops before anything is moved.
+        if let kind = env["FILOFINDER_WORK"] {
+            FileOps.debugSlow = 60
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                if kind == "trash" { controller.ops.performMoveToTrash(controller.selectedPaths()); return }
+                let job = controller.work.begin("x", kind: .trash)
+                controller.work.end(job, .init(text: "Moved 2 items to the Trash", kind: .trash, undo: true, stopped: false))
+            }
+        }
         // Test hook: FILOFINDER_SNAPSHOT=/path.png renders this window to a
         // PNG (no screen-recording permission needed), then quits.
+        // With FILOFINDER_LOOK_ACTIVE=1 a window in the background is drawn as the one in front.
+        if env["FILOFINDER_LOOK_ACTIVE"] != nil {
+            let last = (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8) - 0.4
+            for t in [1, last] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { controller.window?.becomeKey(); controller.window?.becomeMain() } }
+        }
         if let out = env["FILOFINDER_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8)) {
                 if let view = controller.window?.contentView?.superview ?? controller.window?.contentView,
@@ -363,7 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".sheet.png"))
                 }
-                let extra: NSWindow? = MarkupWindowController.open.first?.window ?? TranscriptWindowController.open.first?.window ?? FullTextPopover.current?.view.window
+                let extra: NSWindow? = MarkupWindowController.open.first?.window ?? TranscriptWindowController.open.first?.window ?? FullTextPopover.current?.view.window ?? (env["FILOFINDER_OPEN_ABOUT"] != nil ? AboutWindow.shared.debugWindow : nil)
                 if let view = extra?.contentView?.superview ?? extra?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".extra.png"))

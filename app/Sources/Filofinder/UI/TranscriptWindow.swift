@@ -12,7 +12,7 @@ final class TranscriptWindowController: NSWindowController, NSWindowDelegate {
     private let status = UI.label("", size: 11.5, color: .secondaryLabelColor)
     private let bar = NSProgressIndicator()
     private let text = NSTextView()
-    private let times = NSButton(checkboxWithTitle: "Show times", target: nil, action: nil)
+    private let times = Tick(checkboxWithTitle: "Show times", target: nil, action: nil)
     private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
     private let saveText = NSButton(title: "Save as Text", target: nil, action: nil)
     private let saveSubs = NSButton(title: "Save Subtitles", target: nil, action: nil)

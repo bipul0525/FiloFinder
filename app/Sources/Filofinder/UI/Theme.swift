@@ -6,7 +6,7 @@ enum Tone {
 
     var color: NSColor {
         switch self {
-        case .left: AppTheme.isFilo ? Filo.ink : .systemBlue
+        case .left: AppTheme.isFilo ? Filo.ink : AppTheme.isGlass ? AppTheme.accent : .systemBlue
         case .right: .systemOrange
         case .bin: .systemPink
         case .preview: .systemYellow
@@ -18,25 +18,9 @@ enum Tone {
 enum UI {
     /// captools `KEYCAP_NEUTRAL` icon button (28×28, glyph-coloured) →
     /// a native toolbar-style button with an SF Symbol.
-    static func iconButton(_ symbol: String, _ tooltip: String, target: AnyObject?, action: Selector?,
-                           toggle: Bool = false, size: CGFloat = 28) -> NSButton {
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip) ?? NSImage()
-        let b = NSButton(image: image, target: target, action: action)
-        b.symbolConfiguration = .init(pointSize: 13, weight: .medium)
-        if #available(macOS 14.0, *) {
-            b.bezelStyle = .toolbar
-        } else {
-            b.bezelStyle = .texturedRounded
-        }
-        b.setButtonType(toggle ? .pushOnPushOff : .momentaryPushIn)
-        b.toolTip = tooltip
-        b.setAccessibilityLabel(tooltip)
-        b.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            b.widthAnchor.constraint(equalToConstant: size),
-            b.heightAnchor.constraint(equalToConstant: size - 4),
-        ])
-        return b
+    /// Drawn by the app, not by the system: since macOS 26 the system's own turns blue wherever it is.
+    static func iconButton(_ symbol: String, _ tooltip: String, target: AnyObject?, action: Selector?, size: CGFloat = 28) -> NSButton {
+        HoverButton(symbol: symbol, tooltip: tooltip, target: target, action: action, size: size)
     }
 
     /// Labelled pill (captools Recycle Bin pill, Clear danger pill).
@@ -343,7 +327,7 @@ final class Capsule: NSView {
     override func layout() { super.layout(); layer?.cornerRadius = bounds.height / 2 }
 }
 
-/// Looks like Finder's search field and opens Find (⌘F): the whole Mac, as you type.
+/// Looks like Finder's search field and opens the search panel (⌘F).
 final class SearchPill: NSView {
     private let run: () -> Void
     private var hot = false { didSet { needsDisplay = true } }
@@ -353,7 +337,7 @@ final class SearchPill: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        toolTip = "Search the whole Mac (⌘F)"
+        toolTip = "Find by name (⌘F), or the text inside files (⇧⌘F)"
         GlassPane.add(to: self)
         let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
@@ -407,50 +391,52 @@ extension UI {
     }
 }
 
-/// The one button on a page that does its main job (Free Up Space): a solid capsule in the
-/// accent colour with an icon, as macOS draws a prominent button, sized like the toolbar's.
-final class PillButton: NSButton {
-    private var hovering = false { didSet { needsDisplay = true } }
+/// A tick box in the theme's colour. The Default look keeps the Mac's own.
+final class Tick: NSButton {
+    override class var cellClass: AnyClass? { get { TickCell.self } set {} }
+}
 
-    convenience init(_ title: String, symbol: String, target: AnyObject?, action: Selector?) {
-        self.init(frame: .zero)
-        self.title = title
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        symbolConfiguration = .init(pointSize: 12.5, weight: .semibold)
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        isBordered = false
-        font = .systemFont(ofSize: 13, weight: .semibold)
-        contentTintColor = .white
-        attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
-        self.target = target
-        self.action = action
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+private final class TickCell: NSButtonCell {
+    override func drawImage(_ image: NSImage, withFrame frame: NSRect, in view: NSView) {
+        guard AppTheme.isStyled, state != .off else { return super.drawImage(image, withFrame: frame, in: view) }
+        let side = min(frame.width, frame.height, 14)
+        let box = NSRect(x: frame.midX - side / 2, y: frame.midY - side / 2, width: side, height: side)
+        let alpha: CGFloat = isEnabled ? 1 : 0.4
+        AppTheme.accent.withAlphaComponent(alpha).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill()
+        func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+            NSPoint(x: box.minX + side * x, y: view.isFlipped ? box.minY + side * y : box.maxY - side * y)
+        }
+        let mark = NSBezierPath()
+        if state == .mixed {
+            mark.move(to: at(0.27, 0.5)); mark.line(to: at(0.73, 0.5))
+        } else {
+            mark.move(to: at(0.25, 0.53)); mark.line(to: at(0.43, 0.71)); mark.line(to: at(0.75, 0.3))
+        }
+        mark.lineWidth = 1.8
+        mark.lineCapStyle = .round
+        mark.lineJoinStyle = .round
+        NSColor.white.withAlphaComponent(alpha).setStroke()
+        mark.stroke()
     }
+}
 
-    override var intrinsicContentSize: NSSize {
-        let s = super.intrinsicContentSize
-        return NSSize(width: s.width + 30, height: 30)
-    }
+/// Tabs in a row. The system fills the chosen one with the Mac's accent colour; here it is a
+/// plain plate, and in a theme of its own that theme's colour.
+final class Segments: NSSegmentedControl {
+    private var observer: NSObjectProtocol?
 
-    override func draw(_ dirtyRect: NSRect) {
-        let base = AppTheme.accent.usingColorSpace(.deviceRGB) ?? AppTheme.accent
-        let fill = !isEnabled ? base.withAlphaComponent(0.45)
-            : isHighlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base)
-            : hovering ? (base.blended(withFraction: 0.1, of: .white) ?? base) : base
-        fill.setFill()
-        let r = bounds.height / 2
-        NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r).fill()
-        super.draw(dirtyRect)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        paint()
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in self?.paint() }
     }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
-    override func updateTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    private func paint() {
+        selectedSegmentBezelColor = AppTheme.isStyled ? AppTheme.accent : NSColor(name: nil) {
+            $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.38, alpha: 1) : NSColor(white: 0.42, alpha: 1)
+        }
     }
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
-    override var isHighlighted: Bool { didSet { needsDisplay = true } }
 }

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 pub use build::{BuildOptions, BuildStats, build_volume};
 pub use search::{Parsed, Query, Results, Row, Sort, parse, search};
-pub use volume::{DirRef, Totals, Volume};
+pub use volume::{DirRef, Listed, Totals, Volume, rescan};
 
 /// Every volume's index, by volume id.
 pub struct Store {
@@ -47,17 +47,22 @@ impl Store {
     /// Opens (or reopens) the index file of a volume.
     pub fn attach(&mut self, id: &str) -> io::Result<&mut Volume> {
         let vol = Volume::open(id, &self.file_for(id))?;
-        match self.volumes.iter().position(|v| v.id == id) {
+        self.install(vol);
+        Ok(self.volume_mut(id).unwrap())
+    }
+
+    /// Puts an opened volume in place, and hands back the one it replaces
+    /// (freeing that can take a while: drop it where nobody is waiting).
+    pub fn install(&mut self, mut vol: Volume) -> Option<Volume> {
+        match self.volumes.iter().position(|v| v.id == vol.id) {
             Some(i) => {
-                let (online, root_override) = (self.volumes[i].online, self.volumes[i].root_override.take());
-                self.volumes[i] = vol;
-                self.volumes[i].online = online;
-                self.volumes[i].root_override = root_override;
-                Ok(&mut self.volumes[i])
+                vol.online = self.volumes[i].online;
+                vol.root_override = self.volumes[i].root_override.clone();
+                Some(std::mem::replace(&mut self.volumes[i], vol))
             }
             None => {
                 self.volumes.push(vol);
-                Ok(self.volumes.last_mut().unwrap())
+                None
             }
         }
     }

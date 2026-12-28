@@ -439,16 +439,9 @@ impl Volume {
         self.over.extra.len() as u32 - 1
     }
 
-    fn add_file(&mut self, parent: DirRef, name: &str, flags: u8, size: u64, mtime: u32) {
-        let x = self.push_extra(parent, name, flags, size, mtime);
-        match parent {
-            DirRef::Base(d) => self.over.base_files.entry(d).or_default().push(x),
-            DirRef::Extra(p) => self.over.xdirs[p as usize].files.push(x),
-        }
-    }
-
-    /// Adds a folder that is new on disk, with everything inside it.
-    fn add_tree(&mut self, parent: DirRef, name: &str, flags: u8, mtime: u32, inode: u64, descend: bool, path: &str, ctx: &ScanCtx) -> Totals {
+    /// Adds a folder that is new on disk, still empty: what is inside it is
+    /// listed and merged as a step of its own.
+    fn add_dir(&mut self, parent: DirRef, name: &str, flags: u8, mtime: u32, inode: u64) {
         let xd = self.over.xdirs.len() as u32;
         let entry = self.push_extra(parent, name, flags, xd as u64, mtime);
         self.over.xdirs.push(XDir { entry, parent, files: Vec::new(), dirs: HashMap::new(), totals: Totals::default(), direct_disk: 0, inode });
@@ -460,27 +453,6 @@ impl Volume {
                 self.over.xdirs[p as usize].dirs.insert(name.into(), xd);
             }
         }
-        let mut totals = Totals::default();
-        if descend && let Ok(block) = list_block(path, ctx) {
-            let buried = if flags & (F_BURIED | F_HIDDEN | F_PACKAGE) != 0 { F_BURIED } else { 0 };
-            totals.disk = block.direct_disk;
-            for item in &block.items {
-                let child = block.name(item);
-                if item.flags & F_DIR != 0 {
-                    let t = self.add_tree(DirRef::Extra(xd), child, item.flags | buried, item.mtime, item.inode, item.child == DESCEND, &format!("{path}/{child}"), ctx);
-                    totals.size += t.size;
-                    totals.disk += t.disk;
-                    totals.files += t.files;
-                } else {
-                    self.add_file(DirRef::Extra(xd), child, item.flags | buried, item.size, item.mtime);
-                    totals.size += item.size;
-                    totals.files += 1;
-                }
-            }
-            self.over.xdirs[xd as usize].direct_disk = block.direct_disk;
-        }
-        self.over.xdirs[xd as usize].totals = totals;
-        totals
     }
 
     fn bump(&mut self, mut dir: DirRef, delta: Delta) {
@@ -513,49 +485,51 @@ impl Volume {
 
     /// Something changed in the folder at `abs` (or below it, when
     /// `recursive`): list it again and record the differences. Returns how
-    /// many entries were added, removed or changed.
+    /// many entries were added, removed or changed. For a volume nobody else
+    /// is using; see `rescan` for one that is being searched meanwhile.
+    #[cfg(test)]
     pub fn reconcile(&mut self, abs: &str, recursive: bool, ctx: &ScanCtx) -> u32 {
+        let mut changes = 0;
+        let vol = std::cell::RefCell::new(self);
+        rescan(abs, recursive, ctx, &|p| vol.borrow().to_list(p), &mut |at, listed, deep, todo| {
+            changes += vol.borrow_mut().merge(at, listed, deep, todo);
+            true
+        });
+        changes
+    }
+
+    /// Which folder has to be listed when something changed at `abs`: that
+    /// folder, or the nearest one above it that the index knows (it will show
+    /// what is new). The flag says whether it is `abs` itself. None: outside
+    /// the volume, or inside a folder the index does not look into (another
+    /// volume, an excluded location, a cloud placeholder).
+    pub fn to_list(&self, abs: &str) -> Option<(String, bool)> {
         if !self.contains_path(abs) {
-            return 0;
+            return None;
         }
         let (dir, found, comps) = self.locate(abs);
-        // Inside a folder the index does not look into (another volume, an
-        // excluded location, a cloud placeholder): nothing to record.
+        if self.dir_flags(dir) & F_OPAQUE != 0 {
+            return None;
+        }
+        let mut known = self.root().trim_end_matches('/').to_string();
+        for c in &comps[..found] {
+            known.push('/');
+            known.push_str(c);
+        }
+        Some((if known.is_empty() { "/".to_string() } else { known }, found == comps.len()))
+    }
+
+    /// Records what is different in one folder, given what is in it on disk.
+    /// Reads nothing from the disk, so it is over in a moment. Folders that
+    /// have to be listed next are added to `todo`: new ones, and with
+    /// `recursive` every one that is there.
+    pub fn merge(&mut self, path: &str, listed: &Listed, recursive: bool, todo: &mut Vec<(String, bool)>) -> u32 {
+        let Some(dir) = self.resolve_dir(path) else { return 0 };
         if self.dir_flags(dir) & F_OPAQUE != 0 {
             return 0;
         }
         self.touch();
-        // An unknown folder is new: its nearest known ancestor finds it.
-        let root = self.root().trim_end_matches('/').to_string();
-        let known: String = comps[..found].iter().fold(root, |mut p, c| {
-            p.push('/');
-            p.push_str(c);
-            p
-        });
-        let known = if known.is_empty() { "/".to_string() } else { known };
-        self.reconcile_dir(dir, &known, recursive, ctx)
-    }
-
-    fn reconcile_dir(&mut self, dir: DirRef, path: &str, recursive: bool, ctx: &ScanCtx) -> u32 {
-        let block = match list_block(path, ctx) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound && dir != DirRef::Base(0) => {
-                // The folder itself is gone: its parent records that.
-                let parent = match dir {
-                    DirRef::Base(d) => {
-                        let entries = self.base.entries();
-                        DirRef::Base(entries[entries[self.base.dirs()[d as usize].entry as usize].parent as usize].size as u32)
-                    }
-                    DirRef::Extra(x) => self.over.xdirs[x as usize].parent,
-                };
-                let parent_path = match path.rfind('/') {
-                    Some(0) | None => "/".to_string(),
-                    Some(i) => path[..i].to_string(),
-                };
-                return self.reconcile_dir(parent, &parent_path, false, ctx);
-            }
-            Err(_) => return 0,
-        };
+        let block = &listed.0;
 
         // What the index has for this folder now.
         let mut old_files: HashMap<String, (Old, u64, u32)> = HashMap::new();
@@ -615,15 +589,17 @@ impl Volume {
             let name = block.name(item);
             if item.flags & F_DIR != 0 {
                 match old_dirs.remove(name) {
-                    Some(existing) => {
+                    Some(_) => {
                         if recursive && item.child == DESCEND {
-                            changes += self.reconcile_dir(existing, &join(path, name), true, ctx);
+                            todo.push((join(path, name), true));
                         }
                     }
                     None => {
-                        let t = self.add_tree(dir, name, item.flags | buried, item.mtime, item.inode, item.child == DESCEND, &join(path, name), ctx);
-                        delta.add(t);
-                        changes += 1 + t.files;
+                        self.add_dir(dir, name, item.flags | buried, item.mtime, item.inode);
+                        if item.child == DESCEND {
+                            todo.push((join(path, name), false));
+                        }
+                        changes += 1;
                     }
                 }
                 continue;
@@ -636,11 +612,19 @@ impl Volume {
                         kept.push(x);
                     }
                 }
+                // Changed since an earlier change: a log that is written all
+                // day stays one entry, and does not make the overlay grow.
+                Some((Old::Extra(x), ..)) => {
+                    let e = &mut self.over.extra[x as usize];
+                    e.flags = item.flags | buried;
+                    e.size = item.size;
+                    e.mtime = item.mtime;
+                    kept.push(x);
+                    changes += 1;
+                }
                 other => {
-                    match other {
-                        Some((Old::Base(i), ..)) => self.kill_base(i),
-                        Some((Old::Extra(x), ..)) => self.over.extra[x as usize].dead = true,
-                        None => {}
+                    if let Some((Old::Base(i), ..)) = other {
+                        self.kill_base(i);
                     }
                     let x = self.push_extra(dir, name, item.flags | buried, item.size, item.mtime);
                     kept.push(x);
@@ -672,7 +656,11 @@ impl Volume {
         }
         match dir {
             DirRef::Base(d) => {
-                self.over.base_files.insert(d, kept);
+                if kept.is_empty() {
+                    self.over.base_files.remove(&d);
+                } else {
+                    self.over.base_files.insert(d, kept);
+                }
                 self.over.direct_disk[d as usize] = block.direct_disk;
             }
             DirRef::Extra(x) => {
@@ -693,12 +681,14 @@ impl Volume {
     /// an empty overlay. `event_id` is the event the result is current to.
     pub fn compact(&mut self, event_id: u64) -> io::Result<()> {
         self.compact_write(event_id)?;
-        self.compact_finish()
+        let fresh = Base::open(&self.file)?;
+        self.switch_to(fresh);
+        Ok(())
     }
 
     /// The slow half of `compact`: writes the merged file. Only reads the
     /// volume, so searches carry on meanwhile; nothing may change the
-    /// volume until `compact_finish` has run.
+    /// volume until `switch_to` has run.
     pub fn compact_write(&self, event_id: u64) -> io::Result<()> {
         let a = {
             let mut source = MergeSource { vol: self, tokens: vec![DirRef::Base(0)] };
@@ -721,10 +711,10 @@ impl Volume {
     }
 
     /// The quick half of `compact`: switches to the file just written.
-    pub fn compact_finish(&mut self) -> io::Result<()> {
-        self.base = Base::open(&self.file)?;
-        self.over = Overlay::default();
-        Ok(())
+    /// Hands back what it replaces, which can take a while to free: drop it
+    /// where nobody is waiting.
+    pub fn switch_to(&mut self, fresh: Base) -> (Base, Overlay) {
+        (std::mem::replace(&mut self.base, fresh), std::mem::take(&mut self.over))
     }
 
     /// Records the event the index is current to without rewriting it
@@ -737,11 +727,55 @@ impl Volume {
         let mut header = self.base.header;
         header.event_id = event_id;
         let mut f = std::fs::OpenOptions::new().write(true).open(&self.file)?;
+        // Another copy of the app has put its own file here: this header
+        // describes other contents, and would ruin it.
+        if file_id(&f.metadata()?) != self.base.map.file_id {
+            return Err(io::Error::other("the index file was replaced"));
+        }
         f.seek(SeekFrom::Start(0))?;
         // SAFETY: Header is repr(C) plain data.
         f.write_all(unsafe { std::slice::from_raw_parts(&header as *const Header as *const u8, std::mem::size_of::<Header>()) })?;
         self.base.header = header;
         Ok(())
+    }
+}
+
+/// The contents of one folder, read from the disk.
+pub struct Listed(Block);
+
+/// Looks at the folder `abs` again, and at everything new in it (with
+/// `recursive`: everything below it). The disk is read here, with the volume
+/// untouched; `to_list` and `merge` are asked for one folder at a time, so
+/// that whoever shares the volume gets their turn in between. `merge` returns
+/// whether to go on.
+pub fn rescan(abs: &str, recursive: bool, ctx: &ScanCtx, to_list: &dyn Fn(&str) -> Option<(String, bool)>,
+              merge: &mut dyn FnMut(&str, &Listed, bool, &mut Vec<(String, bool)>) -> bool) {
+    // The last one added is next: a big tree is finished branch by branch,
+    // and the list of what is left stays short.
+    let mut todo = vec![(abs.to_string(), recursive)];
+    while let Some((path, deep)) = todo.pop() {
+        let Some((mut at, exact)) = to_list(&path) else { continue };
+        // Not known yet: it is new, and what is new is looked through anyway.
+        let mut deep = deep && exact;
+        let listed = loop {
+            match list_block(&at, ctx) {
+                Ok(block) => break Some(Listed(block)),
+                // The folder itself is gone: the one above it records that.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let Some(cut) = at.rfind('/').filter(|_| at.len() > 1) else { break None };
+                    let above = if cut == 0 { "/".to_string() } else { at[..cut].to_string() };
+                    if to_list(&above).is_none_or(|(p, _)| p != above) {
+                        break None;
+                    }
+                    at = above;
+                    deep = false;
+                }
+                Err(_) => break None,
+            }
+        };
+        if let Some(listed) = listed && !merge(&at, &listed, deep, &mut todo) {
+            return;
+        }
     }
 }
 

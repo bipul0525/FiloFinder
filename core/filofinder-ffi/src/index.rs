@@ -195,6 +195,8 @@ pub struct IndexStore {
     configs: Mutex<HashMap<String, IndexVolumeConfig>>,
     /// One flag per volume being walked.
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// The app is quitting: leave work under way where it is.
+    stopping: AtomicBool,
 }
 
 fn uuid_bytes(s: &str) -> [u8; 16] {
@@ -232,7 +234,7 @@ impl IndexStore {
     /// `dir` is where the index files live.
     #[uniffi::constructor]
     pub fn new(dir: String) -> Arc<Self> {
-        Arc::new(IndexStore { inner: RwLock::new(ix::Store::new(dir.into())), configs: Mutex::new(HashMap::new()), cancels: Mutex::new(HashMap::new()) })
+        Arc::new(IndexStore { inner: RwLock::new(ix::Store::new(dir.into())), configs: Mutex::new(HashMap::new()), cancels: Mutex::new(HashMap::new()), stopping: AtomicBool::new(false) })
     }
 
     /// Opens a volume's saved index. Returns false if there is none (or it
@@ -266,13 +268,24 @@ impl IndexStore {
             event_id,
             fs_uuid: uuid_bytes(&fs_uuid),
         };
+        if self.stopping.load(Ordering::Relaxed) {
+            cancel.store(true, Ordering::Relaxed);
+        }
         let result = ix::build_volume(&opts, &file, &cancel, &|n| progress.indexed(n));
         self.cancels.lock().unwrap().remove(&config.id);
         let stats = result.map_err(|e| FfiError::Io { message: e.to_string() })?;
-        let mut store = self.write();
-        let vol = store.attach(&config.id).map_err(|e| FfiError::Io { message: e.to_string() })?;
-        vol.online = true;
-        vol.root_override = None;
+        // Opened before and the old one freed after the lock: searches go on.
+        let fresh = ix::Volume::open(&config.id, &file).map_err(|e| FfiError::Io { message: e.to_string() })?;
+        let old = {
+            let mut store = self.write();
+            let old = store.install(fresh);
+            if let Some(vol) = store.volume_mut(&config.id) {
+                vol.online = true;
+                vol.root_override = None;
+            }
+            old
+        };
+        drop(old);
         Ok(IndexBuildStats { entries: stats.entries, folders: stats.dirs, unreadable: stats.unreadable, millis: stats.millis, file_bytes: stats.file_bytes })
     }
 
@@ -283,26 +296,51 @@ impl IndexStore {
         }
     }
 
+    /// The app is quitting: walks and updates under way stop at the next
+    /// folder. What they had not got to is caught up at the next start.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        for flag in self.cancels.lock().unwrap().values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Folders the system reported as changed: list them again and record
     /// what is different. `recursive[i]` asks for everything below
     /// `paths[i]` too. Returns the number of entries that changed.
     pub fn apply_changes(&self, id: String, paths: Vec<String>, recursive: Vec<bool>) -> u32 {
         let Some(config) = self.configs.lock().unwrap().get(&id).cloned() else { return 0 };
-        let mut ctx: Option<ScanCtx> = None;
+        // An unplugged drive has no folders to list: what the index holds is
+        // what is remembered about it, and it must stay.
+        let Some(root) = self.read().volume(&id).filter(|v| v.online).map(|v| v.root().to_string()) else { return 0 };
+        if std::fs::metadata(&root).is_err() {
+            return 0;
+        }
+        let ctx = ScanCtx::new(&root, config.exclude.clone(), &config.also_devices_of);
         let mut changes = 0;
-        // The lock is taken for one folder at a time: catching up after a
-        // long absence is thousands of folders, and searches and folder
-        // sizes must get their turn in between.
+        // The disk is read without holding the lock, which is taken for one
+        // folder at a time and only to write down what was found. Listing a
+        // folder can take any amount of time, and whoever asks the index
+        // something meanwhile must not wait for it.
         for (i, path) in paths.iter().enumerate() {
-            let mut store = self.write();
-            let Some(vol) = store.volume_mut(&id) else { return changes };
-            // An unplugged drive has no folders to list: what the index holds
-            // is what is remembered about it, and it must stay.
-            if !vol.online || (i == 0 && std::fs::metadata(vol.root()).is_err()) {
-                return changes;
+            if self.stopping.load(Ordering::Relaxed) {
+                break;
             }
-            let ctx = ctx.get_or_insert_with(|| ScanCtx::new(vol.root(), config.exclude.clone(), &config.also_devices_of));
-            changes += vol.reconcile(path, recursive.get(i).copied().unwrap_or(false), ctx);
+            ix::rescan(
+                path,
+                recursive.get(i).copied().unwrap_or(false),
+                &ctx,
+                &|p| self.read().volume(&id).filter(|v| v.online).and_then(|v| v.to_list(p)),
+                &mut |at, listed, deep, todo| {
+                    if self.stopping.load(Ordering::Relaxed) || (at == root && !ctx.still_there(&root)) {
+                        return false;
+                    }
+                    let mut store = self.write();
+                    let Some(vol) = store.volume_mut(&id).filter(|v| v.online) else { return false };
+                    changes += vol.merge(at, listed, deep, todo);
+                    true
+                },
+            );
         }
         changes
     }
@@ -333,8 +371,11 @@ impl IndexStore {
                 return false;
             }
         }
-        let mut store = self.write();
-        store.volume_mut(&id).is_some_and(|vol| vol.compact_finish().is_ok())
+        let file = self.read().file_for(&id);
+        let Ok(fresh) = ix::format::Base::open(&file) else { return false };
+        // Freed after the lock is let go.
+        let old = self.write().volume_mut(&id).map(|vol| vol.switch_to(fresh));
+        old.is_some()
     }
 
     /// Fills in the sizes of the folders in a listing, from the index:
@@ -488,6 +529,30 @@ impl IndexStore {
             out.extend(ix::suggest::old_and_big(vol, &mine, min_bytes, before, limit as usize).into_iter().map(|c| OldItem {
                 path: c.path,
                 is_folder: c.is_dir,
+                disk: c.disk,
+                files: c.files,
+                newest: c.newest,
+            }));
+        }
+        out.sort_unstable_by(|a, b| b.disk.cmp(&a.disk));
+        out.truncate(limit as usize);
+        out
+    }
+
+    /// Folders in code projects that building makes again (`node_modules`,
+    /// `target`, …), where nothing else in the project changed since
+    /// `before`; `newest` is when the project last did. Biggest first.
+    pub fn build_folders(&self, roots: Vec<String>, min_bytes: u64, before: u32, limit: u32) -> Vec<OldItem> {
+        let store = self.read();
+        let mut out: Vec<OldItem> = Vec::new();
+        for vol in store.volumes.iter().filter(|v| v.online) {
+            let mine: Vec<String> = roots.iter().filter(|r| store.volume_for_path(r).is_some_and(|v| v.id == vol.id)).cloned().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            out.extend(ix::suggest::build_folders(vol, &mine, min_bytes, before, limit as usize).into_iter().map(|c| OldItem {
+                path: c.path,
+                is_folder: true,
                 disk: c.disk,
                 files: c.files,
                 newest: c.newest,

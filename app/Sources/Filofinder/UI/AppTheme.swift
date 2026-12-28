@@ -126,6 +126,8 @@ enum AppTheme: String {
 
     /// Selection, focus and lit buttons: the system accent, or the logo's pink in Night Glass.
     static var accent: NSColor { isGlass ? brandPink : isFilo ? Filo.coral : .controlAccentColor }
+    /// What fills a bar or a ring: the theme's colour, and in Default none.
+    static var gauge: NSColor { isStyled ? accent : NSColor.labelColor.withAlphaComponent(0.6) }
 
     /// Night Glass is dark and Filo light, whatever the Mac is set to.
     static var appearance: NSAppearance? { isGlass ? NSAppearance(named: .darkAqua) : isFilo ? NSAppearance(named: .aqua) : nil }

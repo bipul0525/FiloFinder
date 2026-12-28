@@ -59,7 +59,11 @@ enum DebugTests {
                 let under = (panel.grid.collectionViewLayout as? CaptoolsGridLayout)?.item(at: p) ?? -1
                 let lit = panel.grid.visibleItems().compactMap { $0 as? GridTile }.filter(\.debugHovered)
                     .compactMap { panel.grid.indexPath(for: $0)?.item }
-                log("hover/\(label): item under pointer \(under), highlighted \(lit) → \(lit == (under >= 0 ? [under] : []) ? "OK" : "WRONG")")
+                // The clear space of a tile, beside or above its icon, is not the item.
+                let tile = under >= 0 ? panel.grid.item(at: IndexPath(item: under, section: 0)) as? GridTile : nil
+                let on = tile.map { $0.covers($0.view.convert(p, from: panel.grid)) }
+                let place = under < 0 ? "between tiles" : on == nil ? "NO TILE" : on == true ? "on the item" : "in the tile's clear space"
+                log("hover/\(label): item under pointer \(under) (\(place)), highlighted \(lit) → \(under >= 0 && on == nil ? "WRONG" : lit == (on == true ? [under] : []) ? "OK" : "WRONG")")
             } else {
                 let under = view.visibleRect.contains(p) ? panel.list.row(at: p) : -1
                 var lit: [Int] = []
@@ -76,7 +80,7 @@ enum DebugTests {
         // Scroll under the still pointer, in uneven steps, as a trackpad does.
         let clip = scrollView.contentView
         var step = 0
-        let steps: [CGFloat] = [37, 120, 9, 260, 64, 513, 18]
+        let steps: [CGFloat] = [37, 120, 9, 260, 64, 513, 18, 2345, 3120, 1777, 4001, 2893] // the last five land where no tile has been made yet
         func next() {
             guard step < steps.count else {
                 pointerInWindow = NSPoint(x: -50, y: -50) // the pointer leaves
@@ -233,6 +237,11 @@ enum DebugTests {
             after(0.6) {
             check("appearance switched")
             NSApp.appearance = nil
+            // Full screen would take the whole display from whoever is using the Mac.
+            if ProcessInfo.processInfo.environment["FILOFINDER_BACKGROUND"] != nil {
+                log("buttons: \(failures == 0 ? "all → OK" : "\(failures) → WRONG") (full screen not tried in the background)")
+                exit(0)
+            }
             window.toggleFullScreen(nil)
             after(2.5) {
                 log("buttons/in full screen: \(window.styleMask.contains(.fullScreen) ? "entered" : "did not enter")")

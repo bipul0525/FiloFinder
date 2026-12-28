@@ -11,5 +11,10 @@ Prewarm.start()
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
+#if DEBUG
+// Test hook: FILOFINDER_BACKGROUND=1 stays behind the other apps, so a test never takes the keyboard from whoever is typing.
+app.setActivationPolicy(ProcessInfo.processInfo.environment["FILOFINDER_BACKGROUND"] == nil ? .regular : .accessory)
+#else
 app.setActivationPolicy(.regular)
+#endif
 app.run()

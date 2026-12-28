@@ -8,6 +8,23 @@ enum TextReader {
         ["png", "jpg", "jpeg", "heic", "tiff", "tif", "gif", "bmp", "webp", "pdf"].contains((path as NSString).pathExtension.lowercased())
     }
 
+    /// The first time an app reads a picture, macOS gets its text reader ready for that app, which
+    /// can take more than a minute. After that it is a tenth of a second. True once that is over.
+    nonisolated(unsafe) private(set) static var isReady = false
+    static let firstTime = "First time only: your Mac needs a minute to get ready"
+
+    static func perform(_ request: VNRecognizeTextRequest, on handler: VNImageRequestHandler) -> [VNRecognizedTextObservation]? {
+        guard (try? handler.perform([request])) != nil else { return nil }
+        isReady = true
+        return request.results ?? []
+    }
+
+    /// Says so when a wait turns out to be that first one. `say` is called on the main thread, at most once.
+    static func explainWait(while waiting: @escaping () -> Bool, say: @escaping () -> Void) {
+        guard !isReady else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if !isReady, waiting() { say() } }
+    }
+
     /// The lines of text found, top to bottom. Blocking: off the main thread.
     static func lines(in path: String, limit: Int = 400) -> [String] {
         if (path as NSString).pathExtension.lowercased() == "pdf" {
@@ -29,8 +46,7 @@ enum TextReader {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        guard (try? handler.perform([request])) != nil else { return [] }
-        return (request.results ?? []).prefix(limit).compactMap { $0.topCandidates(1).first?.string }
+        return (perform(request, on: handler) ?? []).prefix(limit).compactMap { $0.topCandidates(1).first?.string }
     }
 
     /// The biggest line of text in a picture: usually its title.
@@ -38,8 +54,7 @@ enum TextReader {
         guard (path as NSString).pathExtension.lowercased() != "pdf" else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        guard (try? VNImageRequestHandler(url: URL(fileURLWithPath: path)).perform([request])) != nil else { return nil }
-        let best = (request.results ?? []).filter { ($0.topCandidates(1).first?.string.count ?? 0) >= 4 }.max { $0.boundingBox.height < $1.boundingBox.height }
+        let best = (perform(request, on: VNImageRequestHandler(url: URL(fileURLWithPath: path))) ?? []).filter { ($0.topCandidates(1).first?.string.count ?? 0) >= 4 }.max { $0.boundingBox.height < $1.boundingBox.height }
         return best?.topCandidates(1).first?.string
     }
 }

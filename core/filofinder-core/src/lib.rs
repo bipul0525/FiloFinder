@@ -1,7 +1,9 @@
 //! Filofinder core: every filesystem operation lives here (PLAN §4).
 
+pub mod archive;
 mod bulk;
 pub mod cloud;
+pub mod content;
 pub mod dups;
 pub mod index;
 pub mod listing;

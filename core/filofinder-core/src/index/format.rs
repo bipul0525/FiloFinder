@@ -136,16 +136,24 @@ pub fn pad8(n: usize) -> usize {
 pub struct Map {
     ptr: *mut u8,
     len: usize,
+    /// Which file this is (device, inode): another one can take its name.
+    pub file_id: (u64, u64),
 }
 
 // SAFETY: the mapping is read-only and private; sharing the pointer is safe.
 unsafe impl Send for Map {}
 unsafe impl Sync for Map {}
 
+pub fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
 impl Map {
     pub fn open(path: &Path) -> io::Result<Map> {
         let file = File::open(path)?;
-        let len = file.metadata()?.len() as usize;
+        let meta = file.metadata()?;
+        let len = meta.len() as usize;
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "empty index file"));
         }
@@ -154,7 +162,7 @@ impl Map {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Map { ptr: ptr as *mut u8, len })
+        Ok(Map { ptr: ptr as *mut u8, len, file_id: file_id(&meta) })
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -243,7 +251,7 @@ impl<T: Copy> Drop for MapVec<T> {
 
 /// An index file, opened.
 pub struct Base {
-    map: Map,
+    pub(crate) map: Map,
     pub header: Header,
     pub root: String,
     entries_off: usize,
@@ -317,10 +325,26 @@ impl Base {
     }
 }
 
+/// Removes what a crash in the middle of `write_file` left behind (an hour
+/// is far longer than writing takes).
+fn clear_partial(path: &Path) {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else { return };
+    let start = format!("{}.ffidx-partial", stem.to_string_lossy());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&start)
+            && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 3600))
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Writes an index file atomically (temporary name, then rename).
 pub fn write_file(path: &Path, header: &Header, root: &str, entries: &[Entry], dirs: &[DirRec], names: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("ffidx-partial");
+    clear_partial(path);
+    // Two copies of the app can be at this at the same time: each has its own.
+    let tmp = path.with_extension(format!("ffidx-partial-{}", std::process::id()));
     let mut out = io::BufWriter::with_capacity(4 << 20, File::create(&tmp)?);
     // SAFETY: all three are repr(C) plain data without padding bytes that matter.
     let as_bytes = |ptr: *const u8, len: usize| unsafe { std::slice::from_raw_parts(ptr, len) };

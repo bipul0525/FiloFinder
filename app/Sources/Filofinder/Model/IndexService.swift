@@ -12,11 +12,18 @@ final class EventStream {
         /// Everything that happened before the stream started has been delivered.
         var historyDone = false
         /// The saved point is no longer in the system's history.
+        /// The system dropped events for the whole volume.
         var historyLost = false
+        /// The event ids started over: there is nothing to replay from.
+        var idsWrapped = false
     }
 
     private var stream: FSEventStreamRef?
     private let handler: (Batch) -> Void
+    #if DEBUG
+    /// Test hook: this many of the next deliveries are thrown away, as the system does when it cannot keep up.
+    nonisolated(unsafe) static var debugLosses = 0
+    #endif
     private let root: String
     /// Event paths are relative to the volume (see `init`).
     private let relative: Bool
@@ -37,9 +44,8 @@ final class EventStream {
             var batch = Batch()
             for i in 0..<count {
                 let f = Int(flags[i])
-                batch.lastID = max(batch.lastID, ids[i])
-                if f & kFSEventStreamEventFlagHistoryDone != 0 { batch.historyDone = true; continue }
-                if f & kFSEventStreamEventFlagEventIdsWrapped != 0 { batch.historyLost = true; continue }
+                if f & kFSEventStreamEventFlagHistoryDone != 0 { batch.historyDone = true; batch.lastID = max(batch.lastID, ids[i]); continue }
+                if f & kFSEventStreamEventFlagEventIdsWrapped != 0 { batch.historyLost = true; batch.idsWrapped = true; break }
                 if f & kFSEventStreamEventFlagRootChanged != 0 { continue }
                 // A volume mounted or unmounted at this path. For a drive
                 // followed by device this is the drive itself, and the
@@ -50,11 +56,20 @@ final class EventStream {
                 var path = String(cString: cPaths[i])
                 if path.count > 1, path.hasSuffix("/") { path.removeLast() }
                 if me.relative { path = path.isEmpty || path == "/" ? me.root : me.root + "/" + path }
-                // The system dropped events for the whole volume: only a new walk is right.
-                if deep, path == me.root || path == "/" { batch.historyLost = true; continue }
+                // The system dropped events for the whole volume. Everything before
+                // this one did arrive: `lastID` stays there, to go on from.
+                if deep, path == me.root || path == "/" { batch.historyLost = true; break }
+                batch.lastID = max(batch.lastID, ids[i])
                 batch.paths.append(path)
                 batch.recursive.append(deep)
             }
+            #if DEBUG
+            if EventStream.debugLosses > 0 {
+                EventStream.debugLosses -= 1
+                batch = Batch()
+                batch.historyLost = true
+            }
+            #endif
             me.handler(batch)
         }
         // WatchRoot is not needed; NoDefer delivers the first change at once
@@ -131,9 +146,24 @@ final class IndexService {
     let store: IndexStore
     /// The Mac's own startup volume.
     let boot: IndexVolumeConfig
+    /// Everything slow: walks, writing down changes, saving. One at a time.
     private let queue = DispatchQueue(label: "app.filofinder.index", qos: .utility)
+    /// Only takes in what the system reports, so it always keeps up: when a
+    /// receiver falls behind, the system throws events away.
+    private let inbox = DispatchQueue(label: "app.filofinder.index.inbox", qos: .utility)
+    /// Drives coming and going. These can have to wait for the index, which the main thread must not.
+    private let drivesQueue = DispatchQueue(label: "app.filofinder.index.drives", qos: .userInitiated)
     private var streams: [String: EventStream] = [:]
+    /// Used on `queue`.
     private var lastEvent: [String: UInt64] = [:]
+    /// Used on `queue`: changes after this event may be missing until the volume
+    /// has been walked again, so the file must not claim to be newer.
+    private var holdAt: [String: UInt64] = [:]
+    /// Main thread: how often each volume lost events, and when it may be walked again.
+    private var losses: [String: Losses] = [:]
+    /// Main thread: the volumes whose index is open, and whether they are connected.
+    /// Kept here so that the window never has to wait for the index to ask.
+    private(set) var roster: [String: Bool] = [:]
     private var configs: [String: IndexVolumeConfig] = [:]
     private var saveTimer: DispatchSourceTimer?
     private var notifyPending = false
@@ -141,8 +171,36 @@ final class IndexService {
     private var changedOverflow = false
     /// Indexed drives that are plugged in and being followed (or walked).
     private var liveDrives: [String: String] = [:] // id → mount point
+    /// Drives that are away and whose saved index has been opened, or does not exist.
+    private var lookedFor = Set<String>()
     private var driveObserver: NSObjectProtocol?
     private var stopped = false
+
+    /// What has gone wrong with following one volume.
+    private struct Losses {
+        /// When events were lost lately.
+        var recent: [TimeInterval] = []
+        /// When the last walk because of it ended, and how long it took.
+        var walkedAt: TimeInterval = -.infinity
+        var walkTook: TimeInterval = 0
+        /// How many such walks there were in a row.
+        var walks = 0
+        /// A walk is waiting for its time.
+        var waiting = false
+    }
+
+    /// Times that decide when a volume is read again (tests shorten them).
+    struct Patience {
+        /// This many losses within `window` seconds: replaying is not enough.
+        var replays = 3
+        var window: TimeInterval = 600
+        /// Before the first walk because of a loss: what caused it is still going on.
+        var first: TimeInterval = 20
+        /// Between two such walks, at least; doubled each time, up to `longest`.
+        var between: TimeInterval = 900
+        var longest: TimeInterval = 4 * 3600
+    }
+    static var patience = Patience()
     /// True for the first moments of the app's life.
     private var launching: Bool { ProcessInfo.processInfo.systemUptime - Self.born < 2 }
     private static let born = ProcessInfo.processInfo.systemUptime
@@ -214,6 +272,7 @@ final class IndexService {
             setState(.missing, for: config.id)
             return false
         }
+        roster[config.id] = true
         setState(.catchingUp, for: config.id)
         // Catching up reads folders on other cores, and that still slows
         // the first window by a few percent: it starts once the window is up.
@@ -239,9 +298,17 @@ final class IndexService {
         for drive in registry.drives where drive.indexed && drive.kind != .startup && drive.id != boot.id {
             if registry.isConnected(drive.id) {
                 wanted[drive.id] = drive
-            } else if liveDrives[drive.id] == nil, !store.volumes().contains(where: { $0.id == drive.id }) {
+            } else if liveDrives[drive.id] == nil, roster[drive.id] == nil, !lookedFor.contains(drive.id) {
                 // Remembered from an earlier run.
-                _ = store.attach(config: config(for: drive), online: false)
+                lookedFor.insert(drive.id)
+                let id = drive.id, config = config(for: drive)
+                drivesQueue.async { [weak self] in
+                    guard let self, self.store.attach(config: config, online: false) else { return }
+                    DispatchQueue.main.async {
+                        if self.roster[id] == nil { self.roster[id] = false }
+                        NotificationCenter.default.post(name: Self.changed, object: nil)
+                    }
+                }
             }
         }
         for (id, root) in liveDrives where wanted[id]?.root != root { unplugged(id) }
@@ -249,22 +316,30 @@ final class IndexService {
     }
 
     private func plugged(_ drive: Drive) {
-        let config = config(for: drive)
-        liveDrives[drive.id] = drive.root
-        configs[drive.id] = config
-        let history = EventStream.historyID(forVolumeOf: drive.root)
-        if store.attach(config: config, online: true), !history.isEmpty,
-           let info = store.volumes().first(where: { $0.id == drive.id }), info.fsUuid.caseInsensitiveCompare(history) == .orderedSame {
-            // The drive remembers what changed while it was away (also on
-            // another Mac): only those folders are read again.
-            store.setOnline(id: drive.id, online: true, root: drive.root)
-            setState(.catchingUp, for: drive.id)
-            follow(config, since: info.eventId)
-        } else {
-            // No usable history: walk it. The old index, if there is one,
-            // answers searches until the new one is ready.
-            store.setOnline(id: drive.id, online: true, root: drive.root)
-            build(config)
+        let config = config(for: drive), id = drive.id, root = drive.root
+        liveDrives[id] = root
+        configs[id] = config
+        drivesQueue.async { [weak self] in
+            guard let self else { return }
+            let history = EventStream.historyID(forVolumeOf: root)
+            // Still open from before it was unplugged: that knows more than the file.
+            let open = self.store.volumes().contains { $0.id == id } || self.store.attach(config: config, online: true)
+            let info = open ? self.store.volumes().first { $0.id == id } : nil
+            if open { self.store.setOnline(id: id, online: true, root: root) }
+            DispatchQueue.main.async {
+                guard !self.stopped, self.liveDrives[id] == root else { return } // unplugged again meanwhile
+                if open { self.roster[id] = true }
+                if let info, !history.isEmpty, info.fsUuid.caseInsensitiveCompare(history) == .orderedSame {
+                    // The drive remembers what changed while it was away (also on
+                    // another Mac): only those folders are read again.
+                    self.setState(.catchingUp, for: id)
+                    self.follow(config, since: info.eventId)
+                } else {
+                    // No usable history: walk it. The old index, if there is one,
+                    // answers searches until the new one is ready.
+                    self.build(config)
+                }
+            }
         }
     }
 
@@ -272,13 +347,28 @@ final class IndexService {
         liveDrives[id] = nil
         streams.removeValue(forKey: id)?.stop()
         store.cancelBuild(id: id)
-        store.setOnline(id: id, online: false, root: nil)
+        losses[id] = nil
+        if roster[id] != nil { roster[id] = false }
+        drivesQueue.async { [weak self] in self?.store.setOnline(id: id, online: false, root: nil) }
         queue.async { [weak self] in
             guard let self, let event = self.lastEvent.removeValue(forKey: id) else { return }
-            _ = self.store.save(id: id, eventId: event, compactOver: 1)
+            _ = self.store.save(id: id, eventId: self.holdAt.removeValue(forKey: id) ?? event, compactOver: 1)
         }
         states[id] = nil
         NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    /// Deletes an index, away from the main thread.
+    private func drop(_ id: String) {
+        roster[id] = nil
+        lookedFor.remove(id)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lastEvent[id] = nil
+            self.holdAt[id] = nil
+            self.store.forget(id: id)
+            DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) }
+        }
     }
 
     /// Whether a drive's files are in the index ("Include in Search").
@@ -292,17 +382,14 @@ final class IndexService {
         DriveRegistry.shared.setIndexed(id, on) // → syncDrives, which starts the walk
         if !on {
             if liveDrives[id] != nil { unplugged(id) }
-            queue.async { [weak self] in
-                self?.store.forget(id: id)
-                DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) }
-            }
+            drop(id)
         }
     }
 
     /// Forgets a drive that is not connected: its index and its name.
     func forgetDrive(_ id: String) {
         guard !DriveRegistry.shared.isConnected(id) else { return }
-        store.forget(id: id)
+        drop(id)
         DriveRegistry.shared.forget(id)
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
@@ -324,13 +411,16 @@ final class IndexService {
     }
 
     /// Walks a volume and writes its index, replacing any older one.
-    func build(_ config: IndexVolumeConfig) {
+    /// `again`: only to be sure nothing was missed. The index there is keeps
+    /// answering, and nothing on screen says otherwise.
+    func build(_ config: IndexVolumeConfig, again: Bool = false) {
         if case .building = states[config.id] { return }
+        let quiet = again && roster[config.id] == true
         #if DEBUG
         debugBuilds += 1
         #endif
         configs[config.id] = config
-        setState(.building(items: 0), for: config.id)
+        setState(quiet ? .catchingUp : .building(items: 0), for: config.id)
         streams.removeValue(forKey: config.id)?.stop()
         // Taken before the walk, so anything that changes during it is replayed.
         var since = FSEventsGetCurrentEventId()
@@ -343,8 +433,9 @@ final class IndexService {
         queue.async { [weak self] in
             guard let self else { return }
             let progress = Progress { [weak self] n in
-                DispatchQueue.main.async { self?.setState(.building(items: n), for: config.id) }
+                if !quiet { DispatchQueue.main.async { self?.setState(.building(items: n), for: config.id) } }
             }
+            let started = ProcessInfo.processInfo.systemUptime
             do {
                 let stats = try self.store.build(config: config, eventId: since, fsUuid: historyID, progress: progress)
                 Self.log("built \(config.root): \(stats.entries) items in \(stats.millis) ms, \(stats.fileBytes / 1_000_000) MB")
@@ -354,19 +445,29 @@ final class IndexService {
                 for delay in [2.0, 10.0] {
                     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { malloc_zone_pressure_relief(nil, 0) }
                 }
+                self.lastEvent[config.id] = since
+                self.holdAt[config.id] = nil
                 DispatchQueue.main.async {
+                    if again {
+                        self.losses[config.id]?.walkedAt = ProcessInfo.processInfo.systemUptime
+                        self.losses[config.id]?.walkTook = ProcessInfo.processInfo.systemUptime - started
+                    }
                     guard config.id == self.boot.id || self.liveDrives[config.id] != nil else {
                         // Unplugged as the walk finished.
-                        self.store.setOnline(id: config.id, online: false, root: nil)
+                        self.roster[config.id] = false
+                        self.drivesQueue.async { self.store.setOnline(id: config.id, online: false, root: nil) }
                         return
                     }
+                    self.roster[config.id] = true
                     self.setState(.catchingUp, for: config.id)
                     self.follow(config, since: since)
                 }
             } catch {
                 Self.log("building \(config.root) failed: \(error)")
                 DispatchQueue.main.async {
-                    guard config.id == self.boot.id || self.liveDrives[config.id] != nil else { return }
+                    guard !self.stopped, config.id == self.boot.id || self.liveDrives[config.id] != nil else { return }
+                    // The index there was is as good as before the attempt.
+                    if quiet { self.follow(config, since: nil); return }
                     self.setState(.failed("\(error)"), for: config.id)
                 }
             }
@@ -379,44 +480,122 @@ final class IndexService {
         func indexed(items: UInt64) { report(items) }
     }
 
-    private func follow(_ config: IndexVolumeConfig, since: UInt64) {
+    /// What the system reported and has not been written down yet. Folders that
+    /// change again and again meanwhile are in here once.
+    private final class Pending {
+        /// Folder → whether everything below it has to be looked at.
+        var folders: [String: Bool] = [:]
+        var lastID: UInt64 = 0
+        var historyDone = false
+        /// The replay has come to its end at some time: what arrives is new.
+        var live = false
+        /// Events were lost after `lastID`.
+        var lost = false
+        var wrapped = false
+        /// Writing down is on its way.
+        var scheduled = false
+        /// More folders than this: walking the volume is quicker.
+        static let most = 200_000
+    }
+
+    /// Follows the changes on a volume. `since`: first replay what happened after
+    /// that event; nil: only what happens from now on.
+    private func follow(_ config: IndexVolumeConfig, since: UInt64?) {
         streams.removeValue(forKey: config.id)?.stop()
         let id = config.id
         let isBoot = config.root == "/"
         // The Mac's own disk (and a test folder) is followed by path; any other volume by device.
         let device = id == boot.id ? nil : EventStream.device(of: config.root)
-        streams[id] = EventStream(root: config.root, device: device, since: since, queue: queue) { [weak self] batch in
-            guard let self else { return }
-            if batch.historyLost {
-                Self.log("event history lost for \(config.root): rebuilding")
-                DispatchQueue.main.async { self.build(config) }
-                return
-            }
-            var paths: [String] = []
-            var recursive: [Bool] = []
-            var seen = Set<String>()
+        let pending = Pending()
+        streams[id] = EventStream(root: config.root, device: device, since: since ?? UInt64(kFSEventStreamEventIdSinceNow), queue: inbox) { [weak self] batch in
+            // Quick on purpose: nothing here may wait for the disk or the index.
+            guard let self, !pending.lost else { return }
             for (i, raw) in batch.paths.enumerated() {
                 // The startup volume reports some paths by where its data really lives.
                 var path = raw
                 if isBoot, path.hasPrefix("/System/Volumes/Data/") { path = String(path.dropFirst("/System/Volumes/Data".count)) }
                 if isBoot, Self.bootExcludes.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { continue }
-                if seen.insert(path).inserted {
-                    paths.append(path)
-                    recursive.append(batch.recursive[i])
-                }
+                if pending.folders[path] != true { pending.folders[path] = batch.recursive[i] }
             }
-            var changed: UInt32 = 0
-            if !paths.isEmpty { changed = self.store.applyChanges(id: id, paths: paths, recursive: recursive) }
-            if batch.lastID > 0 { self.lastEvent[id] = max(self.lastEvent[id] ?? 0, batch.lastID) }
-            if batch.historyDone {
-                // Caught up. If a lot happened while the app was closed, fold it into the file now.
-                _ = self.store.save(id: id, eventId: self.lastEvent[id] ?? since, compactOver: 5000)
-                DispatchQueue.main.async { self.setState(.ready, for: id) }
-            } else if changed > 0 {
-                self.notifySoon(paths)
-            }
+            pending.lastID = max(pending.lastID, batch.lastID)
+            if batch.historyDone { pending.historyDone = true; pending.live = true }
+            if batch.historyLost { pending.lost = true }
+            if batch.idsWrapped { pending.wrapped = true }
+            if pending.folders.count > Pending.most { pending.folders = [:]; pending.lost = true; pending.wrapped = true }
+            guard !pending.scheduled else { return }
+            pending.scheduled = true
+            self.queue.async { [weak self] in self?.record(pending, of: config, since: since) }
         }
-        if streams[id] == nil { setState(.failed("Could not follow changes on \(config.root)"), for: id) }
+        if streams[id] == nil { setState(.failed("Could not follow changes on \(config.root)"), for: id) } else if since == nil { setState(.ready, for: id) }
+    }
+
+    /// Writes down what has come in (on `queue`).
+    private func record(_ pending: Pending, of config: IndexVolumeConfig, since: UInt64?) {
+        let id = config.id
+        let (folders, lastID, done, live, lost, wrapped) = inbox.sync {
+            defer { pending.folders = [:]; pending.historyDone = false; pending.scheduled = false }
+            return (pending.folders, pending.lastID, pending.historyDone, pending.live, pending.lost, pending.wrapped)
+        }
+        var changed: UInt32 = 0
+        if !folders.isEmpty {
+            // Folders before what is in them: a new one is looked through once.
+            let paths = folders.keys.sorted()
+            changed = store.applyChanges(id: id, paths: paths, recursive: paths.map { folders[$0] ?? false })
+            // Quitting: not all of it was written down, so the index must not claim it was.
+            if isStopping { return }
+            if changed > 0 { notifySoon(paths) }
+        }
+        if lastID > 0 { lastEvent[id] = max(lastEvent[id] ?? 0, lastID) }
+        if lost {
+            let from = lastEvent[id] ?? since ?? 0
+            // A replay that was cut off before it got anywhere would only be cut off again.
+            let gotAnywhere = live || since == nil || lastID > since ?? 0
+            DispatchQueue.main.async { self.lostEvents(config, after: from, canReplay: !wrapped && from > 0 && gotAnywhere) }
+            return
+        }
+        if done {
+            // Caught up. If a lot happened while the app was closed, fold it into the file now.
+            save(id, compactOver: 5000)
+            DispatchQueue.main.async { self.setState(.ready, for: id) }
+        }
+    }
+
+    /// The system could not keep up and threw events away. They are nearly always
+    /// still in the log it keeps on disk: replaying that costs little. Only when
+    /// that does not help is the whole volume walked again, and never twice in a
+    /// short time: a walk is work for the disk too, and could cause the next loss.
+    private func lostEvents(_ config: IndexVolumeConfig, after event: UInt64, canReplay: Bool) {
+        let id = config.id, now = ProcessInfo.processInfo.systemUptime, patience = Self.patience
+        guard !stopped, id == boot.id || liveDrives[id] != nil else { return }
+        if case .building = states[id] { return }
+        var l = losses[id] ?? Losses()
+        l.recent = l.recent.filter { now - $0 < patience.window } + [now]
+        defer { losses[id] = l }
+        if canReplay, !l.waiting, l.recent.count < patience.replays {
+            Self.log("events lost for \(config.root): replaying them from \(event)")
+            follow(config, since: event)
+            return
+        }
+        // What was missed stays missed until the walk; what happens from now on is still followed.
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.holdAt[id] == nil { self.holdAt[id] = event }
+        }
+        follow(config, since: nil)
+        guard !l.waiting else { return }
+        l.waiting = true
+        // A quiet day: the next loss starts from the beginning.
+        if now - l.walkedAt > patience.longest * 2 { l.walks = 0 }
+        let gap = min(patience.longest, max(patience.between, l.walkTook * 10) * pow(2, Double(max(0, l.walks - 1))))
+        let wait = max(patience.first, l.walkedAt + gap - now)
+        l.walks += 1
+        Self.log("events lost for \(config.root): reading it again in \(Int(wait)) s")
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, !self.stopped, self.losses[id]?.waiting == true else { return }
+            self.losses[id]?.waiting = false
+            self.losses[id]?.recent = []
+            self.build(config, again: true)
+        }
     }
 
     /// Posts `changed`, at most once a second, with the folders in which
@@ -455,8 +634,19 @@ final class IndexService {
     }
 
     private func saveAll(compactOver: UInt32) {
-        for (id, event) in lastEvent { _ = store.save(id: id, eventId: event, compactOver: compactOver) }
+        for id in Array(lastEvent.keys) { save(id, compactOver: compactOver) }
     }
+
+    /// Records how far a volume's index got (on `queue`).
+    private func save(_ id: String, compactOver: UInt32) {
+        guard let event = lastEvent[id] else { return }
+        _ = store.save(id: id, eventId: min(event, holdAt[id] ?? event), compactOver: compactOver)
+    }
+
+    /// Set once, when quitting; read on `queue`.
+    private let stopLock = NSLock()
+    private var stopping = false
+    private var isStopping: Bool { stopLock.withLock { stopping } }
 
     /// Stops following and records how far each index got (app quit).
     func shutdown() {
@@ -467,6 +657,9 @@ final class IndexService {
         if let driveObserver { NotificationCenter.default.removeObserver(driveObserver) }
         for stream in streams.values { stream.stop() }
         streams.removeAll()
+        // A walk or a big update under way ends at the next folder: quitting does not wait for it.
+        stopLock.withLock { stopping = true }
+        store.stop()
         queue.sync { self.saveAll(compactOver: .max) }
     }
 
@@ -480,7 +673,8 @@ final class IndexService {
 
     /// Indexed volumes other than the Mac's own disk.
     func otherVolumes() -> [OtherVolume] {
-        store.volumes().filter { $0.id != boot.id }.map { OtherVolume(id: $0.id, name: volumeName($0.id), online: $0.online) }
+        roster.filter { $0.key != boot.id }.map { OtherVolume(id: $0.key, name: volumeName($0.key), online: $0.value) }
+            .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
     func volumeName(_ id: String) -> String {
@@ -498,7 +692,20 @@ final class IndexService {
 
     // MARK: Questions
 
+    /// Whether the sizes inside a folder are known, as far as can be said at
+    /// once (main thread): its drive is indexed, and it is not left out.
+    func covers(_ folder: String) -> Bool {
+        guard folder.hasPrefix("/") else { return false }
+        let drive = DriveRegistry.shared.drive(containing: folder)
+        let id = drive.map { $0.kind == .startup ? boot.id : $0.id } ?? boot.id
+        guard roster[id] == true, states[id]?.isUsable == true else { return false }
+        guard id == boot.id else { return true }
+        if boot.root != "/" { return folder == boot.root || folder.hasPrefix(boot.root + "/") }
+        return !Self.bootExcludes.contains { folder == $0 || folder.hasPrefix($0 + "/") }
+    }
+
     /// Size of everything inside a folder; nil if its volume is not indexed.
+    /// Can have to wait a moment: off the main thread.
     func folderSize(_ path: String) -> FolderSize? {
         store.folderSize(path: path)
     }

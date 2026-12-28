@@ -1,6 +1,8 @@
 // /numbers: how often FiloFinder was downloaded, version by version, and what else GitHub counts.
 // Nothing is written down here by hand: when GitHub can't be asked, the last answer it gave is used
 // for up to a week, and after that there is no number at all.
+import { people } from './people.js'
+
 const API = 'https://api.github.com/repos/bipul0525/FiloFinder'
 const ask = async (path, token) => {
   const headers = { accept: 'application/vnd.github+json', 'user-agent': 'website' }
@@ -63,6 +65,7 @@ export default {
   async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url)
     if (pathname === '/numbers') return numbers(req, env, ctx)
+    if (pathname === '/count') return people(req, env)
     if (pathname !== '/get/mac') return env.ASSETS.fetch(req)
     try {
       const r = await fetch(`${REPO}/latest/download/appcast.xml`, { cf: { cacheTtl: 300, cacheEverything: true } })

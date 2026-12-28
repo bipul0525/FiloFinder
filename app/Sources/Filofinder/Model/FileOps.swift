@@ -26,7 +26,10 @@ final class FileOps {
 
     private(set) var clipboard: Clipboard?
     private(set) var undoStack: [(title: String, op: Undo)] = []
-    private(set) var busy = false
+    var busy: Bool { running > 0 }
+    private var running = 0
+    /// What is on its way out of its folder (to the Trash, deleted, moved): the file list shows it as leaving.
+    private(set) var leaving: Set<String> = []
     private let queue = DispatchQueue(label: "app.filofinder.jobs", qos: .userInitiated)
     private unowned let fm: FileManagerWindowController
 
@@ -83,7 +86,10 @@ final class FileOps {
         // Also on the system pasteboard, so Finder and other apps can paste copies.
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL })
+        // From an archive things can only be copied out.
+        let packed = paths.contains(where: Packed.isInside)
+        let mode = packed ? .copy : mode
+        if packed { pb.writeObjects(paths.map(Packed.Copied.item)) } else { pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL }) }
         clipboard = Clipboard(mode: mode, paths: paths, changeCount: pb.changeCount)
         UI.hud(mode == .cut ? "Cut \(count(paths.count)) — paste to move" : "Copied \(count(paths.count))", in: fm.window)
     }
@@ -145,7 +151,7 @@ final class FileOps {
             make = { path in FileManager.default.createFile(atPath: path, contents: Data(text.utf8)) }
         }
         let said = kind == .picture ? "Picture saved as" : kind == .link ? "Link saved as" : "Text saved as"
-        run("Pasting", total: 1) { _ in
+        run("Pasting") { _ in
             name = uniqueName(dir: dest, name: name)
             let path = (dest as NSString).appendingPathComponent(name)
             guard make(path) else {
@@ -160,6 +166,15 @@ final class FileOps {
     /// `finished` gets the job when it ends (what moved, what failed).
     func transfer(_ sources: [String], mode: Mode, into dest: String, disposal: TransferJob.Disposal = .delete,
                   finished: ((TransferJob) -> Void)? = nil, done: (() -> Void)? = nil) {
+        guard Packed.place(dest) == nil else { UI.hud("Archives can be looked into, not changed", in: fm.window); return }
+        // Out of an archive: a job of its own.
+        let packed = sources.filter(Packed.isInside)
+        if !packed.isEmpty {
+            takeOut(packed, into: dest)
+            let rest = sources.filter { !packed.contains($0) }
+            if rest.isEmpty { done?() } else { transfer(rest, mode: mode, into: dest, disposal: disposal, finished: finished, done: done) }
+            return
+        }
         // Moving items into the folder they already live in does nothing.
         let pending = mode == .cut ? sources.filter { ($0 as NSString).deletingLastPathComponent != dest } : sources
         guard !pending.isEmpty else { done?(); return }
@@ -228,8 +243,11 @@ final class FileOps {
             items.append(.init(source: src, name: name, replaces: replaces))
         }
         guard !items.isEmpty else { done?(); return }
+        let moving = mode == .cut ? items.map(\.source) : []
+        markLeaving(moving)
         lastJob = Transfers.shared.add(mode: mode, disposal: disposal, dest: dest, items: items) { [weak self] job in
             guard let self else { return }
+            self.unmarkLeaving(moving)
             let r = job.result
             if mode == .cut, !r.moved.isEmpty {
                 // An archived original sits in the Trash: undo puts it back and removes the copy.
@@ -275,7 +293,7 @@ final class FileOps {
     // MARK: Single operations
 
     func newFolder(in dir: String) {
-        run("Creating folder", total: 1) { _ in
+        run("Creating a folder") { _ in
             do {
                 let path = try Filofinder.newFolder(dir: dir)
                 return Outcome(undo: ("New Folder", .created([path])), select: [(path as NSString).lastPathComponent],
@@ -288,7 +306,7 @@ final class FileOps {
 
     /// An empty text file, named and ready to be renamed (like New Folder).
     func newFile(in dir: String) {
-        run("Creating file", total: 1) { _ in
+        run("Creating a file") { _ in
             let path = (dir as NSString).appendingPathComponent(uniqueName(dir: dir, name: "untitled.txt"))
             // Never over an existing file: O_EXCL fails if something took the name meanwhile.
             let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
@@ -300,15 +318,17 @@ final class FileOps {
     }
 
     func duplicate(_ paths: [String]) {
-        run("Duplicating", total: paths.count) { progress in
+        run("Duplicating \(named(paths))", files: paths, cancellable: true) { work in
             var created: [String] = []
             var errors: [String] = []
-            for (i, src) in paths.enumerated() {
-                progress(i)
+            work.expect(transferSize(paths: paths, destDir: (paths.first.map { ($0 as NSString).deletingLastPathComponent }) ?? "/", mode: .copy).units, bytes: true)
+            for src in paths {
                 let dir = (src as NSString).deletingLastPathComponent
+                if paths.count > 1 { work.now((src as NSString).lastPathComponent) }
                 do {
-                    created.append(try copyItem(src: src, destDir: dir, name: uniqueName(dir: dir, name: (src as NSString).lastPathComponent)))
-                } catch { errors.append("\(error)") }
+                    created.append(try transferItem(src: src, destDir: dir, name: uniqueName(dir: dir, name: (src as NSString).lastPathComponent),
+                                                    mode: .copy, control: work.control ?? TransferControl(), progress: work))
+                } catch FfiError.Cancelled { break } catch { errors.append("\(error)") }
             }
             return Outcome(undo: created.isEmpty ? nil : ("Duplicate", .created(created)),
                            select: created.map { ($0 as NSString).lastPathComponent }, errors: errors,
@@ -331,7 +351,7 @@ final class FileOps {
             guard response == .alertFirstButtonReturn, let self else { return }
             let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !new.isEmpty, new != old else { return }
-            self.run("Renaming", total: 1) { _ in
+            self.run("Renaming “\(old)”") { _ in
                 do {
                     let to = try renameItem(path: path, newName: new)
                     return Outcome(undo: ("Rename", .renamed(from: path, to: to)), select: [new], errors: [], summary: nil)
@@ -354,7 +374,8 @@ final class FileOps {
     /// through temporary ones, so "a → b" and "b → a" in one go works.
     func rename(_ changes: [BatchRename.Change]) {
         guard !changes.isEmpty else { return }
-        run("Renaming", total: changes.count) { progress in
+        run("Renaming \(count(changes.count))") { work in
+            work.expect(UInt64(changes.count), bytes: false)
             var done: [(String, String)] = []
             var errors: [String] = []
             var staged: [(temp: String, change: BatchRename.Change)] = []
@@ -364,8 +385,8 @@ final class FileOps {
                     staged.append((temp, c))
                 } catch { errors.append("\(c.old): \(error)") }
             }
-            for (i, s) in staged.enumerated() {
-                progress(i)
+            for s in staged {
+                defer { work.advanced(bytes: 1) }
                 do {
                     done.append((s.change.path, try renameItem(path: s.temp, newName: s.change.new)))
                 } catch {
@@ -405,12 +426,18 @@ final class FileOps {
         }
     }
 
-    private func performMoveToTrash(_ paths: [String]) {
-        run("Moving to Trash", total: paths.count) { progress in
+    func performMoveToTrash(_ paths: [String]) {
+        run("Moving \(named(paths)) to the Trash", kind: .trash, files: paths, leaving: true, cancellable: paths.count > 1) { work in
             var trashed: [(String, String)] = []
             var stuck: [StuckItem] = []
-            for (i, p) in paths.enumerated() {
-                progress(i)
+            if paths.count > 1 { work.expect(UInt64(paths.count), bytes: false) }
+            for p in paths {
+                if work.isCancelled { break }
+                work.now(paths.count > 1 ? (p as NSString).lastPathComponent : Self.sizeText(p))
+                defer { work.advanced(bytes: 1) }
+                #if DEBUG
+                Thread.sleep(forTimeInterval: Self.debugSlow)
+                #endif
                 do {
                     var out: NSURL?
                     try FileManager.default.trashItem(at: URL(fileURLWithPath: p), resultingItemURL: &out)
@@ -421,7 +448,7 @@ final class FileOps {
                 }
             }
             return Outcome(undo: trashed.isEmpty ? nil : ("Move to Trash", .trashed(trashed)), select: [], errors: [],
-                           summary: trashed.isEmpty ? nil : "Moved \(count(trashed.count)) to the Trash", stuck: stuck)
+                           summary: trashed.isEmpty ? nil : "Moved \(trashed.count == 1 ? named(trashed.map(\.0)) : count(trashed.count)) to the Trash", stuck: stuck, offersUndo: true)
         }
     }
 
@@ -438,33 +465,89 @@ final class FileOps {
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
-            self.run("Deleting", total: paths.count) { progress in
-                var errors: [String] = []
-                var done = 0
-                for (i, p) in paths.enumerated() {
-                    progress(i)
-                    do { try Filofinder.deletePermanently(path: p); done += 1 } catch { errors.append("\(error)") }
-                }
+            self.run("Deleting \(named(paths))", kind: .delete, files: paths, leaving: true, cancellable: true) { work in
+                let (done, errors) = Self.delete(paths, work)
                 return Outcome(undo: nil, select: [], errors: errors, summary: "Deleted \(count(done))")
             }
         }
     }
 
-    /// Double-click on a .zip: extract next to it with Filofinder's engine.
-    func extract(_ archive: String) {
-        let dir = (archive as NSString).deletingLastPathComponent
-        let name = (archive as NSString).lastPathComponent
-        run("Extracting “\(name)”", total: 1) { _ in
+    /// Deletes for good, one file at a time so it can be counted and stopped. Worker thread.
+    private static func delete(_ paths: [String], _ work: Work) -> (done: Int, errors: [String]) {
+        var errors: [String] = []
+        var done = 0
+        work.now("Counting…")
+        work.expect(transferSize(paths: paths, destDir: "/", mode: .copy).items, bytes: false)
+        for p in paths {
+            work.now((p as NSString).lastPathComponent)
+            #if DEBUG
+            Thread.sleep(forTimeInterval: debugSlow)
+            #endif
             do {
-                let r = try extractZip(archive: archive, destDir: dir)
+                try deleteTracked(path: p, control: work.control ?? TransferControl(), progress: work)
+                done += 1
+            } catch FfiError.Cancelled { break } catch { errors.append("\(error)") }
+        }
+        return (done, errors)
+    }
+
+    /// "4.2 GB" for a file; nothing for a folder, which would first have to be added up.
+    private static func sizeText(_ path: String) -> String {
+        var st = stat()
+        guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return "" }
+        return ByteCountFormatter.string(fromByteCount: Int64(st.st_size), countStyle: .file)
+    }
+
+    #if DEBUG
+    /// Test hook: each item takes this much longer, as a very large one would.
+    static var debugSlow: TimeInterval = 0
+    #endif
+
+    /// Unpacks an archive beside itself, or into `folder`.
+    func extract(_ archive: String, into folder: String? = nil) {
+        let dir = folder ?? (archive as NSString).deletingLastPathComponent
+        let name = (archive as NSString).lastPathComponent
+        run("Extracting “\(name)”", kind: .unzip, files: [archive], cancellable: true) { [weak self] work in
+            do {
+                work.expect(packedSize(paths: [archive]), bytes: true)
+                let r = try extractArchive(archive: archive, destDir: dir, password: Packed.password(for: archive), control: work.control ?? TransferControl(), progress: work)
                 let out = (r.output as NSString).lastPathComponent
-                var summary = "Extracted \(r.files.formatted()) files to “\(out)”"
+                var summary = "Extracted \(r.files.formatted()) \(r.files == 1 ? "file" : "files") to “\(out)”"
                 if r.skippedJunk > 0 { summary += " · \(r.skippedJunk) system files skipped" }
                 var errors = r.failed
                 if r.skippedUnsafe > 0 { errors.append("\(r.skippedUnsafe) unsafe entries were skipped (paths or links leaving the folder).") }
-                return Outcome(undo: ("Extract", .created([r.output])), select: [out], errors: errors, summary: summary)
+                return Outcome(undo: ("Extract", .created([r.output])), select: folder == nil ? [out] : [], errors: errors, summary: summary)
+            } catch FfiError.Cancelled {
+                return Outcome(undo: nil, select: [], errors: [], summary: "Extracting “\(name)” was stopped. Nothing was left behind.")
             } catch {
+                if let wrong = Packed.passwordProblem(error) {
+                    return Outcome(select: [], errors: [], password: (archive, wrong, { self?.extract(archive, into: folder) }))
+                }
                 return Outcome(undo: nil, select: [], errors: ["\(name): \(error)"], summary: nil)
+            }
+        }
+    }
+
+    /// Takes items out of an archive and puts them in `dest`, beside what is there.
+    func takeOut(_ paths: [String], into dest: String) {
+        guard let first = paths.first, let archive = Packed.place(first)?.archive else { return }
+        let label = paths.count == 1 ? "“\((first as NSString).lastPathComponent)”" : count(paths.count)
+        run("Taking \(label) out of “\((archive as NSString).lastPathComponent)”", kind: .unzip, cancellable: true) { [weak self] work in
+            do {
+                work.expect(packedSize(paths: paths), bytes: true)
+                let r = try packedTakeOut(paths: paths, destDir: dest, password: Packed.password(for: archive), control: work.control ?? TransferControl(), progress: work)
+                var errors = r.failed
+                if r.skippedUnsafe > 0 { errors.append("\(r.skippedUnsafe) unsafe entries were skipped (paths or links leaving the folder).") }
+                let names = r.outputs.map { ($0 as NSString).lastPathComponent }
+                return Outcome(undo: r.outputs.isEmpty ? nil : ("Extract", .created(r.outputs)), select: names, errors: errors,
+                               summary: "\(names.count == 1 ? "“\(names[0])” is" : "\(names.count) items are") in “\((dest as NSString).lastPathComponent)”", landsIn: dest)
+            } catch FfiError.Cancelled {
+                return Outcome(undo: nil, select: [], errors: [], summary: "Stopped. Nothing was left behind.")
+            } catch {
+                if let wrong = Packed.passwordProblem(error) {
+                    return Outcome(select: [], errors: [], password: (archive, wrong, { self?.takeOut(paths, into: dest) }))
+                }
+                return Outcome(undo: nil, select: [], errors: ["\(error)"], summary: nil)
             }
         }
     }
@@ -472,12 +555,15 @@ final class FileOps {
     /// Compresses items into one ZIP in `dest` (never replaces a file).
     func compress(_ paths: [String], into dest: String) {
         let label = paths.count == 1 ? "“\((paths[0] as NSString).lastPathComponent)”" : "\(paths.count) items"
-        run("Compressing \(label)", total: 1) { _ in
+        run("Compressing \(label)", kind: .zip, files: paths, cancellable: true) { work in
             do {
-                let r = try createZip(items: paths, destDir: dest)
+                work.expect(transferSize(paths: paths, destDir: dest, mode: .copy).bytes, bytes: true)
+                let r = try createZip(items: paths, destDir: dest, control: work.control ?? TransferControl(), progress: work)
                 let out = (r.output as NSString).lastPathComponent
                 return Outcome(undo: ("Compress", .created([r.output])), select: [out], errors: [],
-                               summary: "Created “\(out)” from \(r.files.formatted()) files")
+                               summary: "Created “\(out)” from \(r.files.formatted()) \(r.files == 1 ? "file" : "files")")
+            } catch FfiError.Cancelled {
+                return Outcome(undo: nil, select: [], errors: [], summary: "Compressing was stopped. Nothing was left behind.")
             } catch {
                 return Outcome(undo: nil, select: [], errors: ["Compress: \(error)"], summary: nil)
             }
@@ -488,12 +574,14 @@ final class FileOps {
 
     /// Moves trashed items back to where Filofinder deleted them from.
     func putBack(_ paths: [String]) {
-        run("Putting back", total: paths.count) { progress in
+        run("Putting back \(named(paths))", kind: .back, files: paths, leaving: true) { work in
+            if paths.count > 1 { work.expect(UInt64(paths.count), bytes: false) }
             var moved: [(String, String)] = []
             var errors: [String] = []
-            for (i, p) in paths.enumerated() {
-                progress(i)
+            for p in paths {
                 let name = (p as NSString).lastPathComponent
+                if paths.count > 1 { work.now(name) }
+                defer { work.advanced(bytes: 1) }
                 guard let original = TrashBook.original(for: p) else {
                     errors.append("\(name): its original location is unknown (it wasn’t deleted with Filofinder). Use Finder’s Put Back.")
                     continue
@@ -527,12 +615,10 @@ final class FileOps {
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
-            self.run("Emptying Trash", total: items.count) { progress in
-                var errors: [String] = []
-                for (i, p) in items.enumerated() {
-                    progress(i)
-                    do { try Filofinder.deletePermanently(path: p) } catch { errors.append("\(error)") }
-                }
+            self.run("Emptying the Trash", kind: .delete, files: items, leaving: true, cancellable: true) { work in
+                let (done, errors) = Self.delete(items, work)
+                // Stopped part-way, what is still there can still be put back.
+                if work.isCancelled { return Outcome(undo: nil, select: [], errors: errors, summary: "Deleted \(count(done)) from the Trash") }
                 TrashBook.forgetAll()
                 return Outcome(undo: nil, select: [], errors: errors, summary: "Trash emptied")
             }
@@ -543,7 +629,7 @@ final class FileOps {
 
     func undo() {
         guard !busy, let last = undoStack.popLast() else { return }
-        run("Undoing \(last.title)", total: 1) { _ in
+        run("Undoing \(last.title)", kind: .back) { _ in
             var errors: [String] = []
             func restore(_ current: String, to original: String) {
                 do {
@@ -610,30 +696,52 @@ final class FileOps {
         var renameAfter: String? = nil
         /// Items that could not go to the Trash: listed with their paths.
         var stuck: [StuckItem] = []
+        /// The card offers to undo it.
+        var offersUndo = false
+        /// It needs a password first (true: the one given was wrong); then it is done again.
+        var password: (archive: String, wrong: Bool, again: () -> Void)?
+        /// The folder `select` is about, when it need not be the open one.
+        var landsIn: String?
     }
 
-    private func run(_ verb: String, total: Int, work: @escaping (_ progress: @escaping (Int) -> Void) -> Outcome,
-                     done: (() -> Void)? = nil) {
-        busy = true
-        fm.setActivity(total > 1 ? "\(verb) 0 of \(total)…" : "\(verb)…")
+    /// Runs `work` on the file queue. `title` says what is being done ("Moving “a.mov” to the
+    /// Trash"); the card over the files shows it with its progress, and says `summary` at the end.
+    private func run(_ title: String, kind: Work.Kind = .other, files: [String] = [], leaving: Bool = false, cancellable: Bool = false,
+                     work: @escaping (Work) -> Outcome) {
+        running += 1
+        if leaving { markLeaving(files) }
+        let job = fm.work.begin(title, kind: kind, files: files, cancellable: cancellable)
+        fm.setActivity(title + "…")
         queue.async { [weak self] in
-            let outcome = work { i in
-                guard total > 1 else { return }
-                DispatchQueue.main.async { self?.fm.setActivity("\(verb) \(i + 1) of \(total)…") }
-            }
+            let outcome = work(job)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.busy = false
+                self.running -= 1
                 if let u = outcome.undo { self.undoStack.append((u.0, u.1)) }
-                done?()
-                self.fm.setActivity(nil)
-                self.fm.operationFinished(select: outcome.select)
-                if let s = outcome.summary, outcome.errors.isEmpty { UI.hud(s, in: self.fm.window) }
+                if !self.busy { self.fm.setActivity(nil) }
+                self.fm.operationFinished(select: outcome.landsIn.map { $0 == self.fm.activeTab.path } ?? true ? outcome.select : [])
+                if leaving { self.unmarkLeaving(files) }
+                // An error or a list of what is stuck comes up by itself; nothing cheerful beside it.
+                let said = outcome.errors.isEmpty ? outcome.summary : nil
+                self.fm.work.end(job, said.map { .init(text: $0, kind: kind, undo: outcome.offersUndo && outcome.undo != nil, stopped: job.isCancelled) })
                 if !outcome.errors.isEmpty { self.showErrors(outcome.errors) }
                 else if !outcome.stuck.isEmpty { StuckSheet.show(outcome.stuck, in: self.fm.window) }
                 if let r = outcome.renameAfter { self.rename(r) }
+                if let p = outcome.password { Packed.askPassword(for: p.archive, wrong: p.wrong, in: self.fm.window) { if $0 { p.again() } } }
             }
         }
+    }
+
+    private func markLeaving(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        leaving.formUnion(paths)
+        fm.repaintFiles()
+    }
+
+    private func unmarkLeaving(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        leaving.subtract(paths)
+        fm.repaintFiles()
     }
 
     /// Shows what a cloud job could not do.
@@ -647,6 +755,11 @@ final class FileOps {
         alert.alertStyle = .warning
         alert.beginSheetModal(for: window)
     }
+}
+
+/// "“holiday.mov”", or "12 items".
+private func named(_ paths: [String]) -> String {
+    paths.count == 1 ? "“\((paths[0] as NSString).lastPathComponent)”" : count(paths.count)
 }
 
 private func count(_ n: Int) -> String {

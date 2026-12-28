@@ -7,6 +7,14 @@ final class BreadcrumbBar: NSVisualEffectView {
     private let forwardButton: NSButton
     private let refreshButton: NSButton
     private let crumbs = UI.hstack([], spacing: 2)
+    private let crumbsClip = CrumbsClip()
+    /// The path as it stands in the bar, from the disk to this folder, each with the chevron before it.
+    private var trail: [(crumb: CrumbButton, chevron: NSView?)] = []
+    /// Stands for the folders there is no room for, and lists them.
+    private lazy var more = HoverButton(symbol: "ellipsis", tooltip: "The folders in between", target: self, action: #selector(showHidden(_:)), size: 22, pointSize: 12)
+    private lazy var moreChevron = Self.chevron()
+    /// In an archive: unpack all of it beside itself.
+    private let extract: KeyButton
     let search: PanelSearch
 
     init(fm: FileManagerWindowController) {
@@ -18,6 +26,8 @@ final class BreadcrumbBar: NSVisualEffectView {
         refreshButton = HoverButton(symbol: "arrow.clockwise", tooltip: "Refresh (F5)", target: fm,
                                     action: #selector(FileManagerWindowController.refresh(_:)), size: 30, pointSize: 14)
         search = PanelSearch(tone: .left, width: 200)
+        extract = KeyButton("Extract All", symbol: "arrow.down.doc", tip: "Unpack the whole archive into the folder it is in", height: 28,
+                            target: fm, action: #selector(FileManagerWindowController.extractAll(_:)))
         super.init(frame: .zero)
         // Same material as the toolbar: toolbar, tabs and path read as one header.
         AppTheme.surface(self, material: .titlebar)
@@ -27,24 +37,27 @@ final class BreadcrumbBar: NSVisualEffectView {
         let home = HoverButton(symbol: "house", tooltip: "Home (⇧⌘H)", target: fm,
                                action: #selector(FileManagerWindowController.goHome(_:)), size: 30, pointSize: 14)
         crumbs.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let crumbsClip = NSView()
         crumbsClip.translatesAutoresizingMaskIntoConstraints = false
         crumbsClip.addSubview(crumbs)
         crumbsClip.setContentHuggingPriority(.init(1), for: .horizontal)
         crumbsClip.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         NSLayoutConstraint.activate([
             crumbs.leadingAnchor.constraint(equalTo: crumbsClip.leadingAnchor),
+            crumbs.trailingAnchor.constraint(lessThanOrEqualTo: crumbsClip.trailingAnchor).withPriority(.init(480)),
             crumbs.centerYAnchor.constraint(equalTo: crumbsClip.centerYAnchor),
             crumbsClip.heightAnchor.constraint(equalToConstant: 24),
         ])
         crumbsClip.wantsLayer = true
         crumbsClip.layer?.masksToBounds = true
+        crumbsClip.onWidth = { [weak self] _ in self?.fit() }
 
         for case let button as HoverButton in [refreshButton, home] { button.glassRadius = 14 }
         let nav = NavCapsule(backButton, forwardButton)
         // Find for the whole Mac, where Finder keeps its search field; the folder filter sits beside it.
         let find = SearchPill { [weak fm] in fm?.showSearch(nil) }
-        let row = UI.hstack([nav, GlassPane.group([refreshButton, home], spacing: 6, above: 1), crumbsClip, find, search], spacing: 6)
+        extract.isHidden = true
+        extract.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UI.hstack([nav, GlassPane.group([refreshButton, home], spacing: 6, above: 1), crumbsClip, extract, find, search], spacing: 6)
         row.setCustomSpacing(10, after: nav)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -57,21 +70,76 @@ final class BreadcrumbBar: NSVisualEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var debugCrumbs: [String] { crumbs.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title } }
+    /// The whole path, also what is folded away.
+    var debugCrumbs: [String] {
+        trail.isEmpty ? crumbs.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title } : trail.map(\.crumb.title)
+    }
+    #if DEBUG
+    /// What can be read in the bar, and whether the folder you are in is wholly in view.
+    var debugShownCrumbs: [String] { trail.filter { !$0.crumb.isHidden }.map(\.crumb.title) }
+    var debugLastInView: Bool {
+        layoutSubtreeIfNeeded()
+        guard let last = trail.last?.crumb else { return false }
+        return crumbsClip.bounds.insetBy(dx: -1, dy: -4).contains(last.convert(last.bounds, to: crumbsClip))
+    }
+    #endif
+
+    private static func chevron() -> NSImageView {
+        let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) ?? NSImage())
+        chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        chevron.contentTintColor = .tertiaryLabelColor
+        return chevron
+    }
+
+    /// Folds away folders in the middle until the one you are in fits.
+    private func fit() {
+        let room = crumbsClip.bounds.width
+        guard room > 0, trail.count > 1 else { return }
+        func width(_ v: NSView) -> CGFloat { ceil(v.intrinsicContentSize.width) + crumbs.spacing }
+        let widths = trail.map { width($0.crumb) + ($0.chevron.map(width) ?? 0) }
+        var total = widths.reduce(0, +)
+        var folded = Set<Int>()
+        // The disk stays longest, after the folder itself: it is where the path starts.
+        for i in Array(1..<(trail.count - 1)) + [0] where total > room {
+            if folded.isEmpty { total += 22 + crumbs.spacing + width(moreChevron) }
+            total -= widths[i]
+            folded.insert(i)
+        }
+        for (i, part) in trail.enumerated() {
+            part.crumb.isHidden = folded.contains(i)
+            part.chevron?.isHidden = folded.contains(i)
+        }
+        more.isHidden = folded.isEmpty
+        moreChevron.isHidden = folded.isEmpty || folded.contains(0)
+    }
+
+    @objc private func showHidden(_ sender: NSButton) {
+        let menu = NSMenu()
+        for part in trail where part.crumb.isHidden {
+            let item = NSMenuItem(title: part.crumb.title, action: #selector(openHidden(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = part.crumb.path
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
+    }
+
+    @objc private func openHidden(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { fm.navigate(to: path) }
+    }
 
     func update() {
         let tab = fm.activeTab
         backButton.isEnabled = !tab.back.isEmpty
         forwardButton.isEnabled = !tab.forward.isEmpty
         crumbs.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        trail = []
+        extract.isHidden = tab.archive == nil || tab.page != nil
         let pseudo: [String]? = fm.pageTitle ?? Tags.tag(fromPath: tab.path).map { ["Tags", $0] } ?? (tab.isTrash ? ["Trash"] : nil)
         if let pseudo {
             for (i, text) in pseudo.enumerated() {
                 if i > 0 {
-                    let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) ?? NSImage())
-                    chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-                    chevron.contentTintColor = .tertiaryLabelColor
-                    crumbs.addArrangedSubview(chevron)
+                    crumbs.addArrangedSubview(Self.chevron())
                 }
                 let last = i == pseudo.count - 1
                 crumbs.addArrangedSubview(UI.label(text, size: 13, weight: last ? .medium : .regular,
@@ -86,22 +154,41 @@ final class BreadcrumbBar: NSVisualEffectView {
             acc += "/" + comp
             parts.append((String(comp), acc))
         }
+        // An archive that was in another one: its copy lies deep in the caches, which is nobody's business.
+        if tab.path.hasPrefix(Packed.cache + "/") { parts.removeFirst(min(parts.count - 1, Packed.cache.split(separator: "/").count + 2)) }
         for (i, part) in parts.enumerated() {
-            if i > 0 {
-                let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) ?? NSImage())
-                chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-                chevron.contentTintColor = .tertiaryLabelColor
-                crumbs.addArrangedSubview(chevron)
-            }
-            let crumb = CrumbButton(title: part.0, path: part.1, last: i == parts.count - 1) { [weak fm] p in fm?.navigate(to: p) }
+            let chevron = i > 0 ? Self.chevron() : nil
+            if let chevron { crumbs.addArrangedSubview(chevron) }
+            let last = i == parts.count - 1
+            let crumb = CrumbButton(title: part.0, path: part.1, last: last) { [weak fm] p in fm?.navigate(to: p) }
+            // A name longer than the whole bar is shortened in its middle.
+            if last { crumb.setContentCompressionResistancePriority(.init(1), for: .horizontal) }
             crumbs.addArrangedSubview(crumb)
+            trail.append((crumb, chevron))
+            if i == 0, parts.count > 1 {
+                crumbs.addArrangedSubview(moreChevron)
+                crumbs.addArrangedSubview(more)
+            }
         }
+        more.isHidden = true
+        moreChevron.isHidden = true
+        fit()
+    }
+}
+
+/// The room the path has; says so when it changes.
+private final class CrumbsClip: NSView {
+    var onWidth: (CGFloat) -> Void = { _ in }
+    override func setFrameSize(_ size: NSSize) {
+        let changed = abs(size.width - frame.width) > 0.5
+        super.setFrameSize(size)
+        if changed { onWidth(size.width) }
     }
 }
 
 private final class CrumbButton: NSButton {
     private let go: (String) -> Void
-    private let path: String
+    let path: String
 
     init(title: String, path: String, last: Bool, go: @escaping (String) -> Void) {
         self.go = go
@@ -143,7 +230,7 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
     init(tone: Tone, width: CGFloat) {
         self.tone = tone
         expandedWidth = width
-        button = HoverButton(symbol: "line.3.horizontal.decrease", tooltip: "Filter this folder", target: nil, action: nil,
+        button = HoverButton(symbol: "line.3.horizontal.decrease", tooltip: "Filter: show only the items here whose names match", target: nil, action: nil,
                              size: 30, pointSize: 14)
         (button as? HoverButton)?.glassRadius = 14
         buttonBox = GlassPane.group([button])
@@ -151,7 +238,7 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
         translatesAutoresizingMaskIntoConstraints = false
         button.target = self
         button.action = #selector(expand)
-        field.placeholderString = "Filter…"
+        field.placeholderString = "Filter names here"
         field.font = .systemFont(ofSize: 11)
         field.controlSize = .small
         field.delegate = self

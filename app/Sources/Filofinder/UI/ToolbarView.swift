@@ -34,6 +34,7 @@ final class ToolbarView: DraggableBackgroundView {
     private var viewControls: NSStackView!
     private var listButton: NSButton!
     private var gridButton: NSButton!
+    private var columnsButton: NSButton!
     private var zoomOutButton: NSButton!
     private var zoomInButton: NSButton!
     private var textSmallerButton: NSButton!
@@ -104,6 +105,7 @@ final class ToolbarView: DraggableBackgroundView {
 
         listButton = b("list.bullet", "List View", #selector(FileManagerWindowController.setListView(_:)), toggle: true)
         gridButton = b("square.grid.2x2", "Grid View", #selector(FileManagerWindowController.setGridView(_:)), toggle: true)
+        columnsButton = b("rectangle.split.3x1", "Column View", #selector(FileManagerWindowController.setColumnView(_:)), toggle: true)
         zoomOutButton = b("minus.magnifyingglass", "Zoom Out", #selector(FileManagerWindowController.zoomOut(_:)))
         zoomInButton = b("plus.magnifyingglass", "Zoom In", #selector(FileManagerWindowController.zoomIn(_:)))
         pageLabel = UI.label("1/1", size: 10)
@@ -119,7 +121,7 @@ final class ToolbarView: DraggableBackgroundView {
         textSmallerButton = b("textformat.size.smaller", "Smaller Name Text (⌥⌘−)", #selector(FileManagerWindowController.textSmaller(_:)))
         textLargerButton = b("textformat.size.larger", "Larger Name Text (⌥⌘+)", #selector(FileManagerWindowController.textLarger(_:)))
         textGroup = UI.hstack([UI.separator(), textSmallerButton, textLargerButton])
-        viewControls = UI.hstack([listButton, gridButton, UI.separator(), zoomOutButton, zoomInButton,
+        viewControls = UI.hstack([listButton, gridButton, columnsButton, UI.separator(), zoomOutButton, zoomInButton,
                                   textGroup, pageGroup, zipGroup])
 
         fitWidth()
@@ -156,7 +158,7 @@ final class ToolbarView: DraggableBackgroundView {
         clusterLeading = cluster.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
         NSLayoutConstraint.activate([
             // Room for the window's close/minimise/zoom buttons.
-            left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 80),
+            left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TrafficLights.end),
             left.centerYAnchor.constraint(equalTo: centerYAnchor),
             trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -229,7 +231,8 @@ final class ToolbarView: DraggableBackgroundView {
         splitButton.isEnabled = true
         splitButton.state = fm.splitMode ? .on : .off
         splitButton.toolTip = fm.splitMode ? "Exit Split View (⌘M)" : "Split View (⌘M)"
-        (optionsButton as? HoverButton)?.tint = fm.showsHidden ? AppTheme.accent : nil
+        // Hidden files are being shown: a faint plate says something in there is switched on.
+        (optionsButton as? HoverButton)?.resting = fm.showsHidden ? 0.1 : 0
 
         cluster.tone = fm.splitMode ? fm.focused.tone : .left
         cluster.marked = fm.splitMode
@@ -240,11 +243,13 @@ final class ToolbarView: DraggableBackgroundView {
         multiButton.image = NSImage(systemSymbolName: fm.multiSelect ? "checkmark.square" : "square",
                                     accessibilityDescription: "Multi-select")
         multiButton.toolTip = fm.multiSelect ? "Disable multi-select (S)" : "Enable multi-select (S)"
-        newFolderButton.isEnabled = idle
+        // In an archive things can be copied out, and nothing can be changed.
+        let fixed = tab.archive != nil
+        newFolderButton.isEnabled = idle && !fixed
         for button: NSButton in [copyButton!, cutButton!, binActionButton!, deleteButton!] {
-            button.isEnabled = hasSel && idle
+            button.isEnabled = hasSel && idle && (!fixed || button === copyButton)
         }
-        pasteButton.isEnabled = fm.ops.canPaste && idle
+        pasteButton.isEnabled = fm.ops.canPaste && idle && !fixed
         undoButton.isEnabled = fm.ops.canUndo
         undoButton.toolTip = fm.ops.undoTitle.map { "Undo \($0) (⌘Z)" } ?? "Undo (⌘Z)"
         redoButton.isHidden = true // redo arrives later; no dead buttons in releases
@@ -252,6 +257,7 @@ final class ToolbarView: DraggableBackgroundView {
 
         listButton.state = fm.viewMode == .list ? .on : .off
         gridButton.state = fm.viewMode == .grid ? .on : .off
+        columnsButton.state = fm.viewMode == .columns ? .on : .off
         zoomOutButton.isEnabled = fm.zoom > FileManagerWindowController.zoomRange.lowerBound + 0.001
         zoomInButton.isEnabled = fm.zoom < FileManagerWindowController.zoomRange.upperBound - 0.001
         textSmallerButton.isEnabled = fm.textSize > FileManagerWindowController.textSizeRange.lowerBound
@@ -260,11 +266,10 @@ final class ToolbarView: DraggableBackgroundView {
         previewGroup.isHidden = fm.splitMode
         previewCapsule.isHidden = fm.splitMode
         previewButton.state = fm.showPreview ? .on : .off
-        (previewButton as? HoverButton)?.tint = fm.showPreview ? AppTheme.accent : nil
         previewButton.image = NSImage(systemSymbolName: "sidebar.right",
                                       accessibilityDescription: "Preview")
         previewButton.toolTip = fm.showPreview ? "Hide Preview Pane" : "Show Preview Pane"
-        createZipButton.isEnabled = hasSel && idle
+        createZipButton.isEnabled = hasSel && idle && !fixed
         // Shown only while an update is waiting for the user's decision.
         updateButton.isHidden = Updater.shared.pendingVersion == nil
         updateButton.toolTip = Updater.shared.pendingVersion.map { "FiloFinder \($0) is available. Click to see what changed." }
@@ -351,6 +356,7 @@ final class ToolbarView: DraggableBackgroundView {
         menu.addItem(.separator())
         item("Grid", #selector(FM.setGridView(_:)), on: fm.viewMode == .grid, key: "2")
         item("List", #selector(FM.setListView(_:)), on: fm.viewMode == .list, key: "1")
+        item("Columns", #selector(FM.setColumnView(_:)), on: fm.viewMode == .columns, key: "3")
         menu.addItem(.separator())
         let sort = NSMenu()
         for (tag, field) in SortField.allCases.enumerated() {

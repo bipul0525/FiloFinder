@@ -36,14 +36,12 @@ final class FilePanel: NSView {
         backdrop.onChange = { [weak self] on in self?.backdropChanged(on) }
         glassTint.wantsLayer = true
         NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in self?.applyBackground() }
-        for v in [glassTint, backdrop, gridScroll, listScroll] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
+        for v in [glassTint, backdrop, gridScroll] as [NSView] {
             addSubview(v)
-            NSLayoutConstraint.activate([
-                v.leadingAnchor.constraint(equalTo: leadingAnchor), v.trailingAnchor.constraint(equalTo: trailingAnchor),
-                v.topAnchor.constraint(equalTo: topAnchor), v.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
+            pin(v)
         }
+        addSubview(listScroll)
+        listPins = pin(listScroll)
         addSubview(emptyLabel)
         addSubview(spinner)
         accessView.translatesAutoresizingMaskIntoConstraints = false
@@ -60,6 +58,8 @@ final class FilePanel: NSView {
         // leave too few columns and empty space beside them.
         gridScroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(gridAreaResized), name: NSView.frameDidChangeNotification, object: gridScroll.contentView)
+        listScroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(listAreaResized), name: NSView.frameDidChangeNotification, object: listScroll.contentView)
         grid.onBoxSelect = { [weak self] info in self?.boxSelect(info, from: self?.grid) }
         list.onBoxSelect = { [weak self] info in self?.boxSelect(info, from: self?.list) }
         NSLayoutConstraint.activate([
@@ -79,6 +79,102 @@ final class FilePanel: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(tagColorsLoaded(_:)), name: Tags.colorsLoaded, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(iconsLoaded(_:)), name: Icons.loaded, object: nil)
     }
+
+    @discardableResult
+    private func pin(_ v: NSView) -> [NSLayoutConstraint] {
+        v.translatesAutoresizingMaskIntoConstraints = false
+        let c = [v.leadingAnchor.constraint(equalTo: leadingAnchor), v.trailingAnchor.constraint(equalTo: trailingAnchor),
+                 v.topAnchor.constraint(equalTo: topAnchor), v.bottomAnchor.constraint(equalTo: bottomAnchor)]
+        NSLayoutConstraint.activate(c)
+        return c
+    }
+
+    // MARK: Column view
+
+    /// The list's place when it fills the panel; in column view it is one of the columns.
+    private var listPins: [NSLayoutConstraint] = []
+    /// Built the first time column view is used.
+    private var columns: ColumnsView?
+    private var inColumns: Bool { columns.map { listScroll.isDescendant(of: $0) } ?? false }
+    private var listHeader: NSTableHeaderView?
+    var shownTab: Tab { tab }
+    static func columnRowHeight(_ textSize: CGFloat) -> CGFloat { max(24, (ListCell.nameSize(textSize) * 1.4).rounded() + 8) }
+    /// The background the columns paint, clear when a picture or glass shows behind them.
+    var columnFill: NSColor { backdropOn || AppTheme.isStyled ? .clear : .controlBackgroundColor }
+
+    /// Moves the list into the columns, or back to filling the panel.
+    private func arrangeList() {
+        let wanted = fm.viewMode == .columns
+        columns?.isHidden = !wanted
+        guard wanted != inColumns else { return }
+        if wanted {
+            let c = columns ?? {
+                let c = ColumnsView(fm: fm, panel: self)
+                addSubview(c, positioned: .above, relativeTo: gridScroll)
+                pin(c)
+                columns = c
+                return c
+            }()
+            c.isHidden = false
+            listHeader = list.headerView
+            list.headerView = nil
+            NSLayoutConstraint.deactivate(listPins)
+            listScroll.translatesAutoresizingMaskIntoConstraints = true
+            c.adopt(listScroll)
+            layoutSubtreeIfNeeded()
+        } else {
+            listScroll.removeFromSuperview()
+            addSubview(listScroll, positioned: .above, relativeTo: gridScroll)
+            listPins = pin(listScroll)
+            list.headerView = listHeader
+            list.tableColumn(withIdentifier: .init("name"))?.width = 380
+            columns?.empty()
+            list.sizeToFit()
+        }
+        // Row views carry what the other view drew.
+        list.reloadData()
+    }
+
+    func fitNameColumn(to width: CGFloat) {
+        guard inColumns, let c = list.tableColumn(withIdentifier: .init("name")) else { return }
+        let w = max(width - (fm.multiSelect ? 28 : 0) - 6, 50)
+        if abs(c.width - w) > 0.5 { c.width = w }
+    }
+
+    func columnsTakeScroll(_ event: NSEvent) -> Bool { inColumns && columns?.takesScroll(event) == true }
+    func stepColumn(into: Bool) -> Bool { inColumns && columns?.step(into: into) == true }
+
+    /// A name cell of the list or of a column beside it.
+    func fill(_ cell: ListCell, entry: EntryRow, path: String, inArchive: Bool) {
+        cell.nameFontSize = ListCell.nameSize(fm.textSize)
+        cell.path = path
+        cell.tagColors = Tags.colorsFor(path)
+        let icon = !inArchive && fm.loadsThumbnails(for: tab) ? Icons.icon(for: entry, path: path, pixels: 36) : Icons.icon(for: entry)
+        cell.setName(displayName(entry, path: path), icon: icon, hidden: entry.hidden || fm.isCut(path))
+        cell.setLeaving(fm.isLeaving(path))
+        cell.setLeads(fm.viewMode == .columns && (entry.kind == .folder || !inArchive && Packed.opensLikeFolder && Packed.isArchive(path)))
+    }
+    #if DEBUG
+    var debugColumns: ColumnsView? { inColumns ? columns : nil }
+    #endif
+
+    /// The list always shows all its columns: the name takes what the others leave. AppKit's own
+    /// resizing keeps the first width when the window opens small, and Size ends up out of sight.
+    @objc private func listAreaResized() {
+        guard !inColumns, let name = list.tableColumn(withIdentifier: .init("name")) else { return }
+        let width = listScroll.contentView.bounds.width
+        guard width > 0, let last = list.tableColumns.lastIndex(where: { !$0.isHidden }) else { return }
+        // Where the last column ends, as drawn: the table adds margins of its own.
+        let room = max((name.width + width - list.rect(ofColumn: last).maxX).rounded(.down), 100)
+        if abs(name.width - room) > 0.5 { name.width = room }
+    }
+    #if DEBUG
+    /// How far the last column reaches past the list's edge (0 when everything is in view).
+    var debugListOverhang: CGFloat {
+        let last = list.tableColumns.lastIndex { !$0.isHidden } ?? 0
+        return max(0, list.rect(ofColumn: last).maxX - listScroll.contentView.bounds.width)
+    }
+    #endif
 
     @objc private func gridAreaResized() {
         if abs(gridScroll.contentView.bounds.width - layout.preparedWidth) > 0.5 { layout.invalidateLayout() }
@@ -121,6 +217,7 @@ final class FilePanel: NSView {
         gridScroll.drawsBackground = !on
         listScroll.drawsBackground = !on
         list.backgroundColor = fill
+        columns?.paint(fill)
         gridScroll.needsDisplay = true
         listScroll.needsDisplay = true
     }
@@ -129,6 +226,7 @@ final class FilePanel: NSView {
     /// on the rows that are on screen.
     @objc private func iconsLoaded(_ note: Notification) {
         guard let paths = note.object as? Set<String> else { return }
+        if inColumns { columns?.repaint() }
         if fm.viewMode == .grid {
             for case let tile as GridTile in grid.visibleItems() where paths.contains(tile.path) { tile.iconLoaded() }
         } else {
@@ -150,6 +248,7 @@ final class FilePanel: NSView {
     /// cache when they scroll in).
     @objc private func tagColorsLoaded(_ note: Notification) {
         guard let paths = note.object as? Set<String> else { return }
+        if inColumns { columns?.repaint() }
         if fm.viewMode == .grid {
             for case let tile as GridTile in grid.visibleItems() where paths.contains(tile.path) {
                 tile.setTagColors(Tags.colorsFor(tile.path))
@@ -181,7 +280,7 @@ final class FilePanel: NSView {
         grid.register(GridTile.self, forItemWithIdentifier: GridTile.id)
         grid.fm = fm
         grid.side = side
-        grid.registerForDraggedTypes([.fileURL])
+        grid.registerForDraggedTypes([.fileURL, Packed.pasteboardType])
         grid.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         grid.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
         gridScroll.documentView = grid
@@ -191,11 +290,14 @@ final class FilePanel: NSView {
         gridScroll.automaticallyAdjustsContentInsets = false
     }
 
+    /// The sizes stand clear of the Preview tab at the window's edge.
+    static let sizeInset: CGFloat = 20
+
     private func buildList() {
         let columns: [(String, String, CGFloat, SortField?)] = [
             ("check", "", 22, nil), ("name", "Name", 380, .name), ("modified", "Date Modified", 150, .modified),
             ("added", "Date Added", 150, .added), ("created", "Date Created", 150, .created),
-            ("type", "Kind", 70, .kind), ("size", "Size", 80, .size),
+            ("type", "Kind", 70, .kind), ("size", "Size", 80 + Self.sizeInset, .size),
         ]
         for (id, title, width, field) in columns {
             let c = NSTableColumn(identifier: .init(id))
@@ -203,6 +305,12 @@ final class FilePanel: NSView {
             c.width = width
             if id == "check" { c.minWidth = 22; c.maxWidth = 22 } else { c.minWidth = 50 }
             if id == "type" || id == "size" { c.headerCell.alignment = .right }
+            if id == "size" {
+                let edge = NSMutableParagraphStyle()
+                edge.alignment = .right
+                edge.tailIndent = -Self.sizeInset
+                c.headerCell.attributedStringValue = NSAttributedString(string: title, attributes: [.paragraphStyle: edge, .font: c.headerCell.font ?? .systemFont(ofSize: 11), .foregroundColor: NSColor.headerTextColor])
+            }
             if let field { c.sortDescriptorPrototype = NSSortDescriptor(key: field.key, ascending: !field.startsDescending) }
             c.isHidden = FilePanel.hiddenColumns.contains(id)
             list.addTableColumn(c)
@@ -219,7 +327,7 @@ final class FilePanel: NSView {
         list.doubleAction = #selector(FileManagerWindowController.openClicked(_:))
         list.fm = fm
         list.side = side
-        list.registerForDraggedTypes([.fileURL])
+        list.registerForDraggedTypes([.fileURL, Packed.pasteboardType])
         list.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
         list.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
         list.draggingDestinationFeedbackStyle = .regular
@@ -243,7 +351,7 @@ final class FilePanel: NSView {
     /// Column visibility and the header's sort arrow for the folder shown.
     private func syncColumns() {
         for (id, _) in Self.optionalColumns {
-            list.tableColumn(withIdentifier: .init(id))?.isHidden = Self.hiddenColumns.contains(id)
+            list.tableColumn(withIdentifier: .init(id))?.isHidden = Self.hiddenColumns.contains(id) || fm.viewMode == .columns
         }
         let sort = fm.sort(for: tab)
         let wanted = [NSSortDescriptor(key: sort.field.key, ascending: !sort.descending)]
@@ -252,6 +360,7 @@ final class FilePanel: NSView {
             list.sortDescriptors = wanted
             settingSortIndicator = false
         }
+        listAreaResized()
     }
 
     // MARK: - Updates
@@ -262,9 +371,12 @@ final class FilePanel: NSView {
         layout.zoom = fm.zoom
         layout.labelSize = fm.textSize
         // List rows grow with the name size (captools default: 36 pt at 12 pt text).
-        list.rowHeight = max(28, (ListCell.nameSize(fm.textSize) * 1.4).rounded() + 20)
+        let columnView = fm.viewMode == .columns
+        arrangeList()
+        if columnView { columns?.willReload() }
+        list.rowHeight = columnView ? Self.columnRowHeight(fm.textSize) : max(28, (ListCell.nameSize(fm.textSize) * 1.4).rounded() + 20)
         gridScroll.isHidden = fm.viewMode != .grid
-        listScroll.isHidden = fm.viewMode != .list
+        listScroll.isHidden = fm.viewMode == .grid
         list.tableColumn(withIdentifier: .init("check"))?.isHidden = !fm.multiSelect
         syncColumns()
         if tab.loading && tab.listing == nil { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
@@ -275,10 +387,11 @@ final class FilePanel: NSView {
             list.reloadData()
         }
         let empty = tab.listing != nil && tab.rows.isEmpty
-        emptyLabel.stringValue = tab.query.isEmpty ? "This folder is empty" : "No matching files"
+        emptyLabel.stringValue = tab.query.isEmpty ? "This folder is empty" : "No name in this folder matches the filter"
         emptyLabel.isHidden = !empty || tab.accessDenied
         accessView.isHidden = !tab.accessDenied
         if tab.accessDenied { accessView.show(for: tab) }
+        if columnView { columns?.update() }
         applySelection()
         scrolled()
         list.updateHover()
@@ -304,6 +417,16 @@ final class FilePanel: NSView {
     /// This pane gained or lost focus: only the toolbar's page label depends on it.
     func focusChanged() { scrolled() }
 
+    #if DEBUG
+    /// Test hook: the names on screen that are marked as on their way out.
+    var debugLeaving: [String] {
+        if fm.viewMode == .grid { return grid.visibleItems().compactMap { ($0 as? GridTile).flatMap { $0.debugLeaving ? ($0.path as NSString).lastPathComponent : nil } } }
+        let r = list.rows(in: list.visibleRect), column = list.column(withIdentifier: .init("name"))
+        guard column >= 0 else { return [] }
+        return (r.location..<NSMaxRange(r)).compactMap { (list.view(atColumn: column, row: $0, makeIfNecessary: false) as? ListCell).flatMap { $0.debugLeaving ? ($0.path as NSString).lastPathComponent : nil } }
+    }
+    #endif
+
     /// Repaints visible cells (e.g. after cut marks changed).
     func reloadVisible() {
         if fm.viewMode == .grid {
@@ -319,7 +442,8 @@ final class FilePanel: NSView {
     func scrollToTop() {
         // The top is above zero when the scroll view has an inset (the list's
         // column header); scrolling to zero would hide the first row under it.
-        for scroll in [gridScroll, listScroll] {
+        // The columns look after their own.
+        for scroll in inColumns ? [gridScroll] : [gridScroll, listScroll] {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentView.contentInsets.top))
         }
         gridScroll.reflectScrolledClipView(gridScroll.contentView)
@@ -343,6 +467,7 @@ final class FilePanel: NSView {
             grid.selectionIndexPaths = Set(indexes.map { IndexPath(item: $0, section: 0) })
         } else {
             list.selectRowIndexes(indexes, byExtendingSelection: false)
+            if inColumns { columns?.selectionChanged() }
         }
     }
 
@@ -384,6 +509,7 @@ final class FilePanel: NSView {
         guard !syncingSelection else { return }
         let tab = self.tab
         tab.selection = Set(selectedIndexes().compactMap { tab.row($0)?.name })
+        if inColumns { columns?.selectionChanged() }
         fm.focus(side)
         fm.selectionDidChange()
     }
@@ -393,7 +519,7 @@ final class FilePanel: NSView {
     /// Where a drop lands: the folder under the cursor if it accepts the
     /// files, otherwise the current folder.
     fileprivate func dropTarget(folderAt index: Int?, info: NSDraggingInfo) -> (item: Int?, dest: String, operation: NSDragOperation) {
-        if tab.isVirtual && index == nil { return (nil, tab.path, []) } // tag views aren't folders
+        if tab.isVirtual && index == nil || tab.archive != nil { return (nil, tab.path, []) } // tag views aren't folders, and archives stay as they are
         if let index, let folder = folderPath(at: index) {
             let op = DragDrop.operation(for: info, into: folder)
             if !op.isEmpty {
@@ -435,13 +561,14 @@ final class FilePanel: NSView {
         return DragDrop.perform(info, into: target.dest, fm: fm)
     }
 
-    fileprivate func fileURL(at index: Int) -> NSURL? {
+    fileprivate func dragItem(at index: Int) -> NSPasteboardWriting? {
         guard let e = tab.row(index) else { return nil }
+        if tab.archive != nil { return Packed.Dragged(tab.fullPath(e.name), isFolder: e.kind == .folder) }
         return URL(fileURLWithPath: tab.fullPath(e.name)) as NSURL
     }
 
     /// Path of the folder at `index` (folders and links to folders), else nil.
-    fileprivate func folderPath(at index: Int) -> String? {
+    func folderPath(at index: Int) -> String? {
         guard index >= 0, let e = tab.row(index) else { return nil }
         let path = tab.fullPath(e.name)
         if e.kind == .folder { return path }
@@ -474,8 +601,9 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
         if let entry = tab.row(indexPath.item) {
             tile.labelSize = fm.textSize
             tile.configure(entry: entry, path: tab.fullPath(entry.name), cell: layout.cellWidth,
-                           previewing: fm.previewName == entry.name, readsDisk: fm.loadsThumbnails(for: tab))
+                           previewing: fm.previewName == entry.name, readsDisk: fm.loadsThumbnails(for: tab), packed: tab.archive != nil)
             if fm.isCut(tab.fullPath(entry.name)) { tile.view.alphaValue = 0.45 }
+            tile.setLeaving(fm.isLeaving(tab.fullPath(entry.name)))
             let name = entry.name
             tile.onPlay = { [weak self] in
                 guard let self else { return }
@@ -499,7 +627,7 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        fileURL(at: indexPath.item)
+        dragItem(at: indexPath.item)
     }
 
     // Drop target: onto a folder tile = into that folder; elsewhere = this folder.
@@ -542,12 +670,7 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
         case "check":
             cell.setCheck(tableView.isRowSelected(index))
         case "name":
-            let path = tab.fullPath(entry.name)
-            cell.nameFontSize = ListCell.nameSize(fm.textSize)
-            cell.path = path
-            cell.tagColors = Tags.colorsFor(path)
-            let icon = fm.loadsThumbnails(for: tab) ? Icons.icon(for: entry, path: path, pixels: 36) : Icons.icon(for: entry)
-            cell.setName(displayName(entry, path: path), icon: icon, hidden: entry.hidden || fm.isCut(path))
+            fill(cell, entry: entry, path: tab.fullPath(entry.name), inArchive: tab.archive != nil)
         case "type":
             cell.setText(entry.kind == .folder ? "Folder" : (entry.name as NSString).pathExtension.uppercased())
         case "modified":
@@ -566,6 +689,7 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
         // Reused, like cells: scrolling a big folder creates no new row views.
         let rv = tableView.makeView(withIdentifier: ListRowView.id, owner: self) as? ListRowView ?? ListRowView()
         rv.identifier = ListRowView.id
+        rv.lined = fm.viewMode == .list
         rv.previewing = tab.row(row)?.name == fm.previewName
         rv.hovered = row == list.hoveredRow
         return rv
@@ -592,7 +716,7 @@ extension FilePanel: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        fileURL(at: row)
+        dragItem(at: row)
     }
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
@@ -703,6 +827,7 @@ final class ListTableView: NSTableView {
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) { fm?.zoomBy(event.scrollingDeltaY > 0 ? 0.1 : -0.1); return }
+        if (delegate as? FilePanel)?.columnsTakeScroll(event) == true { return }
         super.scrollWheel(with: event)
     }
 
@@ -748,12 +873,22 @@ final class GridCollectionView: NSCollectionView {
     override func mouseMoved(with event: NSEvent) { updateHover() }
     override func mouseExited(with event: NSEvent) { setHoveredItem(-1) }
 
+    /// Called while scrolling, so never `item(at:)` for a tile that may not be made yet: asked for
+    /// in the middle of a scroll, the collection view then leaves that tile out and there is a hole.
     func updateHover() {
-        // Asked of the layout, not the collection view: right after a
-        // scroll the tile under the pointer may not have been created yet.
-        setHoveredItem(pointerLocation(in: self).flatMap { point in
-            (collectionViewLayout as? CaptoolsGridLayout)?.item(at: point).flatMap { isOnItem(point) ? $0 : nil }
-        } ?? -1)
+        let point = pointerLocation(in: self)
+        let under = point.flatMap { (collectionViewLayout as? CaptoolsGridLayout)?.item(at: $0) }
+        let on = point.map(isOnItem) ?? false
+        setHoveredItem(on ? under ?? -1 : -1)
+        // After a long scroll the tile under the pointer is made and laid out a moment later, and
+        // only the tile knows whether the pointer is on the icon or beside it: look once more then.
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(lookAgain), object: nil)
+        if under != nil, !on { perform(#selector(lookAgain), with: nil, afterDelay: 0.08, inModes: [.common]) }
+    }
+
+    @objc private func lookAgain() {
+        guard let point = pointerLocation(in: self), isOnItem(point) else { return }
+        updateHover()
     }
 
     /// A tile is wider than what it shows. Only the icon and the name count as the item, as in
@@ -1077,6 +1212,28 @@ final class GridTile: NSCollectionViewItem {
         playMark.isHidden = false
     }
 
+    /// On its way out (to the Trash, to another folder): faded, with a turning wheel on it.
+    func setLeaving(_ on: Bool) {
+        guard on || wheel != nil else { return }
+        thumb.alphaValue = on ? 0.3 : 1
+        name.alphaValue = on ? 0.5 : 1
+        if on {
+            let w = wheel ?? LeavingWheel()
+            let side: CGFloat = min(max((thumbAreaHeight * 0.36).rounded(), 22), 34)
+            w.frame = NSRect(x: ((view.bounds.width - side) / 2).rounded(), y: ((thumbAreaHeight - side) / 2).rounded(), width: side, height: side)
+            if w.superview == nil { thumbBox.addSubview(w) }
+            wheel = w
+            playMark.isHidden = true
+        } else {
+            wheel?.removeFromSuperview()
+            wheel = nil
+        }
+    }
+    private var wheel: LeavingWheel?
+    #if DEBUG
+    var debugLeaving: Bool { wheel != nil }
+    #endif
+
     var showsPlayMark: Bool { !playMark.isHidden }
     var hasPlayback: Bool { playMark.playing || playMark.fraction > 0 }
 
@@ -1123,7 +1280,7 @@ final class GridTile: NSCollectionViewItem {
 
     /// `readsDisk` false (network drive, thumbnails off): type icons only,
     /// nothing is read from the file or its folder.
-    func configure(entry: EntryRow, path: String, cell: CGFloat, previewing: Bool, readsDisk: Bool = true) {
+    func configure(entry: EntryRow, path: String, cell: CGFloat, previewing: Bool, readsDisk: Bool = true, packed: Bool = false) {
         showsOwnIcon = false
         if name.font?.pointSize != labelSize { name.font = .systemFont(ofSize: labelSize) }
         op?.cancel()
@@ -1156,7 +1313,15 @@ final class GridTile: NSCollectionViewItem {
         }
         if !readsDisk {
             thumb.image = Icons.icon(for: entry)
-            setThumbSize(cell * (entry.kind == .folder ? 0.46 : entry.kind == .package ? 0.5 : 0.34))
+            setThumbSize(cell * (entry.kind == .folder ? (AppTheme.isStyled ? 0.85 : 0.46) : entry.kind == .package ? 0.5 : 0.34))
+            // Pictures in an archive are shown too: they come out of it one by one, as they scroll by.
+            if packed, entry.kind == .file, isImageName(name: entry.name) {
+                op = ThumbnailLoader.shared.load(path, pixels: Int(cell * scale)) { [weak self] image in
+                    guard let self, self.path == path, let image else { return }
+                    self.thumb.image = image
+                    self.setThumbSize(nil)
+                }
+            }
         } else if entry.kind == .file, isImageName(name: entry.name) {
             let px = Int(cell * scale)
             thumb.image = Icons.icon(for: entry)
@@ -1222,8 +1387,7 @@ final class GridTile: NSCollectionViewItem {
                                                 alignment: .center)
         if AppTheme.isStyled {
             // Night Glass and Filo: names a little smaller, regular weight. What is selected looks as it does
-            // in Finder (below): a soft backdrop behind the icon, and the name on the Mac's own accent colour (coral in Filo).
-            name.layer?.backgroundColor = selected ? (AppTheme.isFilo ? Filo.coral : .controlAccentColor).cgColor : NSColor.clear.cgColor
+            // in Finder (below): a soft backdrop behind the icon, and the name on the theme's colour.
             name.attributedStringValue = Tags.label(displayText, colors: tagColors, font: .systemFont(ofSize: labelSize - 2),
                                                     textColor: selected ? .white : .labelColor, alignment: .center)
         }
@@ -1236,10 +1400,10 @@ final class GridTile: NSCollectionViewItem {
         let fill: NSColor
         if highlightState == .asDropTarget {
             fill = accent.withAlphaComponent(0.3)
-        } else if previewing {
-            fill = Tone.preview.color.withAlphaComponent(0.25)
         } else if selected {
             fill = NSColor.labelColor.withAlphaComponent(0.14)
+        } else if previewing {
+            fill = NSColor.labelColor.withAlphaComponent(0.09)
         } else if hovered {
             fill = NSColor.labelColor.withAlphaComponent(0.06)
         } else {
@@ -1356,12 +1520,76 @@ final class TileView: NSView {
     }
 }
 
+/// The turning wheel on a file that is on its way out: a ring with an opening, in the accent colour.
+final class LeavingWheel: PassiveView {
+    private let track = CAShapeLayer()
+    private let arc = CAShapeLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for l in [track, arc] {
+            l.fillColor = nil
+            l.lineCap = .round
+            layer?.addSublayer(l)
+        }
+        setAccessibilityLabel("On its way out")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        track.strokeColor = NSColor.labelColor.withAlphaComponent(0.2).cgColor
+        arc.strokeColor = AppTheme.gauge.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let line = max(2, bounds.width / 10), r = bounds.insetBy(dx: line / 2 + 0.5, dy: line / 2 + 0.5)
+        for l in [track, arc] {
+            l.frame = bounds
+            l.path = CGPath(ellipseIn: r, transform: nil)
+            l.lineWidth = line
+        }
+        arc.strokeEnd = 0.3
+        guard arc.animation(forKey: "turn") == nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        turn.toValue = -2 * Double.pi
+        turn.duration = 0.85
+        turn.repeatCount = .infinity
+        arc.add(turn, forKey: "turn")
+    }
+}
+
 // MARK: - List cells
 
 final class ListCell: NSTableCellView {
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
     private let check = NSImageView()
+    private lazy var nameEnd = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+    /// Column view: the mark on what opens in the next column.
+    private var leads: NSImageView?
+    private static let leadsImage = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+
+    func setLeads(_ on: Bool) {
+        guard on || leads != nil else { return }
+        if on, leads == nil {
+            let v = NSImageView(image: Self.leadsImage ?? NSImage())
+            v.contentTintColor = .tertiaryLabelColor
+            v.unregisterDraggedTypes()
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+            NSLayoutConstraint.activate([v.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8), v.centerYAnchor.constraint(equalTo: centerYAnchor)])
+            leads = v
+        }
+        leads?.isHidden = !on
+        nameEnd.constant = on ? -20 : -4
+    }
 
     init(id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -1389,7 +1617,7 @@ final class ListCell: NSTableCellView {
                 icon.centerYAnchor.constraint(equalTo: centerYAnchor),
                 icon.widthAnchor.constraint(equalToConstant: 18), icon.heightAnchor.constraint(equalToConstant: 18),
                 label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                nameEnd,
                 label.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
         default:
@@ -1399,7 +1627,7 @@ final class ListCell: NSTableCellView {
             addSubview(label)
             NSLayoutConstraint.activate([
                 label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: identifier?.rawValue == "size" ? -6 - FilePanel.sizeInset : -6),
                 label.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
         }
@@ -1427,6 +1655,28 @@ final class ListCell: NSTableCellView {
         icon.image = image
         alphaValue = hidden ? 0.55 : 1
     }
+
+    /// On its way out (to the Trash, to another folder): the wheel turns where its icon was.
+    func setLeaving(_ on: Bool) {
+        guard on || wheel != nil else { return }
+        icon.isHidden = on
+        label.alphaValue = on ? 0.5 : 1
+        if on, wheel == nil {
+            let w = LeavingWheel()
+            w.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(w)
+            NSLayoutConstraint.activate([w.centerXAnchor.constraint(equalTo: icon.centerXAnchor), w.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+                                         w.widthAnchor.constraint(equalToConstant: 16), w.heightAnchor.constraint(equalToConstant: 16)])
+            wheel = w
+        } else if !on {
+            wheel?.removeFromSuperview()
+            wheel = nil
+        }
+    }
+    private var wheel: LeavingWheel?
+    #if DEBUG
+    var debugLeaving: Bool { wheel != nil }
+    #endif
 
     /// The item's own icon, which arrived after the row was drawn.
     func setIcon(_ image: NSImage) { icon.image = image }
@@ -1459,29 +1709,45 @@ final class ListRowView: NSTableRowView {
         didSet { if hovered != oldValue { needsDisplay = true } }
     }
 
+    /// The way to the open folder, in the columns above it: marked, but not the selection.
+    var quiet = false
+    /// A line between rows (not in the columns).
+    var lined = true { didSet { if lined != oldValue { needsDisplay = true } } }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         hovered = false
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let accent = previewing ? Tone.preview.color : AppTheme.accent
-        accent.withAlphaComponent(0.16).setFill()
-        bounds.fill()
-        accent.setFill()
-        NSRect(x: 0, y: 0, width: 4, height: bounds.height).fill()
+        if quiet {
+            NSColor.labelColor.withAlphaComponent(0.1).setFill()
+            bounds.fill()
+            return
+        }
+        // Rows selected one under the other read as one block, rounded at its ends.
+        let r: CGFloat = 6, box = bounds.insetBy(dx: 5, dy: 0)
+        var tall = box
+        if isPreviousRowSelected { tall.origin.y -= r; tall.size.height += r }
+        if isNextRowSelected { tall.size.height += r }
+        NSGraphicsContext.saveGraphicsState()
+        bounds.clip()
+        AppTheme.accent.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: tall, xRadius: r, yRadius: r).fill()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         if previewing && !isSelected {
-            Tone.preview.color.withAlphaComponent(0.1).setFill()
+            NSColor.labelColor.withAlphaComponent(0.09).setFill()
             bounds.fill()
         } else if hovered && !isSelected {
             NSColor.labelColor.withAlphaComponent(0.06).setFill()
             bounds.fill()
         }
-        (AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.1) : NSColor.separatorColor.withAlphaComponent(0.4)).setFill()
+        guard lined else { return }
+        (AppTheme.isFilo ? Filo.ink.withAlphaComponent(0.1) : NSColor.labelColor.withAlphaComponent(0.08)).setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
     }
 

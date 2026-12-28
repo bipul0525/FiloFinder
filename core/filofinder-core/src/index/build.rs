@@ -10,10 +10,7 @@ use std::time::Instant;
 
 use super::format::*;
 use crate::bulk::{Detail, read_dir_bulk};
-use crate::listing::{Kind, RawEntry, UF_HIDDEN, is_package};
-
-/// `SF_DATALESS` from <sys/stat.h>: the contents are not on this Mac.
-const SF_DATALESS: u32 = 0x4000_0000;
+use crate::listing::{Kind, RawEntry, SF_DATALESS, UF_HIDDEN, is_package};
 
 pub(crate) const NO_CHILD: u32 = u32::MAX;
 /// The folder should be looked into; the caller gives it a token.
@@ -74,6 +71,14 @@ impl ScanCtx {
             }
         }
         ScanCtx { allowed_devs, exclude, clones: Mutex::new(HashSet::new()) }
+    }
+
+    /// Whether `root` is still the volume this walk began on. When a drive
+    /// is pulled out, an empty folder can be left where it was: that is not
+    /// a drive from which everything was deleted.
+    pub fn still_there(&self, root: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(root).is_ok_and(|m| self.allowed_devs.first() == Some(&(m.dev() as i32)))
     }
 
     /// Space on disk to count for one file.

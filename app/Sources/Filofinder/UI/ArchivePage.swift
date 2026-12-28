@@ -4,17 +4,27 @@ import AppKit
 /// archived item.
 final class ArchiveCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("archive")
-    let check = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let check = Tick(checkboxWithTitle: "", target: nil, action: nil)
     private let icon = NSImageView()
     private let name = UI.label("", size: 13, color: .labelColor)
     private let place = UI.label("", size: 10.5, color: .secondaryLabelColor)
     private let size = UI.label("", size: 12, color: .labelColor)
     private let when = UI.label("", size: 10.5, color: .tertiaryLabelColor)
     var onToggle: (Bool) -> Void = { _ in }
+    /// Opens and closes the list of what an item is made of.
+    private let chevron = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Show what is in it") ?? NSImage(), target: nil, action: nil)
+    var onExpand: () -> Void = {}
+    private var indent: CGFloat = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         identifier = Self.id
+        chevron.isBordered = false
+        chevron.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.target = self
+        chevron.action = #selector(expandClicked)
+        addSubview(chevron)
         size.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         size.alignment = .right
         when.alignment = .right
@@ -30,9 +40,21 @@ final class ArchiveCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func toggled() { onToggle(check.state == .on) }
+    // Partly ticked: a click ticks all of it.
+    @objc private func toggled() {
+        if check.state == .mixed { check.state = .on }
+        onToggle(check.state == .on)
+    }
+    @objc private func expandClicked() { onExpand() }
 
-    func configure(name: String, isFolder: Bool, place: String, size: Int64, when: String, checked: Bool?, dimmed: Bool) {
+    /// `open`: whether the list under it is showing; nil when it has none. `part`: a line of such a list.
+    func configure(name: String, isFolder: Bool, place: String, size: Int64, when: String, checked: Bool?, dimmed: Bool,
+                   partly: Bool = false, open: Bool? = nil, part: Bool = false, room: Bool = false) {
+        indent = part ? 48 : room ? 20 : 0
+        chevron.isHidden = open == nil
+        chevron.image = NSImage(systemSymbolName: open == true ? "chevron.down" : "chevron.right", accessibilityDescription: open == true ? "Hide what is in it" : "Show what is in it")
+        self.name.font = .systemFont(ofSize: part ? 12 : 13)
+        toolTip = part ? place : nil
         let entry = EntryRow(name: name, kind: isFolder ? .folder : .file, size: UInt64(max(0, size)), modifiedMs: 0, createdMs: 0, addedMs: 0,
                              hidden: false, sizeKnown: true)
         icon.image = Icons.icon(for: entry)
@@ -41,7 +63,8 @@ final class ArchiveCell: NSTableCellView {
         self.size.stringValue = Storage.text(size)
         self.when.stringValue = when
         check.isHidden = checked == nil
-        check.state = checked == true ? .on : .off
+        check.allowsMixedState = partly
+        check.state = partly ? .mixed : checked == true ? .on : .off
         alphaValue = dimmed ? 0.55 : 1
         needsLayout = true
     }
@@ -49,7 +72,8 @@ final class ArchiveCell: NSTableCellView {
     override func layout() {
         super.layout()
         let b = bounds
-        var x: CGFloat = 14
+        var x: CGFloat = 14 + indent
+        chevron.frame = NSRect(x: 10, y: (b.height - 20) / 2, width: 20, height: 20)
         if !check.isHidden {
             check.frame = NSRect(x: x, y: (b.height - 18) / 2, width: 18, height: 18)
             x += 26
@@ -58,11 +82,48 @@ final class ArchiveCell: NSTableCellView {
         x += 34
         let right = b.width - 16
         size.frame = NSRect(x: right - 100, y: b.height / 2 - 1, width: 100, height: 15)
-        when.frame = NSRect(x: right - 170, y: b.height / 2 - 15, width: 170, height: 13)
-        let width = max(0, right - 180 - x)
+        when.frame = NSRect(x: right - 200, y: b.height / 2 - 15, width: 200, height: 13)
+        let width = max(0, right - 212 - x)
+        if when.stringValue.isEmpty { size.frame.origin.y = (b.height - 15) / 2 }
         name.frame = NSRect(x: x, y: b.height / 2 - 1, width: width, height: 17)
         place.frame = NSRect(x: x, y: b.height / 2 - 15, width: width, height: 13)
     }
+}
+
+/// The line above each kind of thing in Clean Up: what the kind means, and a way to tick all of it.
+final class ArchiveHeading: NSTableCellView {
+    private let title = UI.label("", size: 12, weight: .semibold, color: .labelColor)
+    private let about = UI.label("", size: 11.5, color: .secondaryLabelColor)
+    private let all = NSButton(title: "", target: nil, action: nil)
+    private var run: () -> Void = {}
+
+    init(title: String, about: String, all word: String?, run: @escaping () -> Void) {
+        super.init(frame: .zero)
+        self.title.stringValue = title
+        self.about.stringValue = about
+        self.run = run
+        all.title = word ?? ""
+        all.isHidden = word == nil
+        all.isBordered = false
+        all.font = .systemFont(ofSize: 11.5, weight: .medium)
+        all.contentTintColor = .labelColor
+        all.target = self
+        all.action = #selector(clicked)
+        self.title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        self.about.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        self.about.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = UI.hstack([self.title, self.about, all], spacing: 8)
+        row.alignment = .firstBaseline
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func clicked() { run() }
 }
 
 /// The Archive page: big things not used for months that could live on
@@ -227,14 +288,14 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let card = NSVisualEffectView()
     private let titleLabel = UI.label("Free Up Space", size: 15, weight: .semibold, color: .labelColor)
     private let subtitle = UI.label("", size: 11, color: .secondaryLabelColor)
-    private let tabs = NSSegmentedControl(labels: ["Overview", "Old Files", "Clean Up", "Duplicates", "Archived"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabs = Segments(labels: ["Overview", "Not Used", "Clean Up", "Duplicates", "Archived"], trackingMode: .selectOne, target: nil, action: nil)
     private let table = SpaceTable()
     private let scroll = NSScrollView()
     private let message = SearchMessage()
     private let status = UI.label("", size: 11.5, color: .secondaryLabelColor)
     private let drivePicker = NSPopUpButton()
-    private let action = NSButton(title: "Archive", target: nil, action: nil)
-    private let secondary = NSButton(title: "Show on Drive", target: nil, action: nil)
+    private let action = KeyButton.action("Archive", main: true)
+    private let secondary = KeyButton.action("Show on Drive")
     private var observers: [NSObjectProtocol] = []
     private let queue = DispatchQueue(label: "app.filofinder.archive", qos: .userInitiated)
     private var generation = 0
@@ -246,28 +307,57 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var overviewLoaded = false
 
     private var tab: Tab { Tab(rawValue: tabs.selectedSegment) ?? .overview }
-    /// Which list the second tab shows: old files (the tab itself), or
-    /// apps or device backups (reached from their cards on the overview).
+    /// Which list of things not used the second tab shows.
     private var kind: Archive.Suggestion.Kind = .file
-    private var oldFiles: [Archive.Suggestion] = []
-    private var apps: [Archive.Suggestion] = []
-    private var backups: [Archive.Suggestion] = []
+    private var lists: [Archive.Suggestion.Kind: [Archive.Suggestion]] = [:]
     private var suggestions: [Archive.Suggestion] {
-        get { kind == .file ? oldFiles : kind == .app ? apps : backups }
-        set { switch kind { case .file: oldFiles = newValue; case .app: apps = newValue; case .backup: backups = newValue } }
+        get { lists[kind] ?? [] }
+        set { lists[kind] = newValue }
     }
+    private let kinds = Segments(labels: ["Files", "Downloads", "Apps", "Build Folders", "Device Backups"], trackingMode: .selectOne, target: nil, action: nil)
+    private let period = NSPopUpButton()
+    private var kindBar: NSView?
+    private var kindBarHeight: NSLayoutConstraint?
     private var nothingNote: SearchMessage.State {
+        let long = Archive.words(Archive.months)
         switch kind {
-        case .file: return .note("Nothing to suggest", "Nothing big here has been unused for six months.")
-        case .app: return .note("No unused apps", "Every app here was opened in the last six months.")
+        case .file: return .note("Nothing to suggest", "Nothing big here has been unused for \(long).")
+        case .download: return .note("No forgotten downloads", "Everything in Downloads was used in the last \(Self.span).")
+        case .app: return .note("No unused apps", "Every app here was opened in the last \(Self.span).")
+        case .project: return .note("No idle build folders", "Every code project here changed in the last \(Self.span), or has nothing built in it.")
         case .backup: return .note("No device backups", "There are no iPhone or iPad backups on this Mac.")
         }
     }
+    /// "six months", "year": what follows "in the last".
+    private static var span: String { let w = Archive.words(Archive.months); return w.hasPrefix("a ") ? String(w.dropFirst(2)) : w }
+
+    /// The lines of Clean Up: a heading for each kind of thing, its items, and what an opened item is made of.
+    private enum Line: Equatable { case heading(Cleanup.Tier), item(Int), part(Int, Int) }
+    private var lines: [Line] = []
+    private var opened = Set<String>()
+    private func layLines() {
+        lines = []
+        var tier: Cleanup.Tier?
+        for (i, item) in cleanup.enumerated() {
+            if item.tier != tier { tier = item.tier; lines.append(.heading(item.tier)) }
+            lines.append(.item(i))
+            if opened.contains(item.id) { lines += item.parts.indices.map { .part(i, $0) } }
+        }
+    }
+    private func toggleOpen(_ item: Cleanup.Item) {
+        let row = table.selectedRow
+        if opened.remove(item.id) == nil { opened.insert(item.id) }
+        layLines()
+        table.reloadData()
+        if row >= 0, row < lines.count { table.selectRowIndexes([row], byExtendingSelection: false) }
+    }
+    /// The items as far as they are ticked.
+    private var pickedItems: [Cleanup.Item] { cleanup.compactMap { $0.only(ticked) } }
     private var ticked = Set<String>()
     private var archived: [ArchiveEntry] = []
     private var drives: [Drive] = []
     private var loading = false
-    private var cleanup: [Cleanup.Item] = []
+    private var cleanup: [Cleanup.Item] = [] { didSet { layLines() } }
     private var duplicates: [DuplicateGroup] = []
     private var scan: TransferControl?
     private var scanned: UInt64 = 0
@@ -308,10 +398,6 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         card.translatesAutoresizingMaskIntoConstraints = false
         let shadow = NSView()
         shadow.wantsLayer = true
-        shadow.shadow = NSShadow()
-        shadow.layer?.shadowOpacity = 0
-        shadow.layer?.shadowRadius = 24
-        shadow.layer?.shadowOffset = CGSize(width: 0, height: -8)
         shadow.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadow)
         shadow.addSubview(card)
@@ -343,6 +429,8 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.doubleAction = #selector(rowDoubleClicked)
         table.onOpen = { [weak self] in self?.toggleSelected() }
         table.onClose = { [weak self] in self?.close() }
+        table.onUp = { [weak self] in self?.closeSelected() }
+        table.onCopy = { [weak self] in self?.copyPath() }
         table.menuProvider = { [weak self] row in self?.menu(forRow: row) }
         scroll.documentView = table
         scroll.drawsBackground = false
@@ -359,7 +447,26 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         action.action = #selector(primaryAction)
         secondary.bezelStyle = .rounded
         secondary.target = self
-        secondary.action = #selector(showOnDrive)
+        secondary.action = #selector(secondaryAction)
+        kinds.selectedSegment = 0
+        kinds.controlSize = .small
+        kinds.target = self
+        kinds.action = #selector(kindChanged)
+        period.controlSize = .small
+        period.font = .systemFont(ofSize: 11.5)
+        period.target = self
+        period.action = #selector(periodChanged)
+        period.toolTip = "How long without a sign of use counts as not used"
+        for m in Archive.periods {
+            period.addItem(withTitle: "for \(Archive.words(m))")
+            period.lastItem?.tag = m
+        }
+        let kindGap = NSView()
+        kindGap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let kindRow = UI.hstack([kinds, kindGap, UI.label("Not used", size: 11.5), period], spacing: 6)
+        let kindHolder = NSView()
+        kindHolder.addSubview(kindRow)
+        kindBar = kindHolder
         status.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -385,7 +492,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         self.footerLine = line2
         self.footerRow = footer
 
-        for v in [header, line, scroll, overview, message, line2, footer] as [NSView] {
+        for v in [header, line, kindHolder, scroll, overview, message, line2, footer] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(v)
         }
@@ -401,7 +508,11 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             header.heightAnchor.constraint(equalToConstant: 34),
             line.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             line.leadingAnchor.constraint(equalTo: card.leadingAnchor), line.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: line.bottomAnchor),
+            kindHolder.topAnchor.constraint(equalTo: line.bottomAnchor),
+            kindHolder.leadingAnchor.constraint(equalTo: card.leadingAnchor), kindHolder.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            kindRow.leadingAnchor.constraint(equalTo: kindHolder.leadingAnchor, constant: 14), kindRow.trailingAnchor.constraint(equalTo: kindHolder.trailingAnchor, constant: -14),
+            kindRow.bottomAnchor.constraint(equalTo: kindHolder.bottomAnchor, constant: -6),
+            scroll.topAnchor.constraint(equalTo: kindHolder.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: line2.topAnchor),
             overview.topAnchor.constraint(equalTo: line.bottomAnchor), overview.bottomAnchor.constraint(equalTo: card.bottomAnchor),
@@ -420,6 +531,19 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             footer.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
             footer.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
         ])
+        kindBarHeight = kindHolder.heightAnchor.constraint(equalToConstant: 0)
+        kindBarHeight?.isActive = true
+    }
+
+    @objc private func kindChanged() { go(.suggestions, kind: Archive.Suggestion.Kind(rawValue: kinds.selectedSegment) ?? .file) }
+
+    @objc private func periodChanged() {
+        guard let months = period.selectedItem?.tag, months != Archive.months else { return }
+        Archive.months = months
+        lists = [:]
+        overviewLoaded = false
+        ticked = []
+        reload(keepSuggestions: false)
     }
 
     private final class Flipped: NSView {
@@ -476,6 +600,11 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         overview.isHidden = !onOverview
         footerLine?.isHidden = onOverview
         footerRow?.isHidden = onOverview
+        kindBar?.isHidden = tab != .suggestions
+        kindBarHeight?.constant = tab == .suggestions ? 34 : 0
+        kinds.selectedSegment = kind.rawValue
+        period.selectItem(withTag: Archive.months)
+        period.isEnabled = kind != .backup
         switch tab {
         case .overview:
             subtitle.stringValue = "What can go, and what it costs you. Nothing is removed until you choose."
@@ -497,7 +626,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             show(archived.isEmpty ? .note("Nothing archived yet", "Things you archive are listed here, with the drive they are on.") : nil)
         case .cleanup, .duplicates:
             let service = IndexService.shared
-            subtitle.stringValue = tab == .cleanup ? "Caches and leftovers that are made again when needed. They go to the Trash."
+            subtitle.stringValue = tab == .cleanup ? "Tick what should go. It moves to the Trash, so you can still put it back."
                 : "The same file kept more than once. Sharing storage keeps every copy and frees the space."
             switch service.bootState {
             case .needsAccess: table.reloadData(); show(.needsAccess)
@@ -507,16 +636,21 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 if tab == .cleanup { loadCleanup() } else if duplicates.isEmpty && !scanDone && scan == nil { loadDuplicates() } else { showDuplicates() }
             }
         case .suggestions:
-            subtitle.stringValue = kind == .file ? "Big things not used for six months. Nothing moves until you choose."
-                : kind == .app ? "Apps you have not opened for six months. Ticked ones go to the Trash; you can put them back from there."
-                : "Backups of iPhones and iPads kept on this Mac. Keep the newest of a device you still use."
+            let long = Archive.words(Archive.months)
+            switch kind {
+            case .file: subtitle.stringValue = "Big things with no sign of use for \(long). Nothing moves until you choose."
+            case .download: subtitle.stringValue = "Things you downloaded and have not used for \(long)."
+            case .app: subtitle.stringValue = "Apps you have not opened for \(long). An app can be downloaded again; its settings stay."
+            case .project: subtitle.stringValue = "node_modules, target and the like in projects that have not changed for \(long). Building makes them again."
+            case .backup: subtitle.stringValue = "Backups of iPhones and iPads kept on this Mac. Keep the newest of a device you still use."
+            }
             let service = IndexService.shared
             switch service.bootState {
             case .needsAccess: suggestions = []; table.reloadData(); show(.needsAccess)
             case .building(let items): suggestions = []; table.reloadData(); show(.building(items))
             case .missing, .failed: suggestions = []; table.reloadData(); show(.building(0))
             default:
-                if keepSuggestions, !suggestions.isEmpty || loading {
+                if keepSuggestions, lists[kind] != nil || (loading && loadingKind == kind) {
                     // What was archived meanwhile is no longer a suggestion.
                     suggestions.removeAll { !FileManager.default.fileExists(atPath: $0.path) }
                     ticked.formIntersection(suggestions.map(\.path))
@@ -530,16 +664,17 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         updateFooter()
     }
 
+    private var loadingKind: Archive.Suggestion.Kind?
     private func loadSuggestions() {
         generation += 1
         let gen = generation
         loading = true
+        loadingKind = kind
         show(.note(kind == .file ? "Looking for big things you have not used…" : "Looking…", nil))
         let home = Archive.home
         let kind = self.kind
-        let real = home == FileManager.default.homeDirectoryForCurrentUser.path
         queue.async { [weak self] in
-            let found = kind == .file ? Archive.suggestions(home: home) : kind == .app ? Unused.apps(home: home, minBytes: real ? 20_000_000 : 1) : Unused.backups(home: home)
+            let found = Unused.list(kind, home: home)
             DispatchQueue.main.async {
                 guard let self, gen == self.generation, kind == self.kind else { return }
                 self.loading = false
@@ -561,9 +696,14 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let real = home == FileManager.default.homeDirectoryForCurrentUser.path
         queue.async { [weak self] in
             let clear = Cleanup.items(home: home, minBytes: real ? 1_000_000 : 1)
-            let old = Archive.suggestions(home: home)
-            let apps = Unused.apps(home: home, minBytes: real ? 20_000_000 : 1)
-            let backups = Unused.backups(home: home)
+            // Each list asks the disk about its own things: side by side takes as long as the slowest.
+            let kinds = Archive.Suggestion.Kind.allCases
+            var lists: [Archive.Suggestion.Kind: [Archive.Suggestion]] = [:]
+            let lock = NSLock()
+            DispatchQueue.concurrentPerform(iterations: kinds.count) { i in
+                let found = Unused.list(kinds[i], home: home)
+                lock.withLock { lists[kinds[i]] = found }
+            }
             let store = IndexService.shared.store
             let trash = Int64(store.folderSize(path: home + "/.Trash")?.disk ?? 0)
             let needed = real ? ["/System", "/Library", "/private", "/usr", "/bin", "/sbin", "/Applications"]
@@ -571,9 +711,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             DispatchQueue.main.async {
                 guard let self, gen == self.generation, self.tab == .overview else { return }
                 self.cleanup = clear
-                self.oldFiles = old
-                self.apps = apps
-                self.backups = backups
+                self.lists = lists
                 self.trashBytes = trash
                 self.neededBytes = needed
                 self.overviewLoaded = true
@@ -585,22 +723,32 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private var goingToKind = false
-    private func go(_ to: Tab, kind: Archive.Suggestion.Kind = .file) {
+    private func go(_ to: Tab, kind: Archive.Suggestion.Kind = .file, showing tier: Cleanup.Tier? = nil) {
         self.kind = kind
         tabs.selectedSegment = to.rawValue
         goingToKind = true
         tabChanged()
         goingToKind = false
+        if let tier, let row = lines.firstIndex(of: .heading(tier)) {
+            layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(table.rect(ofRow: row).minY, max(0, table.bounds.height - scroll.contentView.bounds.height))))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     private func rebuildOverview() {
         overviewStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let clear = cleanup.reduce(Int64(0)) { $0 + $1.bytes }
-        let old = oldFiles.reduce(Int64(0)) { $0 + $1.bytes }
-        let appBytes = apps.reduce(Int64(0)) { $0 + $1.bytes }
-        let backupBytes = backups.reduce(Int64(0)) { $0 + $1.bytes }
+        let clear = cleanup.filter { $0.tier == .safe }.reduce(Int64(0)) { $0 + $1.bytes }
+        let look = cleanup.filter { $0.tier == .look }
+        let lookBytes = look.reduce(Int64(0)) { $0 + $1.bytes }
+        func bytes(_ kind: Archive.Suggestion.Kind) -> Int64 { (lists[kind] ?? []).reduce(0) { $0 + $1.bytes } }
+        func many(_ kind: Archive.Suggestion.Kind, _ one: String, _ more: String) -> String {
+            let n = lists[kind]?.count ?? 0
+            return "\(n.formatted()) \(n == 1 ? one : more)"
+        }
+        let long = Archive.words(Archive.months)
         let dups = Int64(duplicates.reduce(UInt64(0)) { $0 + $1.reclaim })
-        let total = clear + old + dups + trashBytes + appBytes + backupBytes
+        let total = clear + lookBytes + dups + trashBytes + Archive.Suggestion.Kind.allCases.reduce(0) { $0 + bytes($1) }
         func full(_ v: NSView) {
             overviewStack.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: overviewStack.widthAnchor, constant: -44).isActive = true
@@ -609,7 +757,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         // The one number, then how it is made up.
         let amount = UI.label(Storage.text(total), size: 30, weight: .semibold, color: .labelColor)
         amount.font = .monospacedDigitSystemFont(ofSize: 30, weight: .semibold)
-        let caption = UI.label(total > 0 ? "could be freed on this Mac" : "Nothing worth clearing was found", size: 13, color: .secondaryLabelColor)
+        let caption = UI.label(total > 0 ? "could be freed on this Mac" + (clear > 0 && clear < total ? ", \(Storage.text(clear)) of it safe to clear right away" : "") : "Nothing worth clearing was found", size: 13, color: .secondaryLabelColor)
         let head = UI.hstack(total > 0 ? [amount, caption] : [caption], spacing: 8)
         head.alignment = .firstBaseline
         overviewStack.addArrangedSubview(head)
@@ -619,6 +767,9 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             FreeCard(symbol: "checkmark.shield", title: "Safe to clear", tag: "No risk",
                      detail: "Caches, logs and build leftovers. Apps make them again when they need them; nothing of yours is lost.",
                      bytes: clear, amount: nil, button: clear > 0 ? "Review" : nil) { [weak self] in self?.go(.cleanup) },
+            FreeCard(symbol: "eye", title: "Worth a look", tag: "Look first",
+                     detail: look.isEmpty ? "Old installers, and what removed apps left behind." : look.map(\.title).joined(separator: ", ") + ".",
+                     bytes: lookBytes, amount: nil, button: lookBytes > 0 ? "Review" : nil) { [weak self] in self?.go(.cleanup, showing: .look) },
             FreeCard(symbol: "trash", title: "Already in the Trash", tag: "You threw these away",
                      detail: "Things you deleted still take space until the Trash is emptied.",
                      bytes: trashBytes, amount: nil, button: trashBytes > 0 ? "Open Trash" : nil) { [weak self] in
@@ -628,21 +779,23 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                      detail: "The same file kept more than once. Sharing storage keeps each copy where it is and stores the bytes once.",
                      bytes: dups, amount: scanDone ? nil : "Not checked yet",
                      button: scanDone ? (dups > 0 ? "Review" : nil) : "Check") { [weak self] in self?.go(.duplicates) },
-            FreeCard(symbol: "clock.arrow.circlepath", title: "Big and not used for six months", tag: "Yours, you decide",
-                     detail: "\(oldFiles.count.formatted()) of your own files and folders. Move them to another drive; FiloFinder remembers where each one went.",
-                     bytes: old, amount: nil, button: old > 0 ? "Review" : nil) { [weak self] in self?.go(.suggestions) },
+            FreeCard(symbol: "clock.arrow.circlepath", title: "Big and not used for \(long)", tag: "Yours, you decide",
+                     detail: bytes(.file) == 0 ? "Your own files and folders of 50 MB or more." : "\(many(.file, "file or folder", "files and folders")) of your own. Move them to another drive, and FiloFinder remembers where each one went, or to the Trash.",
+                     bytes: bytes(.file), amount: nil, button: "Review") { [weak self] in self?.go(.suggestions) },
         ]
-        // These two appear only when there is something to show.
-        if appBytes > 0 {
-            cards.append(FreeCard(symbol: "app.dashed", title: "Apps not opened for six months", tag: "Yours, you decide",
-                                  detail: "\(apps.count.formatted()) \(apps.count == 1 ? "app" : "apps") you have not opened in half a year. An app can be downloaded again; check that anything it made is saved elsewhere.",
-                                  bytes: appBytes, amount: nil, button: "Review") { [weak self] in self?.go(.suggestions, kind: .app) })
+        // These appear only when there is something to show.
+        func add(_ kind: Archive.Suggestion.Kind, _ symbol: String, _ title: String, _ tag: String, _ detail: String) {
+            guard bytes(kind) > 0 else { return }
+            cards.append(FreeCard(symbol: symbol, title: title, tag: tag, detail: detail, bytes: bytes(kind), amount: nil, button: "Review") { [weak self] in self?.go(.suggestions, kind: kind) })
         }
-        if backupBytes > 0 {
-            cards.append(FreeCard(symbol: "iphone", title: "iPhone and iPad backups", tag: "Check before removing",
-                                  detail: "\(backups.count.formatted()) \(backups.count == 1 ? "backup" : "backups") kept on this Mac. An old backup of a device you no longer have, or one that also backs up to iCloud, can go.",
-                                  bytes: backupBytes, amount: nil, button: "Review") { [weak self] in self?.go(.suggestions, kind: .backup) })
-        }
+        add(.download, "arrow.down.circle", "Downloads not used for \(long)", "Yours, you decide",
+            "\(many(.download, "thing", "things")) you downloaded and did not go back to.")
+        add(.app, "app.dashed", "Apps not opened for \(long)", "Yours, you decide",
+            "\(many(.app, "app", "apps")). An app can be downloaded again; check that anything it made is saved elsewhere.")
+        add(.project, "hammer", "Build folders of idle projects", "Made again by building",
+            "\(many(.project, "folder", "folders")) like node_modules and target, in projects that have not changed for \(long). Your code is not touched.")
+        add(.backup, "iphone", "iPhone and iPad backups", "Check before removing",
+            "\(many(.backup, "backup", "backups")) kept on this Mac. An old backup of a device you no longer have, or one that also backs up to iCloud, can go.")
         let list = FreeList(cards)
         full(list)
 
@@ -666,7 +819,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             DispatchQueue.main.async {
                 guard let self, gen == self.generation, self.tab == .cleanup else { return }
                 self.cleanup = found
-                self.ticked.formIntersection(found.map(\.id))
+                self.ticked.formIntersection(found.flatMap(\.parts).map(\.id))
                 self.table.reloadData()
                 self.show(found.isEmpty ? .note("Nothing to clear", "Caches and leftovers here are already small.") : nil)
                 self.updateFooter()
@@ -737,10 +890,10 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .overview:
             status.stringValue = ""
         case .cleanup:
-            let picked = cleanup.filter { ticked.contains($0.id) }
+            let picked = pickedItems
             let total = cleanup.reduce(Int64(0)) { $0 + $1.bytes }
-            status.stringValue = cleanup.isEmpty ? "" : picked.isEmpty ? "\(Storage.text(total)) could be cleared"
-                : "\(picked.count.formatted()) chosen · \(Storage.text(picked.reduce(0) { $0 + $1.bytes }))"
+            status.stringValue = cleanup.isEmpty ? "" : picked.isEmpty ? "\(Storage.text(total)) found"
+                : "\(picked.reduce(0) { $0 + $1.parts.count }.formatted()) chosen · \(Storage.text(picked.reduce(0) { $0 + $1.bytes }))"
             drivePicker.isHidden = true
             secondary.isHidden = true
             action.title = "Move to Trash"
@@ -762,8 +915,8 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             status.stringValue = suggestions.isEmpty ? "" : picked.isEmpty
                 ? "\(suggestions.count.formatted()) suggestions · \(Storage.text(total))"
                 : "\(picked.count.formatted()) chosen · \(Storage.text(bytes))"
-            if kind != .file {
-                let what = kind == .app ? (suggestions.count == 1 ? "app" : "apps") : (suggestions.count == 1 ? "backup" : "backups")
+            if kind != .file && kind != .download {
+                let what = (kind == .app ? "app" : kind == .project ? "build folder" : "backup") + (suggestions.count == 1 ? "" : "s")
                 status.stringValue = suggestions.isEmpty ? "" : picked.isEmpty ? "\(suggestions.count.formatted()) \(what) · \(Storage.text(total))"
                     : "\(picked.count.formatted()) chosen · \(Storage.text(bytes))"
                 drivePicker.isHidden = true
@@ -773,7 +926,9 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 return
             }
             drivePicker.isHidden = drives.isEmpty
-            secondary.isHidden = true
+            secondary.isHidden = false
+            secondary.title = "Move to Trash"
+            secondary.isEnabled = !picked.isEmpty
             action.title = drives.isEmpty ? "Connect a Drive to Archive" : "Archive"
             let room = selectedDrive.map { $0.available > bytes } ?? false
             action.isEnabled = !picked.isEmpty && room
@@ -784,6 +939,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             status.stringValue = current.isEmpty ? "" : "\(current.count.formatted()) archived · \(Storage.text(current.reduce(0) { $0 + $1.bytes }))"
             drivePicker.isHidden = true
             secondary.isHidden = false
+            secondary.title = "Show on Drive"
             action.title = "Bring Back"
             let there = entry.flatMap { Archive.shared.location(of: $0) } != nil
             action.isEnabled = there && entry?.restored == nil
@@ -806,16 +962,52 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private func key(_ row: Int) -> String? {
         switch tab {
         case .suggestions: return suggestions.indices.contains(row) ? suggestions[row].path : nil
-        case .cleanup: return cleanup.indices.contains(row) ? cleanup[row].id : nil
+        case .cleanup:
+            guard lines.indices.contains(row) else { return nil }
+            switch lines[row] {
+            case .heading: return nil
+            case .item(let i): return cleanup[i].id
+            case .part(let i, let p): return cleanup[i].parts[p].id
+            }
         case .duplicates: return duplicates.indices.contains(row) ? duplicates[row].paths[0] : nil
         case .archived, .overview: return nil
         }
     }
 
     private func toggleSelected() {
+        if tab == .cleanup {
+            guard lines.indices.contains(table.selectedRow) else { return }
+            switch lines[table.selectedRow] {
+            case .heading: return
+            case .item(let i):
+                // The right arrow opens; Return ticks.
+                if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.keyCode == 124 { if !opened.contains(cleanup[i].id) { toggleOpen(cleanup[i]) }; return }
+                tick(cleanup[i].parts, !cleanup[i].parts.allSatisfy { ticked.contains($0.id) })
+            case .part(let i, let p): tick([cleanup[i].parts[p]], !ticked.contains(cleanup[i].parts[p].id))
+            }
+            return
+        }
         guard let k = key(table.selectedRow) else { return }
         setTicked(k, !ticked.contains(k))
         table.reloadData(forRowIndexes: [table.selectedRow], columnIndexes: [0])
+    }
+
+    private func tick(_ parts: [Cleanup.Part], _ on: Bool) {
+        if on { ticked.formUnion(parts.map(\.id)) } else { ticked.subtract(parts.map(\.id)) }
+        table.reloadData(forRowIndexes: IndexSet(lines.indices), columnIndexes: [0])
+        updateFooter()
+    }
+
+    /// ← closes the item the selected line belongs to.
+    private func closeSelected() {
+        guard tab == .cleanup, lines.indices.contains(table.selectedRow) else { return }
+        switch lines[table.selectedRow] {
+        case .item(let i), .part(let i, _):
+            guard opened.contains(cleanup[i].id) else { return }
+            toggleOpen(cleanup[i])
+            if let row = lines.firstIndex(of: .item(i)) { table.selectRowIndexes([row], byExtendingSelection: false) }
+        case .heading: break
+        }
     }
 
     private func setTicked(_ path: String, _ on: Bool) {
@@ -824,12 +1016,15 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func rowDoubleClicked() {
+        if tab == .cleanup, lines.indices.contains(table.clickedRow), case .item(let i) = lines[table.clickedRow] { toggleOpen(cleanup[i]); return }
         if tab == .archived { showOnDrive() } else { showInFolder() }
     }
 
+    @objc private func secondaryAction() { if tab == .archived { showOnDrive() } else { trashTicked() } }
+
     @objc private func primaryAction() {
         switch tab {
-        case .suggestions: if kind == .file { archiveTicked() } else { trashTicked() }
+        case .suggestions: if kind == .file || kind == .download { archiveTicked() } else { trashTicked() }
         case .cleanup: clearTicked()
         case .duplicates: shareTicked()
         case .archived: bringBackSelected()
@@ -839,19 +1034,22 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// Moves the ticked caches and leftovers to the Trash.
     func clearTicked(done: ((Int64, [String]) -> Void)? = nil) {
-        let picked = cleanup.filter { ticked.contains($0.id) }
+        let picked = pickedItems
         guard !picked.isEmpty else { return }
         action.isEnabled = false
         status.stringValue = "Moving to the Trash…"
         let window = self.window
+        let job = fm.work.begin("Moving what you ticked to the Trash", kind: .trash, files: picked.flatMap(\.paths))
         queue.async { [weak self] in
-            let result = Cleanup.clear(picked)
+            let result = Cleanup.clear(picked, job)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.fm.work.end(job)
                 self.ticked = []
                 if result.bytes > 0 { UI.hud("Moved \(Storage.text(result.bytes)) to the Trash. Empty the Trash to free the space.", in: window) }
                 StuckSheet.show(result.stuck, in: window)
                 self.fm.operationFinished(select: [])
+                self.overviewLoaded = false
                 self.loadCleanup()
                 done?(result.bytes, result.trashed)
             }
@@ -884,21 +1082,25 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    /// Moves the ticked apps or backups to the Trash.
+    /// Moves the ticked files, apps, build folders or backups to the Trash.
     func trashTicked(done: ((Int64, [String]) -> Void)? = nil) {
         let picked = suggestions.filter { ticked.contains($0.path) }
-        guard kind != .file, !picked.isEmpty else { return }
+        guard !picked.isEmpty else { return }
         action.isEnabled = false
+        secondary.isEnabled = false
         status.stringValue = "Moving to the Trash…"
         let window = self.window
+        let job = fm.work.begin("Moving \(picked.count == 1 ? "“\((picked[0].path as NSString).lastPathComponent)”" : "\(picked.count) items") to the Trash", kind: .trash, files: picked.map(\.path))
         queue.async { [weak self] in
             let result = Unused.trash(picked)
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.fm.work.end(job)
                 self.ticked = []
                 if result.bytes > 0 { UI.hud("Moved \(Storage.text(result.bytes)) to the Trash. Empty the Trash to free the space.", in: window) }
                 StuckSheet.show(result.stuck, in: window)
                 self.suggestions.removeAll { !FileManager.default.fileExists(atPath: $0.path) }
+                self.fm.operationFinished(select: [])
                 self.table.reloadData()
                 self.show(self.suggestions.isEmpty ? self.nothingNote : nil)
                 self.updateFooter()
@@ -937,17 +1139,35 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func showInFolder() {
-        let row = table.selectedRow
-        var target: String?
-        switch tab {
-        case .suggestions: target = suggestions.indices.contains(row) ? suggestions[row].path : nil
-        case .cleanup: target = cleanup.indices.contains(row) ? cleanup[row].paths.first : nil
-        case .duplicates: target = duplicates.indices.contains(row) ? duplicates[row].paths[0] : nil
-        case .archived, .overview: target = nil
-        }
-        guard let path = target else { return }
+        guard let path = rowPaths(table.selectedRow).first else { return }
         close()
         fm.reveal([path])
+    }
+
+    /// Where the things of a row are.
+    private func rowPaths(_ row: Int) -> [String] {
+        switch tab {
+        case .suggestions: return suggestions.indices.contains(row) ? [suggestions[row].path] : []
+        case .cleanup:
+            guard lines.indices.contains(row) else { return [] }
+            switch lines[row] {
+            case .heading: return []
+            case .item(let i): return cleanup[i].paths
+            case .part(let i, let p): return cleanup[i].parts[p].paths
+            }
+        case .duplicates: return duplicates.indices.contains(row) ? duplicates[row].paths : []
+        case .archived: return archived.indices.contains(row) ? [Archive.shared.location(of: archived[row]) ?? archived[row].original] : []
+        case .overview: return []
+        }
+    }
+
+    /// The path goes on the clipboard: search finds the thing again from it, and so does any other app.
+    @objc private func copyPath() {
+        let paths = rowPaths(table.selectedRow)
+        guard !paths.isEmpty else { NSSound.beep(); return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        UI.hud(paths.count == 1 ? "Path copied" : "\(paths.count) paths copied", in: window)
     }
 
     @objc private func showCopy(_ sender: NSMenuItem) {
@@ -970,6 +1190,7 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .suggestions, .cleanup:
             guard key(row) != nil else { return nil }
             add("Show in Folder", #selector(showInFolder))
+            add(rowPaths(row).count == 1 ? "Copy Path" : "Copy Paths", #selector(copyPath))
         case .duplicates:
             guard duplicates.indices.contains(row) else { return nil }
             table.selectRowIndexes([row], byExtendingSelection: false)
@@ -978,6 +1199,8 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 item.target = self
                 item.tag = i
             }
+            menu.addItem(.separator())
+            add("Copy Paths", #selector(copyPath))
         case .archived:
             guard archived.indices.contains(row) else { return nil }
             if archived[row].restored == nil {
@@ -996,26 +1219,59 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int {
         switch tab {
         case .suggestions: return suggestions.count
-        case .cleanup: return cleanup.count
+        case .cleanup: return lines.count
         case .duplicates: return scan == nil ? duplicates.count : 0
         case .archived: return archived.count
         case .overview: return 0
         }
     }
 
-    private static let monthYear: DateFormatter = {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("MMM yyyy")
-        return f
-    }()
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard tab == .cleanup, lines.indices.contains(row) else { return 42 }
+        switch lines[row] {
+        case .heading: return row == 0 ? 34 : 46
+        case .item: return 42
+        case .part: return 36
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if tab == .cleanup, lines.indices.contains(row), case .heading = lines[row] { return false }
+        return true
+    }
+
+    private func heading(_ tier: Cleanup.Tier) -> NSView {
+        guard tier == .safe else {
+            return ArchiveHeading(title: "Look first", about: "Probably of no more use, but only you can tell.", all: nil) {}
+        }
+        let parts = cleanup.filter { $0.tier == .safe }.flatMap(\.parts)
+        let on = parts.allSatisfy { ticked.contains($0.id) }
+        return ArchiveHeading(title: "Safe to clear", about: "Made again when needed. Nothing of yours is in here.", all: on ? "Choose None" : "Choose All") { [weak self] in
+            self?.tick(parts, !on)
+        }
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
+        if tab == .cleanup, case .heading(let tier) = lines[index] { return heading(tier) }
         let cell = tableView.makeView(withIdentifier: ArchiveCell.id, owner: self) as? ArchiveCell ?? ArchiveCell()
         switch tab {
         case .cleanup:
-            let item = cleanup[index]
-            cell.configure(name: item.title, isFolder: true, place: item.detail, size: item.bytes, when: "", checked: ticked.contains(item.id), dimmed: false)
-            cell.onToggle = { [weak self] on in self?.setTicked(item.id, on) }
+            switch lines[index] {
+            case .heading: break
+            case .item(let i):
+                let item = cleanup[i], on = item.parts.filter { ticked.contains($0.id) }.count
+                cell.configure(name: item.title, isFolder: true, place: item.detail, size: item.bytes, when: item.parts.count == 1 ? "" : "\(item.parts.count.formatted()) places",
+                               checked: on == item.parts.count, dimmed: false, partly: on > 0 && on < item.parts.count, open: opened.contains(item.id), room: true)
+                cell.onToggle = { [weak self] on in self?.tick(item.parts, on) }
+                cell.onExpand = { [weak self] in self?.toggleOpen(item) }
+            case .part(let i, let p):
+                let part = cleanup[i].parts[p]
+                var isDir: ObjCBool = false
+                FileManager.default.fileExists(atPath: part.paths[0], isDirectory: &isDir)
+                cell.configure(name: part.name, isFolder: isDir.boolValue, place: SearchCell.tidy(part.paths[0]) + (part.paths.count > 1 ? " and \(part.paths.count - 1) more" : ""),
+                               size: part.bytes, when: part.note, checked: ticked.contains(part.id), dimmed: false, part: true)
+                cell.onToggle = { [weak self] on in self?.tick([part], on) }
+            }
         case .duplicates:
             let g = duplicates[index]
             let first = g.paths[0]
@@ -1026,11 +1282,15 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
             cell.onToggle = { [weak self] on in self?.setTicked(first, on) }
         case .suggestions:
             let s = suggestions[index]
-            let detail = s.isFolder && s.kind == .file ? " · \(s.files.formatted()) items" : ""
-            let name = s.kind == .backup ? (s.note ?? s.name) : s.kind == .app ? (s.name as NSString).deletingPathExtension : s.name
-            let place = s.kind == .backup ? "Backup made through Finder" : SearchCell.tidy((s.path as NSString).deletingLastPathComponent) + detail
-            let when = s.kind == .backup ? "backed up " + Self.monthYear.string(from: s.lastUsed)
-                : s.kind == .app ? (s.note ?? "last opened " + Self.monthYear.string(from: s.lastUsed)) : "last used " + Self.monthYear.string(from: s.lastUsed)
+            let detail = s.isFolder ? " · \(s.files.formatted()) items" : ""
+            let folder = SearchCell.tidy((s.path as NSString).deletingLastPathComponent), date = Archive.monthYear(s.lastUsed)
+            let name: String, place: String, when: String
+            switch s.kind {
+            case .file, .download: (name, place, when) = (s.name, folder + detail, "no sign of use since \(date)")
+            case .app: (name, place, when) = ((s.name as NSString).deletingPathExtension, folder, s.note ?? "last opened \(date)")
+            case .project: (name, place, when) = ("\(s.note ?? "") · \(s.name)", SearchCell.tidy(s.path), "project unchanged since \(date)")
+            case .backup: (name, place, when) = (s.note ?? s.name, "Backup made through Finder", "backed up \(date)")
+            }
             cell.configure(name: name, isFolder: s.isFolder, place: place, size: s.bytes, when: when, checked: ticked.contains(s.path), dimmed: false)
             cell.onToggle = { [weak self] on in self?.setTicked(s.path, on) }
         case .archived:
@@ -1061,10 +1321,15 @@ final class ArchivePage: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugLoading: Bool { loading }
     func debugTick(_ name: String) {
         if let s = suggestions.first(where: { $0.name == name }) { setTicked(s.path, true); table.reloadData() }
-        if let c = cleanup.first(where: { $0.title == name }), tab == .cleanup { setTicked(c.id, true); table.reloadData() }
+        if let c = cleanup.first(where: { $0.title == name }), tab == .cleanup { tick(c.parts, true) }
+        if let p = cleanup.flatMap(\.parts).first(where: { $0.name == name }), tab == .cleanup { tick([p], true) }
         if let d = duplicates.first(where: { ($0.paths[0] as NSString).lastPathComponent == name }), tab == .duplicates { setTicked(d.paths[0], true); table.reloadData() }
     }
     var debugCleanup: [Cleanup.Item] { cleanup }
+    var debugLines: Int { lines.count }
+    func debugOpenItem(_ title: String) { if let c = cleanup.first(where: { $0.title == title }) { toggleOpen(c) } }
+    func debugCopyPath(row: Int) { table.selectRowIndexes([row], byExtendingSelection: false); copyPath() }
+    func debugMonths(_ months: Int) { period.selectItem(withTag: months); periodChanged() }
     var debugDuplicates: [DuplicateGroup] { duplicates }
     var debugScanning: Bool { scan != nil }
     func debugSelect(_ name: String) {

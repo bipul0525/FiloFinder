@@ -14,7 +14,7 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     private let secondLabel = UI.label("", size: 12)
     private let table = NSTableView()
     private let summary = UI.label("", size: 11.5)
-    private let apply = NSButton(title: "Rename", target: nil, action: nil)
+    private let apply = KeyButton.action("Rename", main: true)
     private(set) var changes: [BatchRename.Change] = []
     private let smart: Bool
     /// Suggestions the user unticked: left as they are.
@@ -100,7 +100,7 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         apply.keyEquivalent = "\r"
         apply.target = self
         apply.action = #selector(applyClicked)
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelClicked))
+        let cancel = KeyButton.action("Cancel", target: self, action: #selector(cancelClicked))
         cancel.keyEquivalent = "\u{1b}"
         let gap = NSView()
         gap.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -129,9 +129,11 @@ final class RenameSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
             summary.stringValue = "Reading the files…"
             apply.isEnabled = false
             let paths = self.paths
+            var waiting = true
+            TextReader.explainWait(while: { waiting }) { [weak self] in self?.summary.stringValue = "Reading the files… " + TextReader.firstTime + "." }
             DispatchQueue.global(qos: .userInitiated).async {
                 let plan = SmartRename.plan(paths)
-                DispatchQueue.main.async { self.show(plan) }
+                DispatchQueue.main.async { waiting = false; self.show(plan) }
             }
         } else {
             changed()
@@ -252,7 +254,7 @@ private final class RenameListBox: NSView {
 /// and where the new one came from. A file nothing was found for says why, dimmed.
 private final class RenameSuggestionCell: NSTableCellView {
     private let onToggle: (Bool) -> Void
-    private let check = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let check = Tick(checkboxWithTitle: "", target: nil, action: nil)
     private let labels: [NSView]
 
     init(_ c: BatchRename.Change, ticked: Bool, last: Bool, onToggle: @escaping (Bool) -> Void) {

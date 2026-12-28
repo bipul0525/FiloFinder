@@ -1,13 +1,50 @@
 import AppKit
 import CoreServices
 
-/// Two more things that take space and are easy to forget: apps not opened
-/// for months, and backups of phones and tablets kept by Finder. Both are
-/// the user's own, so they are only listed; nothing is removed until chosen.
+/// More things that take space and are easy to forget: downloads nobody went
+/// back to, apps not opened for months, build folders of projects at rest,
+/// and backups of phones and tablets kept by Finder. They are the user's
+/// own, so they are only listed; nothing is removed until chosen.
 enum Unused {
+    /// One of the lists. Reads the disk and the index: off the main thread.
+    static func list(_ kind: Archive.Suggestion.Kind, home: String) -> [Archive.Suggestion] {
+        // A test's stand-in home holds small things.
+        let real = home == FileManager.default.homeDirectoryForCurrentUser.path
+        switch kind {
+        case .file: return Archive.suggestions(home: home)
+        case .download: return downloads(home: home, minBytes: real ? 1_000_000 : 1)
+        case .app: return apps(home: home, minBytes: real ? 20_000_000 : 1)
+        case .project: return buildFolders(home: home, minBytes: real ? 5_000_000 : 1)
+        case .backup: return backups(home: home)
+        }
+    }
+
+    /// What was downloaded and not looked at since: whole items of the Downloads folder.
+    /// Installers are left out here, Clean Up lists them.
+    static func downloads(home: String, minBytes: Int64, days: Int = Archive.months * 30, now: Date = Date()) -> [Archive.Suggestion] {
+        let cutoff = now.addingTimeInterval(-Double(days) * 86_400), folder = home + "/Downloads"
+        let found = IndexService.shared.store.oldAndBig(roots: [folder], minBytes: UInt64(minBytes), before: UInt32(max(0, cutoff.timeIntervalSince1970)), limit: 2000)
+        return found.compactMap { item in
+            guard !Cleanup.isInstaller(item.path),
+                  let used = Archive.lastSign(item.path, isFolder: item.isFolder, changed: Date(timeIntervalSince1970: Double(item.newest))), used < cutoff else { return nil }
+            return Archive.Suggestion(path: item.path, isFolder: item.isFolder, bytes: Int64(item.disk), files: Int(item.files), lastUsed: used, kind: .download)
+        }
+    }
+
+    /// `node_modules`, `target` and the like in projects where nothing else changed for `days`.
+    static func buildFolders(home: String, minBytes: Int64, days: Int = Archive.months * 30, now: Date = Date()) -> [Archive.Suggestion] {
+        let before = UInt32(max(0, now.addingTimeInterval(-Double(days) * 86_400).timeIntervalSince1970))
+        return IndexService.shared.store.buildFolders(roots: Archive.roots(home: home), minBytes: UInt64(minBytes), before: before, limit: 500).compactMap { item in
+            guard FileManager.default.fileExists(atPath: item.path) else { return nil }
+            let project = ((item.path as NSString).deletingLastPathComponent as NSString).lastPathComponent
+            return Archive.Suggestion(path: item.path, isFolder: true, bytes: Int64(item.disk), files: Int(item.files),
+                                      lastUsed: Date(timeIntervalSince1970: Double(item.newest)), kind: .project, note: project)
+        }
+    }
+
     /// Apps not opened for `days`. Apple's own apps and this one are left out.
     /// Reads the disk and the index: off the main thread.
-    static func apps(home: String, minBytes: Int64 = 20_000_000, days: Int = 180, now: Date = Date()) -> [Archive.Suggestion] {
+    static func apps(home: String, minBytes: Int64 = 20_000_000, days: Int = Archive.months * 30, now: Date = Date()) -> [Archive.Suggestion] {
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
         let real = home == FileManager.default.homeDirectoryForCurrentUser.path
         let folders = real ? ["/Applications", home + "/Applications"] : [home + "/Applications"]
@@ -54,7 +91,7 @@ enum Unused {
         return out.sorted { $0.bytes > $1.bytes }
     }
 
-    /// Moves the chosen apps or backups to the Trash.
+    /// Moves the chosen things to the Trash.
     static func trash(_ items: [Archive.Suggestion]) -> (bytes: Int64, trashed: [String], stuck: [StuckItem]) {
         var bytes: Int64 = 0
         var trashed: [String] = []

@@ -148,7 +148,6 @@ final class PanelHeader: NSView {
             b.target = self
             b.action = sel
         }
-        closeButton.contentTintColor = .systemRed
         search.onChange = { [weak self] q in
             guard let self else { return }
             self.fm.focus(self.side)
@@ -342,10 +341,9 @@ final class PreviewTab: NSView {
         plate.close()
         NSColor.windowBackgroundColor.setFill()
         plate.fill()
-        let accent = AppTheme.accent
-        (pressed ? accent.withAlphaComponent(0.34) : hovered ? accent.withAlphaComponent(0.22) : NSColor.labelColor.withAlphaComponent(0.1)).setFill()
+        NSColor.labelColor.withAlphaComponent(pressed ? 0.26 : hovered ? 0.18 : 0.1).setFill()
         plate.fill()
-        (hovered ? accent.withAlphaComponent(0.5) : NSColor.labelColor.withAlphaComponent(0.16)).setStroke()
+        NSColor.labelColor.withAlphaComponent(hovered ? 0.26 : 0.16).setStroke()
         plate.lineWidth = 1
         if AppTheme.isFilo {
             // The white plate and black outline every control has there.
@@ -355,9 +353,9 @@ final class PreviewTab: NSView {
             plate.lineWidth = Filo.line * 2 // half of it falls outside the view
         }
         plate.stroke()
-        let tint: NSColor = hovered ? accent : .secondaryLabelColor
+        let tint: NSColor = hovered ? .labelColor : .secondaryLabelColor
         // The word reads from bottom to top, with an arrow above it that points the way the pane opens.
-        let text = NSAttributedString(string: "Preview", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: hovered ? accent : NSColor.labelColor])
+        let text = NSAttributedString(string: "Preview", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.labelColor])
         let size = text.size()
         NSGraphicsContext.saveGraphicsState()
         let turn = NSAffineTransform()

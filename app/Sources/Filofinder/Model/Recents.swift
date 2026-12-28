@@ -8,7 +8,7 @@ enum Recents {
     static var all: [String] { paths }
 
     static func note(_ path: String) {
-        guard path.hasPrefix("/"), path != "/" else { return }
+        guard path.hasPrefix("/"), path != "/", Packed.place(path) == nil else { return }
         paths.removeAll { $0 == path }
         paths.insert(path, at: 0)
         if paths.count > 60 { paths.removeLast(paths.count - 60) }
