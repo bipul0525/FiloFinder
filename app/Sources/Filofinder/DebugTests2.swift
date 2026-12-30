@@ -346,11 +346,11 @@ extension DebugTests {
     }
 
     /// Runs steps one after another: each acts, then waits for its condition.
-    static func run(_ steps: [(String, () -> Void, () -> Bool)], done: @escaping () -> Void = { exit(0) }) {
+    static func run(_ steps: [(String, () -> Void, () -> Bool)], clipboard: Bool = true, done: @escaping () -> Void = { exit(0) }) {
         var rest = steps[...]
-        borrowClipboard()
+        if clipboard { borrowClipboard() }
         func next() {
-            guard let (label, action, condition) = rest.popFirst() else { giveBack(); done(); return }
+            guard let (label, action, condition) = rest.popFirst() else { if clipboard { giveBack() }; done(); return }
             action()
             wait(label, seconds: 25, condition, then: next)
         }
@@ -1061,8 +1061,10 @@ extension DebugTests {
             }, { accounts.accounts.count == 3 && page.debugTitle == "My NAS" && !page.debugFormShown && !page.debugLoading }),
             ("cloud: and takes uploads", { page.upload([dir + "/notes.txt", dir + "/Photos"]) },
              { job?.state == .done && page.debugNames == ["Photos/", "notes.txt"] }),
+            ("cloud: folders inside a folder go up to it as well", { page.upload([dir + "/back"]) },
+             { job?.state == .done && page.debugNames == ["back/", "Photos/", "notes.txt"] && fetched("back/Photos/b.jpg", from: accounts.accounts.last) == sha(dir + "/Photos/b.jpg") }),
             ("cloud: it has no share links, and says so", { page.debugSelect(["notes.txt"]) }, { !page.debugShareEnabled }),
-            ("cloud: (clean the server)", { page.delete([page.debugEntry("Photos")!, page.debugEntry("notes.txt")!]) }, { page.debugNames.isEmpty && !page.debugLoading }),
+            ("cloud: (clean the server)", { page.delete([page.debugEntry("back")!, page.debugEntry("Photos")!, page.debugEntry("notes.txt")!]) }, { page.debugNames.isEmpty && !page.debugLoading }),
             ("cloud: the Storage page shows every account", { fm.showStorage(nil) }, { fm.storagePage.debugCloudCards == 3 }),
             ("cloud: secrets are not written to the accounts file", { fm.storagePage.close() }, {
                 let file = (ProcessInfo.processInfo.environment["FILOFINDER_INDEX_DIR"] ?? "") + "/cloud-accounts.json"

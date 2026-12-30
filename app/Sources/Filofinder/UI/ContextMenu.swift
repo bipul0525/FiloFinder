@@ -86,9 +86,10 @@ final class ContextMenuBuilder: NSObject {
         if !accounts.isEmpty, !fm.activeTab.isVirtual {
             let upload = NSMenuItem(title: "Upload to", action: nil, keyEquivalent: "")
             let sub = NSMenu()
-            for account in accounts {
-                let item = add(sub, account.name, #selector(uploadTo(_:)))
-                item.representedObject = account.id
+            for (name, id) in CloudAccounts.shared.uploadTargets {
+                if id == Google.all { sub.addItem(.separator()) }
+                let item = add(sub, name, #selector(uploadTo(_:)))
+                item.representedObject = id
             }
             upload.submenu = sub
             menu.addItem(upload)
@@ -107,8 +108,8 @@ final class ContextMenuBuilder: NSObject {
         }
         if paths.count == 1, Transcription.canTranscribe(paths[0]) { add(menu, "Transcribe…", #selector(transcribe)) }
         add(menu, "Share…", #selector(share))
-        // Files kept in iCloud Drive can be fetched, or their local copy let go.
-        if paths.contains(where: { $0.contains("/Library/Mobile Documents/") }) {
+        // Files kept in a cloud folder can be fetched, or their local copy let go.
+        if paths.contains(where: { CloudSync.place(of: $0) != nil }) {
             add(menu, "Download Now", #selector(cloudDownload))
             add(menu, "Remove Download", #selector(cloudEvict))
         }
@@ -343,13 +344,25 @@ final class ContextMenuBuilder: NSObject {
 
     @objc private func cloudDownload() {
         for p in paths { try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: p)) }
-        UI.hud("Downloading from iCloud…", in: fm.window)
+        UI.hud("Downloading from \(paths.lazy.compactMap(CloudSync.place).first?.name ?? "the cloud")…", in: fm.window)
     }
 
     @objc private func cloudEvict() {
-        var failed = 0
-        for p in paths { do { try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: p)) } catch { failed += 1 } }
-        UI.hud(failed == 0 ? "The local copy was removed; the file stays in iCloud" : "\(failed) could not be removed (not uploaded yet?)", in: fm.window)
+        let paths = paths, window = fm.window, place = paths.lazy.compactMap(CloudSync.place).first?.name ?? "the cloud"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var unsent = 0, failed = 0
+            for p in paths {
+                // Never the only copy.
+                if CloudSync.files(under: p).contains(where: { CloudSync.state($0)?.isUnsent != false }) { unsent += 1; continue }
+                do { try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: p)) } catch { failed += 1 }
+            }
+            DispatchQueue.main.async {
+                UI.hud(unsent > 0 ? "Not uploaded to \(place) yet, so the copy here stays" : failed > 0 ? "\(failed) could not be removed from this Mac"
+                       : "Removed from this Mac. The file stays in \(place).", in: window)
+                CloudBadge.recheck()
+                self.fm.repaintFiles()
+            }
+        }
     }
 
     @objc private func uploadTo(_ sender: NSMenuItem) {

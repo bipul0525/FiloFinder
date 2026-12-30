@@ -2,19 +2,28 @@ import AppKit
 import AVKit
 import UniformTypeIdentifiers
 
-/// A video in the preview pane, played here (not by Quick Look) so the play
-/// mark on its thumbnail can start and pause it and show how far it has got.
+/// A video or a sound in the preview pane, played here and not by Quick Look: that draws its controls
+/// from another process, where they cannot follow the theme and may not be seen at all. It also lets the
+/// play mark on a video's thumbnail start and pause it and show how far it has got.
 final class VideoPreview: NSView {
     private var playerView: AVPlayerView?
-    // Our own controls under the video. (The player's built-in ones carry a Zoom
-    // that does nothing in a pane this small.)
-    private lazy var playButton = UI.iconButton("play.fill", "Play", target: self, action: #selector(playPressed), size: 22)
-    private lazy var muteButton = UI.iconButton("speaker.wave.2.fill", "Sound Off", target: self, action: #selector(toggleMute), size: 22)
-    private lazy var zoomButton = UI.iconButton("arrow.up.left.and.arrow.down.right", "Zoom: fill the preview with the video", target: self, action: #selector(toggleZoom), size: 22)
-    private let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    /// What is shown instead of a video for a song or a recording.
+    private let card = SoundCard()
+    // Our own controls under it, as keys like the pane's others. (The player's built-in ones carry a
+    // Zoom that does nothing in a pane this small.) Each switch is two keys, one of them shown.
+    private lazy var playKey = control("play.fill", "Play", #selector(playPressed), main: true)
+    private lazy var pauseKey = control("pause.fill", "Pause", #selector(playPressed), main: true)
+    private lazy var muteKey = control("speaker.wave.2.fill", "Sound Off", #selector(toggleMute))
+    private lazy var soundKey = control("speaker.slash.fill", "Sound On", #selector(toggleMute))
+    private lazy var fillKey = control("arrow.up.left.and.arrow.down.right", "Zoom: fill the preview with the video", #selector(toggleZoom))
+    private lazy var fitKey = control("arrow.down.right.and.arrow.up.left", "Zoom: show the whole video", #selector(toggleZoom))
+    private func control(_ symbol: String, _ tip: String, _ action: Selector, main: Bool = false) -> KeyButton {
+        KeyButton("", symbol: symbol, tip: tip, role: main ? .main : .plain, height: 27, width: main ? 42 : 30, target: self, action: action)
+    }
+    private let slider = Scrubber()
     private let clock = UI.label("0:00", size: 10.5, color: .secondaryLabelColor)
     private var bar: NSStackView?
-    private static let barHeight: CGFloat = 28
+    private static let barHeight: CGFloat = 38
     /// The video fills the pane, cut at the sides or top and bottom, instead of fitting inside it.
     private(set) var zoomed = false
     private var player: AVPlayer?
@@ -43,6 +52,11 @@ final class VideoPreview: NSView {
         return can
     }
 
+    /// A song, a recording, a sound effect. One this Mac cannot play after all goes to Quick Look (`onFailure`).
+    static func isSound(_ path: String) -> Bool {
+        UTType(filenameExtension: (path as NSString).pathExtension.lowercased())?.conforms(to: .audio) == true
+    }
+
     var isPlaying: Bool { player.map { $0.timeControlStatus != .paused } ?? false }
 
     /// How far the video has got, 0 to 1.
@@ -65,6 +79,9 @@ final class VideoPreview: NSView {
             v.frame = NSRect(x: 0, y: Self.barHeight, width: bounds.width, height: max(bounds.height - Self.barHeight, 0))
             addSubview(v)
             playerView = v
+            card.autoresizingMask = v.autoresizingMask
+            card.frame = v.frame
+            addSubview(card)
             buildBar()
             return v
         }()
@@ -72,7 +89,10 @@ final class VideoPreview: NSView {
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         self.player = player
-        view.player = player
+        isSound = Self.isSound(path)
+        view.isHidden = isSound
+        card.isHidden = !isSound
+        if isSound { card.show(path, asset: item.asset) } else { view.player = player }
         player.isMuted = muted
         refreshBar()
         observations = [
@@ -80,7 +100,10 @@ final class VideoPreview: NSView {
                 DispatchQueue.main.async {
                     guard let self, self.path == path else { return }
                     if item.status == .failed { self.onFailure(path) }
-                    else if item.status == .readyToPlay, self.startWhenReady { self.startWhenReady = false; self.player?.play() }
+                    else if item.status == .readyToPlay {
+                        self.refreshBar() // now its length is known
+                        if self.startWhenReady { self.startWhenReady = false; self.player?.play() }
+                    }
                 }
             },
             player.observe(\.timeControlStatus) { [weak self] _, _ in
@@ -96,20 +119,24 @@ final class VideoPreview: NSView {
     }
 
     private var muted = false
+    private(set) var isSound = false
+    private var themeObserver: NSObjectProtocol?
+    deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
 
     private func buildBar() {
         slider.target = self
         slider.action = #selector(slid)
-        slider.isContinuous = true
-        slider.controlSize = .small
-        slider.setAccessibilityLabel("Position in the video")
+        themeObserver = NotificationCenter.default.addObserver(forName: AppTheme.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.slider.needsDisplay = true
+            self?.card.paint()
+        }
         clock.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         clock.setContentHuggingPriority(.required, for: .horizontal)
         clock.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let bar = NSStackView(views: [playButton, slider, clock, muteButton, zoomButton])
+        let bar = NSStackView(views: [playKey, pauseKey, slider, clock, muteKey, soundKey, fillKey, fitKey])
         bar.orientation = .horizontal
-        bar.spacing = 6
-        bar.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+        bar.spacing = 7
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
         slider.setContentHuggingPriority(.init(1), for: .horizontal)
         slider.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -131,28 +158,18 @@ final class VideoPreview: NSView {
     private func refreshBar() {
         guard bar != nil else { return }
         let playing = isPlaying
-        playButton.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: playing ? "Pause" : "Play")
-        playButton.toolTip = playing ? "Pause" : "Play"
-        playButton.setAccessibilityLabel(playing ? "Pause" : "Play")
-        muteButton.image = NSImage(systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", accessibilityDescription: nil)
-        muteButton.toolTip = muted ? "Sound On" : "Sound Off"
-        muteButton.setAccessibilityLabel(muted ? "Sound On" : "Sound Off")
-        zoomButton.image = NSImage(systemSymbolName: zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)
-        zoomButton.toolTip = zoomed ? "Zoom: show the whole video" : "Zoom: fill the preview with the video"
-        zoomButton.setAccessibilityLabel(zoomed ? "Show the whole video" : "Fill the preview with the video")
-        if !sliding { slider.doubleValue = fraction }
+        for (key, shown) in [(playKey, !playing), (pauseKey, playing), (muteKey, !muted), (soundKey, muted),
+                             (fillKey, !zoomed && !isSound), (fitKey, zoomed && !isSound)] where key.isHidden == shown { key.isHidden = !shown }
+        if !slider.dragging { slider.fraction = fraction }
         let total = player?.currentItem?.duration.seconds ?? 0, now = player?.currentItem?.currentTime().seconds ?? 0
         clock.stringValue = Self.time(now) + " / " + Self.time(total)
     }
 
-    private var sliding = false
-
     @objc private func playPressed() { toggle() }
 
     @objc private func slid() {
-        // Follows the knob while it is dragged, and the video carries on from there.
-        sliding = NSApp.currentEvent?.type == .leftMouseDragged || NSApp.currentEvent?.type == .leftMouseDown
-        seek(slider.doubleValue)
+        // Follows the knob while it is dragged, and it carries on from there.
+        seek(slider.fraction)
     }
 
     private func seek(_ fraction: Double) {
@@ -177,6 +194,17 @@ final class VideoPreview: NSView {
 
     #if DEBUG
     var debugGravity: String { playerView?.videoGravity == .resizeAspectFill ? "fill" : "fit" }
+    var debugCard: SoundCard { card }
+    var debugClock: String { clock.stringValue }
+    var debugScrubber: Scrubber { slider }
+    /// Play or Pause, whichever is shown.
+    var debugPlayKey: KeyButton { playKey.isHidden ? pauseKey : playKey }
+    /// Every control that is shown lies inside the preview, and none on another.
+    var debugBarFits: Bool {
+        layoutSubtreeIfNeeded()
+        let shown = (bar?.arrangedSubviews ?? []).filter { !$0.isHidden }.map { $0.convert($0.bounds, to: self) }
+        return !shown.isEmpty && shown.allSatisfy { bounds.contains($0) && $0.width > 20 } && zip(shown, shown.dropFirst()).allSatisfy { $0.maxX <= $1.minX }
+    }
     var debugMuted: Bool { player?.isMuted ?? false }
     func debugSeek(_ fraction: Double) { seek(fraction) }
     #endif

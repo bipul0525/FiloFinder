@@ -35,6 +35,7 @@ final class Tab {
         switch parts[0] {
         case storagePage: return "Storage"
         case freeUpPage: return "Free Up Space"
+        case cloudPage where parts.count > 1 && parts[1] == Google.all: return Google.allTitle
         default: return parts.count > 1 ? CloudAccounts.shared.account(parts[1])?.name ?? "Cloud" : "Add Cloud Storage"
         }
     }
@@ -119,7 +120,7 @@ func volumeName(_ path: String) -> String {
     return (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? (path == "/" ? "Macintosh HD" : url.lastPathComponent)
 }
 
-/// The two panes of split view (captools: left = blue, right = amber).
+/// The two panes of split view.
 enum Side {
     case left, right
 

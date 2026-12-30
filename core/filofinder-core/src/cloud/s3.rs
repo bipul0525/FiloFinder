@@ -115,7 +115,7 @@ impl S3 {
         let xml = self.get_text("/", &[])?;
         Ok(blocks(&xml, "Bucket")
             .into_iter()
-            .filter_map(|b| Some(Entry { name: text(b, "Name")?, is_folder: true, size: 0, modified: text(b, "CreationDate").map_or(0, |d| parse_iso(&d)) }))
+            .filter_map(|b| Some(Entry { name: text(b, "Name")?, is_folder: true, size: 0, modified: text(b, "CreationDate").map_or(0, |d| parse_iso(&d)), online: None }))
             .collect())
     }
 
@@ -133,7 +133,7 @@ impl S3 {
             if let Some(full) = text(p, "Prefix") {
                 let name = full[prefix.len().min(full.len())..].trim_end_matches('/');
                 if !name.is_empty() {
-                    out.push(Entry { name: name.to_string(), is_folder: true, size: 0, modified: 0 });
+                    out.push(Entry { name: name.to_string(), is_folder: true, size: 0, modified: 0, online: None });
                 }
             }
         }
@@ -149,6 +149,7 @@ impl S3 {
                 is_folder: false,
                 size: text(c, "Size").and_then(|s| s.parse().ok()).unwrap_or(0),
                 modified: text(c, "LastModified").map_or(0, |d| parse_iso(&d)),
+                    online: None,
             });
         }
         let more = text(&xml, "IsTruncated").is_some_and(|t| t == "true");

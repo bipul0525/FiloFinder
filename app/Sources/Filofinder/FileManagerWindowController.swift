@@ -156,6 +156,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         window.minSize = NSSize(width: 900, height: 480)
         window.setFrameAutosaveName("FilofinderMain")
         if window.frame.origin == .zero { window.center() }
+        // A window that was once stretched wider than its screen (0.5.0 did that in split view) comes back whole.
+        if let seen = window.screen?.visibleFrame, window.frame.width > seen.width {
+            window.setFrame(NSRect(x: seen.minX, y: window.frame.minY, width: seen.width, height: window.frame.height), display: false)
+        }
         super.init(window: window)
         window.delegate = self
         Perf.mark("window created")
@@ -232,6 +236,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         leftPane = Perf.measure("build file pane") { PaneView(fm: self, side: .left) }
         panes.isVertical = true
         panes.dividerStyle = .thick
+        panes.hairline = true
         panes.delegate = self
         panes.addArrangedSubview(leftPane)
 
@@ -338,6 +343,14 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             if self.activeTab.isVirtual { self.refresh(nil) }
         }
 
+        // A file reached the cloud, or did not.
+        NotificationCenter.default.addObserver(forName: UploadWatch.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            CloudBadge.recheck()
+            NotificationCenter.default.post(name: CloudBadge.changed, object: nil)
+            self.updateStatus()
+        }
+
         frameMonitor.onReport = { [weak self] r in
             self?.frameText = String(format: "%.0f fps @ %.0f Hz · dropped %d", r.fps, r.refreshHz, r.dropped)
             self?.updateStatus()
@@ -405,9 +418,11 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     var pageTitle: [String]? {
         if storageBuilt, !storagePage.isHidden { return ["Storage"] }
         if archiveBuilt, !archivePage.isHidden { return ["Free Up Space"] }
-        if cloudBuilt, !cloudPage.isHidden { return ["Cloud"] + (cloudPage.account.map { [$0.name] } ?? []) }
+        if cloudBuilt, !cloudPage.isHidden { return ["Cloud"] + (cloudPage.shownTitle.map { [$0] } ?? []) }
         return nil
     }
+    /// The cloud account on screen, if one is.
+    var shownCloudAccount: String? { cloudBuilt && !cloudPage.isHidden ? cloudPage.shownID : nil }
     /// A page opened, closed or changed what it shows.
     func pageChanged() {
         guard !applyingPage else { return }
@@ -423,7 +438,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if storageBuilt, !storagePage.isHidden { return storagePage.location }
         if archiveBuilt, !archivePage.isHidden { return Tab.freeUpPage }
         if cloudBuilt, !cloudPage.isHidden {
-            return cloudPage.account.map { [Tab.cloudPage, $0.id].joined(separator: Tab.pageSeparator) } ?? Tab.cloudPage
+            return cloudPage.shownID.map { [Tab.cloudPage, $0].joined(separator: Tab.pageSeparator) } ?? Tab.cloudPage
         }
         return nil
     }
@@ -439,6 +454,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         breadcrumbs.update()
         tabBar.update()
         toolbar.update()
+        tree.update()
         window?.title = activeTab.name
     }
     /// Several pages open and close in `body`: count it as one step.
@@ -529,14 +545,14 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         return views[dividerIndex].isHidden || views[dividerIndex + 1].isHidden
     }
 
-    // Tree 80–540, preview 200–700; split panes at least 20% each (captools limits).
+    // Tree 80–540, preview 200–700; split panes at least 20% each (captools limits), and wide enough to work in.
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        if splitView === panes { return splitView.bounds.width * 0.2 }
+        if splitView === panes { return max(splitView.bounds.width * 0.2, 280) }
         return index == 0 ? 80 : max(proposed, splitView.bounds.width - 700)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat {
-        if splitView === panes { return splitView.bounds.width * 0.8 }
+        if splitView === panes { return min(splitView.bounds.width * 0.8, splitView.bounds.width - 280) }
         return index == 0 ? 540 : min(proposed, splitView.bounds.width - 200)
     }
 
@@ -627,14 +643,17 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     #if DEBUG
     func debugTreeRows() -> String { tree.debugRows() }
+    var debugToolbar: ToolbarView { toolbar }
     var debugPanel: FilePanel { panel }
+    var debugTransfersShown: Bool { toolbar.debugTransfersShown }
     func debugOpenTab(_ path: String) { let t = Tab(path: path); tabs.append(t); switchTo(t) }
     var debugSelectedText: String? { leftPane.footer.debugSelectedText }
     var debugInspector: PreviewPaneView { preview }
+    func debugPane(_ side: Side) -> PaneView { side == .left ? leftPane : rightPane }
+    var debugPanes: NSSplitView { panes }
     var debugPreviewTab: Bool { leftPane.previewTabShown }
     var debugSelectedSize: String { leftPane.footer.debugSelectedSize }
     func debugRefreshStatus() { updateStatus() }
-    var debugToolbar: ToolbarView { toolbar }
 
     func debugDumpLayout() -> String {
         func f(_ v: NSView) -> String { "\(type(of: v)) hidden=\(v.isHidden) frame=\(v.frame)" }
@@ -665,8 +684,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         if let preview = previewIfBuilt, !preview.isHidden, preview.frame.width >= 200 { previewWidth = preview.frame.width }
     }
 
-    /// Makes `side` the target of toolbar and keyboard actions (a click in
-    /// the pane, or Tab). Only the panes' chrome changes; the file lists are
+    /// Makes `side` the target of toolbar and keyboard actions (the pointer
+    /// in the pane, a click, or Tab). Only the panes' chrome changes; the file lists are
     /// left alone, so focusing mid-click never rebuilds what was clicked.
     func focus(_ side: Side) {
         let side = splitMode ? side : .left
@@ -678,6 +697,13 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         updateStatus()
         quickLook.selectionChanged()
         window?.title = activeTab.name
+    }
+
+    /// The pointer has come to rest in a pane. Not while a name or a filter is being typed: that would end it.
+    func pointerRested(in side: Side) {
+        guard splitMode, side != focused, let window, window.attachedSheet == nil, !(window.firstResponder is NSText) else { return }
+        focus(side)
+        window.makeFirstResponder(focusTarget)
     }
 
     var focusTarget: NSView { panel.focusTarget }
@@ -785,6 +811,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
                             view: (field: SortField, descending: Bool, query: String), keepSelection: Bool,
                             started: CFTimeInterval, onSuccess: (() -> Void)?) {
         tab.loading = false
+        if CloudSync.place(of: path) != nil { CloudBadge.recheck() }
         if activity?.hasPrefix("Opening “") == true { setActivity(nil) }
         switch result {
         case .success(let listing):
@@ -901,6 +928,22 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         go(tab, to: target) {
             tab.back.append(from)
             tab.forward.removeAll()
+        }
+    }
+
+    /// Opens `folder` in this tab, on one of its files.
+    func open(_ folder: String, on name: String) {
+        let tab = activeTab, from = tab.path
+        go(tab, to: folder) { [weak self] in
+            tab.back.append(from)
+            tab.forward.removeAll()
+            tab.selection = [name]
+            self?.previewName = name
+            DispatchQueue.main.async {
+                guard let self, self.activeTab === tab, let i = tab.listing?.indexOf(name: name) else { return }
+                if self.viewMode == .grid { self.panel.grid.scrollToItems(at: [IndexPath(item: Int(i), section: 0)], scrollPosition: .nearestHorizontalEdge) }
+                else { self.panel.list.scrollRowToVisible(Int(i)) }
+            }
         }
     }
 
@@ -1152,7 +1195,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         guard requireRealFolder(), let format = sender.representedObject as? String else { return }
         ops.pasteLoose(into: activeTab.path, format: format)
     }
-    /// Copies the selected picture itself (not the file), as PNG or JPEG, to paste where files are not taken.
+    /// Copies the selected picture itself (not the file) as PNG, JPEG or HEIC, to paste where files are not taken.
     @objc func copyPictureAs(_ sender: NSMenuItem) {
         guard let format = sender.representedObject as? String, let path = selectedPaths().first else { return }
         copyPicture(path, format: format)
@@ -1193,11 +1236,15 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     func copyPicture(_ path: String, format: String, done: (() -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image = ImageClipboard.image(at: path)
+            // Already in that format: it is copied as it is, with nothing lost.
+            let same = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap(CGImageSourceGetType) as String? == "public.\(format)"
+            let original = same ? FileManager.default.contents(atPath: path) : nil
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let image {
-                    ImageClipboard.put(image, format: format)
-                    UI.hud("Picture copied as \(format == "jpeg" ? "JPEG" : "PNG")", in: self.window)
+                    ImageClipboard.put(image, format: format, original: original)
+                    self.clipboardCard.check()
+                    if !self.clipboardCard.isOut { UI.hud("Picture copied as \(format.uppercased())", in: self.window) }
                 } else {
                     UI.hud("This picture could not be read", in: self.window)
                 }
@@ -1663,9 +1710,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 
     /// Uploads files to an account: into the folder last open in it.
     func uploadToCloud(_ paths: [String], account id: String) {
+        if id == Google.all { uploadToRoomiest(paths); return }
         guard let account = CloudAccounts.shared.account(id) else { return }
         // An account that lists buckets needs one chosen first.
-        if account.kind == .s3, (account.bucket ?? "").isEmpty, account.inbox.isEmpty {
+        if !account.takesFiles {
             showCloud(account: id)
             UI.hud("Open a bucket in “\(account.name)” first: uploads then go to the folder last open", in: window)
             return
@@ -1679,6 +1727,20 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
             default: break
             }
             if !self.cloudPage.isHidden, self.cloudPage.account?.id == id { self.cloudPage.reload() }
+        }
+    }
+
+    /// Uploads files to whichever Google account has the most room.
+    private func uploadToRoomiest(_ paths: [String]) {
+        CloudAccounts.shared.roomiest(for: paths) { [weak self] account, needed, most in
+            guard let self else { return }
+            if let account {
+                self.uploadToCloud(paths, account: account.id)
+            } else if let most {
+                UI.hud("No Google account has room for \(Storage.text(needed)). The most free is \(Storage.text(most)).", in: self.window)
+            } else {
+                UI.hud("None of your Google accounts answered. Open one to see why.", in: self.window)
+            }
         }
     }
 
@@ -2026,10 +2088,10 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(setColumnView(_:)): item.state = viewMode == .columns ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off
         case #selector(pasteItems(_:)), #selector(pasteStandard(_:)): return ops.canPaste && !ops.busy
-        case #selector(pastePictureAs(_:)): return ops.looseKind == .picture && !ops.busy && !activeTab.isVirtual
+        case #selector(pastePictureAs(_:)): return ops.holdsPicture && !ops.busy && !activeTab.isVirtual
         case #selector(markUp(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Inspector.isImage) == true
         case #selector(transcribe(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Transcription.canTranscribe) == true
-        case #selector(markUpClipboard(_:)): return ImageClipboard.hasImage
+        case #selector(markUpClipboard(_:)): return ops.holdsPicture
         case #selector(copyPictureAs(_:)): return activeTab.selection.count == 1 && selectedPaths().first.map(Inspector.isImage) == true
         case #selector(undoAction(_:)): return ops.canUndo
         case #selector(redoAction(_:)): return false
@@ -2070,6 +2132,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
 /// line" left after closing the folder tree. (Tint is for debug probes.)
 final class TintSplitView: NSSplitView {
     var tint: NSColor?
+    /// A thin line in the middle of a wide divider, in place of the system's dot.
+    var hairline = false
     override var dividerColor: NSColor { tint ?? super.dividerColor }
 
     override func drawDivider(in rect: NSRect) {
@@ -2081,6 +2145,8 @@ final class TintSplitView: NSSplitView {
             let after = isVertical ? views[i + 1].frame.minX : views[i + 1].frame.minY
             if abs(before - start) < 1.5 || abs(after - end) < 1.5 { return }
         }
-        super.drawDivider(in: rect)
+        guard hairline, tint == nil else { super.drawDivider(in: rect); return }
+        NSColor.separatorColor.setFill()
+        NSRect(x: rect.midX.rounded(.down), y: rect.minY, width: 1, height: rect.height).fill()
     }
 }

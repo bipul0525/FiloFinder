@@ -13,7 +13,7 @@ building the FiloBroot fork. Thank you.
 
 | Fix | What changes |
 |---|---|
-| Split view ignored clicks and scrolling in the focused pane | The focus ring lets mouse events through. A pane takes focus when you click it (or press Tab), not when the pointer passes over it |
+| Split view ignored clicks and scrolling in the focused pane | The focus ring lets mouse events through. A pane is in use once the pointer rests in it, on a click, or with Tab (not while the pointer is on its way up to the toolbar, or while you type a name or a filter) |
 | Tag colours could freeze the window | Tags are read in the background, for visible rows only, and cached |
 | Opening Trash moved the sidebar highlight to Home | The Trash row is selected directly |
 | Sidebar highlight jumped between two rows for the same folder | The row you clicked keeps the highlight |
@@ -75,7 +75,7 @@ the app. What is in it:
 | Yours | A picture of your own behind the files (blur, strength, behind the folder tree too); Settings window; FiloFinder's mark on tabs |
 | Updates | Told, shown what changed, installed on agreement |
 
-## Built, in the next release
+## v0.5.0 (released)
 
 | Area | What |
 |---|---|
@@ -94,6 +94,26 @@ the app. What is in it:
 
 The counts arrive at `https://filofinder.bipul.site/count` ([landing/src/people.js](../landing/src/people.js)); `npm run people` in `landing/` shows them.
 
+## v0.6.0 (released)
+
+| Area | What |
+|---|---|
+| Copying pictures | Copying an image file copies the image too, byte for byte in its own format, with PNG and TIFF for apps that ask for those. The card for copied pictures comes up at once, also for a picture file copied in Finder. The preview's Copy button has PNG, JPEG and HEIC beside it |
+| SVG drawings | An SVG is treated as a picture: preview, Mark Up, Copy (the drawing, PNG, TIFF and the file), Copy as, Copy SVG Code, Convert in several sizes, the copied-picture card, use as background. The engine draws it with `resvg` (MIT/Apache-2.0): on 202 real files it came close to Safari's engine, where AppKit got 40 visibly wrong. It runs no scripts and opens no other files. Not turned in place, as a drawing has no pixels. Animations show their first moment. |
+| Upload state and nothing lost | In the folder of a cloud app (Google Drive, Dropbox, OneDrive, iCloud Drive) each item has a mark: in the cloud, only there, uploading, waiting, or failed with the reason. macOS keeps this for every such app, so nothing is asked of Google. The status bar and the ring at the top count what is left; it is followed over a restart. Deleting an original, or the copy, before the upload is confirmed asks first; so does emptying the Trash, and deleting what a copy is still reading. A move into or out of a cloud folder is a compared copy with the original in the Trash, and a drag copies (⌘ moves). A Google account's own folder takes no files, so it opens on My Drive and pastes go there. Connected accounts: an upload never replaces a file of the same name, and an edit that could not be sent is kept and sent again. Not known: how many percent of a file is up. With Google's "mirror" setting the folder is an ordinary one and has no marks. |
+| Markdown preview | Formatted like on GitHub: tables, checklists, notes, footnotes, code, pictures beside the file. Parsed in the engine (pulldown-cmark), shown in a web view with scripts off, which is only started for the first Markdown file. Web pictures load on request; links open in the browser or show the file |
+| Folders in the preview | What is in the folder, as small pictures with a count by kind, in place of a big folder icon. A click goes there. Also for folders in archives |
+| Music in the preview | Played by FiloFinder itself, with cover, title and artist. Quick Look drew its Play button from another process, where it could not follow the theme and was not seen. Videos have the same clear controls |
+| Preview height | The line under the preview is dragged up or down. Pictures and the rest (documents, folders) each keep their own height |
+| Split view | The window keeps its size (the toolbar's buttons used to stretch it off the screen when the right pane was in use), the pane under the pointer is the one in use, and the panes' headers and frame follow the theme |
+| Google Drive | As a cloud account, any number of them. Sign-in in the browser (PKCE, answered on this Mac), straight to Google, keys in the Keychain. Files with the same name each get a row, Google's documents open in the browser and download as Office files, big uploads go on after a broken connection. Three ways in: Google's own Mac app (free and paid accounts, up to 4, every file), a client ID of one's own (Personal mode, every file), and Quick Sign-In with a client ID of the app's own, given at build time as `FILOFINDER_GOOGLE_CLIENT_ID`. Quick Sign-In asks for `drive.file` only (files added here or chosen on Google's page): Google wants no review for that and sets no limit on people |
+| Google Storage | All connected Google accounts together: free space, what takes it (Drive, Trash, the rest), biggest files, emptying the Trash. Uploads can go to whichever account has the most room |
+| Several cloud accounts | Switch between them in the page's header, each at the folder it was left at. Copy straight from one to another. Transfers of different accounts run side by side |
+| Other cloud apps' folders | What is in `~/Library/CloudStorage` (Google Drive for Desktop, Dropbox, OneDrive, …) is listed under Cloud. Nothing in it is read before it is opened |
+| WebDAV | Folders inside an uploaded folder are made on the server; before, their files failed |
+| Full screen | The logo stands in the corner the window's buttons leave empty, with a menu of what is otherwise in the hidden menu bar |
+| Copied-picture card | A capsule with the whole picture and its size in pixels, in place of a square cut from its middle |
+
 ## Next
 
 - SFTP servers, next to S3 and WebDAV.
@@ -106,6 +126,6 @@ The counts arrive at `https://filofinder.bipul.site/count` ([landing/src/people.
 
 ## Not building
 
-Auto-clean, auto-sort, a sync engine, our own drive mounting, sign-ins for Google Drive, Dropbox
+Auto-clean, auto-sort, a sync engine, our own drive mounting, sign-ins for Dropbox
 or OneDrive (their folders already work), bundled rclone, plugins, an embedded terminal. Each
 makes the app heavier or takes decisions away from the user.

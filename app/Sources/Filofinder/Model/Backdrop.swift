@@ -121,6 +121,7 @@ final class Backdrop {
     private static let maxSide = 2560
 
     private static func read(_ url: URL) -> CGImage? {
+        if Svg.isSvg(url.path) { return Svg.image(at: url.path, side: maxSide) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0 else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,

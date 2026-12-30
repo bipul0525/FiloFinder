@@ -30,7 +30,7 @@ Add `-viewMode list` or `-viewMode grid` after the folder to pick the view witho
 More checks, by name: `selection`, `sort`, `zip`, `paste`, `update`, `index`, `sizes`, `search`, `storage`, `drives`, `eject`,
 `transfer`, `archive`, `freeup`, `cloud`, `keychain`, `basics`, `photos`, `preview`, `clipboard`, `markup`,
 `transcribe`, `text`, `textsearch`, `textspeed`, `gone`, `video`, `autopreview`, `work`,
-`indexbusy`, `indexloss`, `indexquit`, `folderbusy`, `packed`, `session`, `columns`, `paths`, `about`, `headcount`, `freelist`, `firstread`, `narrow`. Each says at its top in `app/Sources/Filofinder/DebugTests2.swift`, `DebugTests3.swift`, `DebugTests4.swift`, `DebugTests5.swift`, `DebugTests6.swift` or `DebugTests7.swift` what it needs. The ones about the disk index run on a scratch folder that
+`indexbusy`, `indexloss`, `indexquit`, `folderbusy`, `packed`, `session`, `columns`, `paths`, `about`, `headcount`, `freelist`, `firstread`, `narrow`, `uploads`, `cloudsafe`, `gdrive`, `split`, `markdown`, `sound`, `folder`, `svg`, `svgcopy`. Each says at its top in `app/Sources/Filofinder/DebugTests2.swift`, `DebugTests3.swift`, `DebugTests4.swift`, `DebugTests5.swift`, `DebugTests6.swift`, or `DebugTests7.swift` to `DebugTests14.swift` what it needs. The ones about the disk index run on a scratch folder that
 stands in for the Mac's disk (`FILOFINDER_INDEX_ROOT=<folder>`), with their files kept apart from yours
 (`FILOFINDER_INDEX_DIR=<empty folder>`). Drive tests use a small disk image; cloud tests use `scripts/mock_cloud.py`,
 a tiny S3 and WebDAV server that checks every request's signature itself.

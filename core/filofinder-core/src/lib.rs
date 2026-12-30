@@ -7,6 +7,8 @@ pub mod content;
 pub mod dups;
 pub mod index;
 pub mod listing;
+pub mod markdown;
+pub mod svg;
 pub mod natural;
 pub mod ops;
 pub mod transfer;

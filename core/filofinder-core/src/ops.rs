@@ -144,44 +144,10 @@ pub fn copy_item(src: &Path, dest_dir: &Path, name: &str) -> OpResult<PathBuf> {
     Ok(target)
 }
 
-/// Moves `src` into `dest_dir` as `name`.
+/// Moves `src` into `dest_dir` as `name`. To another volume it is copied, compared
+/// byte for byte, and only then removed here.
 pub fn move_item(src: &Path, dest_dir: &Path, name: &str) -> OpResult<PathBuf> {
-    validate_name(name)?;
-    check_not_into_itself(src, dest_dir)?;
-    let target = dest_dir.join(name);
-    if same_device(src, dest_dir)? {
-        rename_excl(src, &target)?;
-        return Ok(target);
-    }
-    // Different volume: copy fully, verify, then remove the source.
-    let copied = copy_item(src, dest_dir, name)?;
-    if !same_content_shape(src, &copied) {
-        let _ = remove_any(&copied);
-        return Err(OpError::Io(src.to_path_buf(), io::Error::other("copy verification failed; original kept")));
-    }
-    remove_any(src).map_err(io_err(src))?;
-    Ok(copied)
-}
-
-/// Cheap verification: same kind, and for files the same byte size; for
-/// folders the same number of entries at every level.
-fn same_content_shape(a: &Path, b: &Path) -> bool {
-    let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else { return false };
-    if ma.file_type().is_dir() != mb.file_type().is_dir() {
-        return false;
-    }
-    if !ma.file_type().is_dir() {
-        return ma.file_type().is_symlink() || ma.len() == mb.len();
-    }
-    let names = |p: &Path| -> Option<Vec<std::ffi::OsString>> {
-        let mut v: Vec<_> = fs::read_dir(p).ok()?.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
-        v.sort();
-        Some(v)
-    };
-    match (names(a), names(b)) {
-        (Some(na), Some(nb)) if na == nb => na.iter().all(|n| same_content_shape(&a.join(n), &b.join(n))),
-        _ => false,
-    }
+    crate::transfer::transfer_item(src, dest_dir, name, crate::transfer::Mode::Move, &Control::new(), &|_| {})
 }
 
 /// Renames in place. Case-only renames ("a.txt" → "A.txt") are allowed on

@@ -33,7 +33,7 @@ helps free space safely, and finds anything at once.
 
 ## Not building
 
-Auto-clean, auto-sort, a sync engine, our own drive mounting, Google/Dropbox/OneDrive sign-ins,
+Auto-clean, auto-sort, a sync engine, our own drive mounting, Dropbox/OneDrive sign-ins (Google Drive was built after 0.5.0),
 bundled rclone, an NTFS driver, help with creating extra free accounts, online-only placeholders
 (they need notarisation), decorative extras.
 

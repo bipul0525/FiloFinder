@@ -6,6 +6,10 @@ final class TransfersButton: NSButton {
     var fraction: Double = 0 {
         didSet { needsDisplay = true }
     }
+    /// The arrow points up: the files are here, and on their way to the cloud.
+    var isUploading = false {
+        didSet { if isUploading != oldValue { needsDisplay = true } }
+    }
 
     init(target: AnyObject?, action: Selector?) {
         super.init(frame: .zero)
@@ -38,7 +42,7 @@ final class TransfersButton: NSButton {
         arc.stroke()
         // A small arrow in the middle says what the ring is about.
         let config = NSImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
-        if let arrow = NSImage(systemSymbolName: "arrow.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+        if let arrow = NSImage(systemSymbolName: isUploading ? "arrow.up" : "arrow.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
             let tinted = NSImage(size: arrow.size, flipped: false) { rect in
                 arrow.draw(in: rect)
                 NSColor.secondaryLabelColor.set()
@@ -77,6 +81,8 @@ final class TransferRow: NSView {
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 4
+        // The marks stand in one line at the right.
+        text.setHuggingPriority(.init(1), for: .horizontal)
         let row = UI.hstack([text, mark, pause, stop], spacing: 6)
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -123,11 +129,60 @@ final class TransferRow: NSView {
     @objc private func cancel() { Transfers.shared.cancel(job) }
 }
 
+/// Files that Google Drive, Dropbox and the like are sending, once they are in their folder. There is
+/// nothing to pause or stop here: that app does the work.
+final class UploadRow: NSView {
+    let batch: UploadWatch.Batch
+    private let title: NSTextField
+
+    init(_ batch: UploadWatch.Batch) {
+        self.batch = batch
+        title = UI.label(batch.title, size: 12, weight: .medium, color: .labelColor)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let detail = UI.label(batch.detail, size: 10.5, color: .secondaryLabelColor)
+        detail.maximumNumberOfLines = 3
+        detail.lineBreakMode = .byWordWrapping
+        detail.cell?.wraps = true
+        detail.preferredMaxLayoutWidth = 310
+        title.lineBreakMode = .byTruncatingMiddle
+        title.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let bar = UsageBar()
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.parts = [(CGFloat(batch.fraction), AppTheme.gauge)]
+        bar.isHidden = batch.left == 0 || batch.total == 1
+        let state: CloudSync.State = batch.left == 0 ? .uploaded : batch.problem.map { .failed($0) } ?? .uploading
+        let look = CloudBadge.look(state, place: batch.place)
+        let mark = NSImageView(image: CloudBadge.image(look.symbol, size: 14) ?? NSImage())
+        mark.contentTintColor = batch.left == 0 ? .systemGreen : look.tint
+        mark.toolTip = look.words
+        mark.setContentHuggingPriority(.required, for: .horizontal)
+        mark.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let text = NSStackView(views: [title, bar, detail])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 4
+        // The marks stand in one line at the right.
+        text.setHuggingPriority(.init(1), for: .horizontal)
+        let row = UI.hstack([text, mark], spacing: 8)
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 9), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            bar.widthAnchor.constraint(equalTo: text.widthAnchor), bar.heightAnchor.constraint(equalToConstant: 5),
+            title.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 /// The list behind the toolbar's transfers button.
 final class TransfersPopover: NSViewController {
     private let stack = NSStackView()
     private var rows: [TransferRow] = []
-    private var observer: NSObjectProtocol?
+    private var observer: NSObjectProtocol?, uploads: NSObjectProtocol?
     private let clear = NSButton(title: "Clear Finished", target: nil, action: nil)
 
     override func loadView() {
@@ -160,25 +215,29 @@ final class TransfersPopover: NSViewController {
         observer = NotificationCenter.default.addObserver(forName: Transfers.changed, object: nil, queue: .main) { [weak self] _ in
             self?.update()
         }
+        uploads = NotificationCenter.default.addObserver(forName: UploadWatch.changed, object: nil, queue: .main) { [weak self] _ in self?.rebuild() }
     }
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let uploads { NotificationCenter.default.removeObserver(uploads) }
         observer = nil
+        uploads = nil
     }
 
     private func update() {
         let jobs = Transfers.shared.jobs
         if jobs.map(\.id) != rows.map(\.job.id) { rebuild() } else { rows.forEach { $0.refresh() } }
-        clear.isHidden = jobs.allSatisfy(\.isActive)
+        clear.isHidden = nothingFinished
     }
 
     private func rebuild() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         // Newest first.
         rows = Transfers.shared.jobs.reversed().map(TransferRow.init)
-        for (i, row) in rows.enumerated() {
+        let sent = UploadWatch.shared.batches.reversed().map(UploadRow.init)
+        for (i, row) in (sent as [NSView] + rows).enumerated() {
             if i > 0 {
                 let line = NSBox()
                 line.boxType = .separator
@@ -188,17 +247,20 @@ final class TransfersPopover: NSViewController {
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        if rows.isEmpty {
+        if rows.isEmpty, sent.isEmpty {
             let none = UI.label("No copies or moves", size: 12)
             stack.addArrangedSubview(none)
             stack.setCustomSpacing(10, after: none)
         }
         rows = rows.reversed() // same order as Transfers.shared.jobs
-        clear.isHidden = Transfers.shared.jobs.allSatisfy(\.isActive)
+        clear.isHidden = nothingFinished
     }
+
+    private var nothingFinished: Bool { Transfers.shared.jobs.allSatisfy(\.isActive) && UploadWatch.shared.batches.allSatisfy { $0.left > 0 } }
 
     @objc private func clearFinished() {
         Transfers.shared.clearFinished()
-        if Transfers.shared.jobs.isEmpty { dismiss(nil) }
+        UploadWatch.shared.clearFinished()
+        if Transfers.shared.jobs.isEmpty, UploadWatch.shared.batches.isEmpty { dismiss(nil) }
     }
 }

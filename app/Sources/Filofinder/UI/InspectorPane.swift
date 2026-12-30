@@ -1,5 +1,6 @@
 import AppKit
 import Quartz
+import UniformTypeIdentifiers
 
 /// One fact in the inspector: a small caption over its value. A click
 /// copies the value.
@@ -81,8 +82,23 @@ final class PreviewPaneView: NSView {
     private var shownStamp = ""
     /// A file Quick Look has still to be given, once the pane is on screen with a size.
     private var qlWaiting: String?
-    /// Videos this Mac can play itself are played here, so their thumbnail's play mark can run them.
+    /// Sounds, and videos this Mac can play itself, are played here, with controls that follow the theme.
     private let videoView = VideoPreview()
+    /// Markdown is shown formatted, or as its plain text when asked.
+    private let markdownView = MarkdownPreview()
+    /// A folder shows what is in it.
+    private let folderView = FolderPreview()
+    private var showsFolder = false
+    private static let plainKey = "markdownAsText"
+    private var asPlainText = UserDefaults.standard.bool(forKey: plainKey)
+    private lazy var plainButton = KeyButton("", symbol: "chevron.left.forwardslash.chevron.right", tip: "Show the plain Markdown text", height: 25, width: 32, target: self, action: #selector(switchMarkdown))
+    private lazy var formattedButton = KeyButton("", symbol: "doc.richtext", tip: "Show it formatted", height: 25, width: 32, target: self, action: #selector(switchMarkdown))
+    /// Dragged to make the preview taller or shorter.
+    private let grip = PaneGrip()
+    private var previewHeight: NSLayoutConstraint!
+    private var heightAtStart: CGFloat = 0
+    /// Something to read gets more of the pane than something to glance at, and each keeps the height it was given.
+    private var isReading = false { didSet { if isReading != oldValue { placeGrip() } } }
     private var qlPath: String?
     private let placeholder = UI.label("Select a file to preview", size: 12, color: .tertiaryLabelColor)
     private let scroll = NSScrollView()
@@ -109,12 +125,14 @@ final class PreviewPaneView: NSView {
                                    KeyButton("", symbol: "chevron.right", tip: "Next item", joint: .right, height: 25, width: 28, target: self, action: #selector(nextItem)))
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let header = UI.hstack([counter, spacer, steps, close], spacing: 6)
+        let header = UI.hstack([counter, spacer, plainButton, formattedButton, steps, close], spacing: 6)
+        plainButton.isHidden = true
+        formattedButton.isHidden = true
 
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 16, right: 12)
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 14, bottom: 16, right: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let flipped = Flipped()
         flipped.translatesAutoresizingMaskIntoConstraints = false
@@ -126,16 +144,37 @@ final class PreviewPaneView: NSView {
 
         pictureView.isHidden = true
         videoView.isHidden = true
+        folderView.isHidden = true
+        folderView.onOpen = { [weak fm] folder, file in
+            if let file { fm?.open(folder, on: file) } else { fm?.navigate(to: folder) }
+        }
+        markdownView.isHidden = true
+        markdownView.onFile = { [weak self] in self?.follow($0) }
         videoView.onChange = { [weak fm] in fm?.playbackChanged() }
         videoView.onFailure = { [weak self] path in
             // Not a video the player reads after all: Quick Look shows it.
             guard let self, self.shownPath == path else { return }
             self.quickLook(path)
         }
-        for v in [header, ql, pictureView, videoView, placeholder, scroll] as [NSView] {
+        for v in [header, ql, pictureView, videoView, markdownView, folderView, placeholder, scroll, grip] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        grip.isHidden = true
+        grip.onStart = { [weak self] in self.map { $0.heightAtStart = $0.previewHeight.constant } }
+        NotificationCenter.default.addObserver(forName: CloudBadge.changed, object: nil, queue: .main) { [weak self] note in self?.cloudChanged(note.object as? Set<String>) }
+        grip.onDrag = { [weak self] down in self.map { $0.previewHeight.constant = $0.allowed($0.heightAtStart + down) } }
+        grip.onEnd = { [weak self] in
+            guard let self, self.bounds.height > 0 else { return }
+            UserDefaults.standard.set(Double(self.previewHeight.constant / self.bounds.height), forKey: self.heightKey)
+        }
+        grip.onReset = { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.removeObject(forKey: self.heightKey)
+            self.placeGrip()
+        }
+        // The preview takes the upper part; what there is to know, the rest.
+        previewHeight = ql.heightAnchor.constraint(equalToConstant: 260)
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
@@ -143,9 +182,10 @@ final class PreviewPaneView: NSView {
             ql.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
             ql.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             ql.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            // The preview takes the upper part; what there is to know, the rest.
-            ql.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.34),
-            scroll.topAnchor.constraint(equalTo: ql.bottomAnchor, constant: 4),
+            previewHeight,
+            grip.topAnchor.constraint(equalTo: ql.bottomAnchor), grip.heightAnchor.constraint(equalToConstant: PaneGrip.thickness),
+            grip.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1), grip.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: grip.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -153,6 +193,10 @@ final class PreviewPaneView: NSView {
             pictureView.leadingAnchor.constraint(equalTo: ql.leadingAnchor), pictureView.trailingAnchor.constraint(equalTo: ql.trailingAnchor),
             videoView.topAnchor.constraint(equalTo: ql.topAnchor), videoView.bottomAnchor.constraint(equalTo: ql.bottomAnchor),
             videoView.leadingAnchor.constraint(equalTo: ql.leadingAnchor), videoView.trailingAnchor.constraint(equalTo: ql.trailingAnchor),
+            markdownView.topAnchor.constraint(equalTo: ql.topAnchor), markdownView.bottomAnchor.constraint(equalTo: ql.bottomAnchor),
+            markdownView.leadingAnchor.constraint(equalTo: ql.leadingAnchor), markdownView.trailingAnchor.constraint(equalTo: ql.trailingAnchor),
+            folderView.topAnchor.constraint(equalTo: ql.topAnchor), folderView.bottomAnchor.constraint(equalTo: ql.bottomAnchor),
+            folderView.leadingAnchor.constraint(equalTo: ql.leadingAnchor), folderView.trailingAnchor.constraint(equalTo: ql.trailingAnchor),
             placeholder.centerXAnchor.constraint(equalTo: centerXAnchor),
             placeholder.centerYAnchor.constraint(equalTo: ql.centerYAnchor),
             flipped.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
@@ -192,6 +236,8 @@ final class PreviewPaneView: NSView {
             ql.isHidden = true
             pictureView.isHidden = true
             videoView.isHidden = true
+            leaveMarkdown()
+            leaveFolder()
             show(paths: [])
             return
         }
@@ -199,11 +245,11 @@ final class PreviewPaneView: NSView {
         counter.stringValue = "\(Int(index) + 1) / \(tab.rows.count)"
         var path = tab.fullPath(previewName)
         // In an archive: a real copy is made to look at. What can be done with a file is not offered for it.
-        let packed = tab.archive != nil
-        if packed {
-            let row = tab.row(Int(index))
-            if row?.kind == .folder || (row?.size ?? 0) > 200_000_000 {
-                nothing(row?.kind == .folder ? "A folder in an archive" : "Open it to see it: it is large")
+        let packed = tab.archive != nil, row = tab.row(Int(index))
+        showsFolder = row?.kind == .folder
+        if packed, !showsFolder {
+            if (row?.size ?? 0) > 200_000_000 {
+                nothing("Open it to see it: it is large")
                 return
             }
             guard let real = Packed.readyCopy(path) else {
@@ -218,7 +264,7 @@ final class PreviewPaneView: NSView {
         }
         // The same name can be a different picture a moment later: a screenshot still
         // being written, a download finishing, an edit in another app.
-        let stamp = Self.stamp(path)
+        let stamp = Self.stamp(path) + (showsFolder ? "folder \(fm.showsHidden)" : "")
         if shownPath != path || shownStamp != stamp {
             shownPath = path
             shownStamp = stamp
@@ -235,7 +281,14 @@ final class PreviewPaneView: NSView {
         ql.isHidden = true
         pictureView.isHidden = true
         videoView.isHidden = true
+        leaveMarkdown()
+        leaveFolder()
         show(paths: [])
+    }
+
+    private func leaveFolder() {
+        if folderView.path != nil { folderView.clear() }
+        folderView.isHidden = true
     }
 
     var debugShown: String? { shownPath }
@@ -246,9 +299,98 @@ final class PreviewPaneView: NSView {
         return "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec).\(st.st_size)"
     }
 
-    /// Pictures are drawn here; everything else goes to Quick Look.
+    // MARK: How tall the preview is
+
+    private static func isDocument(_ path: String) -> Bool {
+        guard let type = UTType(filenameExtension: (path as NSString).pathExtension) else { return false }
+        return [.text, .compositeContent, .spreadsheet, .presentation, .epub].contains { type.conforms(to: $0) } || MarkdownPreview.canShow(path)
+    }
+
+    private var heightKey: String { isReading ? "previewShareDocuments" : "previewShareOther" }
+
+    /// Neither part can be dragged away: the header and the file's name with its buttons stay in reach.
+    private func allowed(_ height: CGFloat) -> CGFloat { max(110, min(height, bounds.height - 200)) }
+
+    private func placeGrip() {
+        let share = UserDefaults.standard.double(forKey: heightKey)
+        previewHeight.constant = allowed(bounds.height * (share > 0 ? share : isReading ? 0.62 : 0.34))
+    }
+
+    /// The share of the pane is what is kept, so it fits a window of any height.
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        placeGrip()
+    }
+
+    private func leaveMarkdown() {
+        if markdownView.path != nil { markdownView.clear() }
+        markdownView.isHidden = true
+        plainButton.isHidden = true
+        formattedButton.isHidden = true
+    }
+
+    /// Formatted, or as the plain text it is written in: kept for the next file too.
+    @objc func switchMarkdown() {
+        asPlainText.toggle()
+        UserDefaults.standard.set(asPlainText, forKey: Self.plainKey)
+        if let path = shownPath { draw(path) }
+    }
+
+    /// A link in a Markdown file to something on this Mac.
+    private func follow(_ path: String) {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) else {
+            UI.hud("“\((path as NSString).lastPathComponent)” is not there", in: window)
+            return
+        }
+        if isFolder.boolValue { fm.navigate(to: path) } else { fm.reveal([path]) }
+    }
+
+    /// Folders, pictures, videos, sounds and Markdown are drawn here; everything else goes to Quick Look.
     private func draw(_ path: String) {
-        if VideoPreview.canPlay(path) {
+        isReading = showsFolder || Self.isDocument(path)
+        grip.isHidden = false
+        if showsFolder {
+            videoView.clear()
+            videoView.isHidden = true
+            pictureView.clear()
+            pictureView.isHidden = true
+            ql.isHidden = true
+            if qlPath != nil { ql.previewItem = nil; qlPath = nil }
+            qlWaiting = nil
+            leaveMarkdown()
+            folderView.isHidden = false
+            let tab = fm.activeTab
+            folderView.load(path, showHidden: fm.showsHidden, readsDisk: fm.loadsThumbnails(for: tab), packed: tab.archive != nil, labelSize: fm.textSize)
+            return
+        }
+        leaveFolder()
+        if MarkdownPreview.canShow(path) {
+            plainButton.isHidden = asPlainText
+            formattedButton.isHidden = !asPlainText
+            if asPlainText {
+                markdownView.clear()
+                markdownView.isHidden = true
+                quickLook(path)
+                return
+            }
+            videoView.clear()
+            videoView.isHidden = true
+            pictureView.clear()
+            pictureView.isHidden = true
+            ql.isHidden = true
+            if qlPath != nil { ql.previewItem = nil; qlPath = nil }
+            qlWaiting = nil
+            markdownView.isHidden = false
+            markdownView.load(path) { [weak self] in
+                guard let self, self.shownPath == path else { return }
+                self.leaveMarkdown()
+                self.quickLook(path)
+            }
+            return
+        }
+        leaveMarkdown()
+        if VideoPreview.canPlay(path) || VideoPreview.isSound(path) {
             ql.isHidden = true
             if qlPath != nil { ql.previewItem = nil; qlPath = nil }
             qlWaiting = nil
@@ -321,7 +463,7 @@ final class PreviewPaneView: NSView {
         videoView.path == path ? (videoView.fraction, videoView.isPlaying) : nil
     }
 
-    /// Hidden behind split view or a page: a video does not go on playing unseen.
+    /// Hidden behind split view or a page: a video or a song does not go on playing unseen.
     override func viewDidHide() {
         super.viewDidHide()
         videoView.pause()
@@ -329,12 +471,15 @@ final class PreviewPaneView: NSView {
 
     private func clearPreview() {
         videoView.clear()
+        leaveMarkdown()
+        leaveFolder()
         ql.previewItem = nil
         qlPath = nil
         qlWaiting = nil
         pictureView.clear()
         shownPath = nil
         shownStamp = ""
+        grip.isHidden = true
     }
 
     override func layout() {
@@ -378,6 +523,21 @@ final class PreviewPaneView: NSView {
                 self.rebuild()
                 self.suggestName(gen)
                 self.readText(gen)
+            }
+        }
+    }
+
+    /// What is shown went up to the cloud, or did not: its line says so.
+    private func cloudChanged(_ paths: Set<String>?) {
+        guard shownPaths.count == 1, !inspection.cloud.isEmpty, paths?.contains(shownPaths[0]) ?? true else { return }
+        let path = shownPaths[0], gen = generation, before = inspection.cloud
+        queue.async { [weak self] in
+            let now = CloudSync.state(path).map { CloudBadge.short($0, place: CloudSync.place(of: path)?.name ?? "iCloud Drive") } ?? before
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation, now != before else { return }
+                self.inspection.cloud = now
+                self.inspection.place = now
+                self.rebuild()
             }
         }
     }
@@ -574,9 +734,10 @@ final class PreviewPaneView: NSView {
         if single, i.isImage {
             keys = [
                 key("Mark Up", "pencil.tip.crop.circle", "Draw arrows, circles and text on it, hide private details, then copy it", #selector(markUp), role: .main),
-                key("Rotate", "rotate.right", "Turn the picture a quarter to the right. This changes the picture itself.", #selector(rotatePicture)),
                 key("Convert", "arrow.triangle.2.circlepath", "Make a copy as PNG, JPEG or HEIC", #selector(convertMenu(_:)), menu: true),
             ]
+            // A drawing (SVG) is text, not pixels: there is nothing to turn in it.
+            if !Svg.isSvg(i.paths[0]) { keys.insert(key("Rotate", "rotate.right", "Turn the picture a quarter to the right. This changes the picture itself.", #selector(rotatePicture)), at: 1) }
         } else if speech {
             keys = [key("Transcribe", "captions.bubble", "Write out what is said, in the language spoken. Copy it or save subtitles.", #selector(transcribe), role: .main)]
             if i.sections.contains(where: { $0.rows.contains { $0.label == "Dimensions" } }) {
@@ -585,9 +746,13 @@ final class PreviewPaneView: NSView {
         } else if single {
             keys = [key("Open", "arrow.up.forward", i.isFolder ? "Open this folder" : "Open it with its usual app", #selector(openItem), role: .main)]
         }
+        let copying: NSView = single && i.isImage
+            ? KeyButton.pair(key("Copy", "doc.on.doc", "Copy the picture as it is, to paste into a chat, a document or a folder", #selector(copyFile), joint: .left),
+                             KeyButton("", symbol: "chevron.down", tip: "Copy the picture as PNG, JPEG or HEIC", joint: .right, width: 26, target: self, action: #selector(copyAsMenu(_:))))
+            : key("Copy", "doc.on.doc", "Copy the file" + (single ? "" : "s") + ", to paste somewhere else", #selector(copyFile))
         keys += [
             naming,
-            key("Copy", "doc.on.doc", "Copy the file" + (single ? "" : "s") + ", to paste somewhere else", #selector(copyFile)),
+            copying,
             key("Share", "square.and.arrow.up", "Share", #selector(share(_:))),
         ]
         for (n, row) in deck(keys).enumerated() { add(row, gapBefore: n == 0 ? 14 : 0) }
@@ -739,17 +904,16 @@ final class PreviewPaneView: NSView {
         if single, !(i.title as NSString).pathExtension.isEmpty { add("Copy Name Without Extension", #selector(copyStem)) }
         add(single ? "Copy Path" : "Copy Paths", #selector(copyPaths))
         menu.addItem(.separator())
-        if single, i.isImage {
+        if single, i.isImage, !Svg.isSvg(i.paths[0]) {
             sub("Resize a Copy", [("Longest Side 2560", "2560"), ("Longest Side 1920", "1920"), ("Longest Side 1280", "1280"), ("Longest Side 640", "640")], #selector(resizeTo(_:)))
             add("Make a Lighter Copy", #selector(compressImage))
-            sub("Copy Picture As", [("PNG", "png"), ("JPEG", "jpeg")], #selector(copyAs(_:)))
             if i.hasLocation { add("Make a Copy Without Location", #selector(removeLocation)) }
             menu.addItem(.separator())
         }
         add("Compress into Zip", #selector(compress))
         if single, !i.isFolder { add("Copy Checksum (SHA-256)", #selector(checksum)) }
         sub("Archive to", Archive.destinations().map { ($0.name, $0.id) }, #selector(archiveTo(_:)))
-        sub("Upload to", CloudAccounts.shared.accounts.map { ($0.name, $0.id) }, #selector(uploadTo(_:)))
+        sub("Upload to", CloudAccounts.shared.uploadTargets, #selector(uploadTo(_:)))
         return menu
     }
 
@@ -763,13 +927,44 @@ final class PreviewPaneView: NSView {
     #endif
 
     @objc private func archiveMenu(_ sender: NSButton) { pop(Archive.destinations().map { ($0.name, $0.id) }, #selector(archiveTo(_:)), from: sender) }
-    @objc private func uploadMenu(_ sender: NSButton) { pop(CloudAccounts.shared.accounts.map { ($0.name, $0.id) }, #selector(uploadTo(_:)), from: sender) }
-    @objc private func convertMenu(_ sender: NSButton) { pop([("To PNG", "png"), ("To JPEG", "jpeg"), ("To HEIC", "heic")], #selector(convertTo(_:)), from: sender) }
+    @objc private func uploadMenu(_ sender: NSButton) { pop(CloudAccounts.shared.uploadTargets, #selector(uploadTo(_:)), from: sender) }
+    @objc private func convertMenu(_ sender: NSButton) { convertItems().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender) }
+    /// A drawing (SVG) can become a picture of any size: the menu says which it will be, and offers others.
+    func convertItems() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ id: String, to m: NSMenu) {
+            let item = m.addItem(withTitle: title, action: #selector(convertTo(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+        }
+        func size(_ side: Int) -> String { inspection.drawing.map { let p = Svg.pixels($0, side: side); return "\(p.w) × \(p.h)" } ?? "" }
+        let usual = inspection.drawing.map(Svg.usualSide)
+        for (name, id) in [("PNG", "png"), ("JPEG", "jpeg"), ("HEIC", "heic")] { add("To \(name)" + (usual.map { ", \(size($0))" } ?? ""), id, to: menu) }
+        guard let drawing = inspection.drawing, let usual else { return menu }
+        menu.addItem(.separator())
+        let own = max(1, Int(max(drawing.width, drawing.height).rounded()))
+        for (name, id) in [("PNG", "png"), ("JPEG", "jpeg")] {
+            let other = NSMenu(title: name)
+            for side in Set([own, 256, 512, 1024, 2048, 4096]).sorted() where side != usual && side <= 8192 {
+                add(size(side) + (side == own ? " (its own size)" : ""), "\(id) \(side)", to: other)
+            }
+            menu.addItem(withTitle: "\(name) in Another Size", action: nil, keyEquivalent: "").submenu = other
+        }
+        return menu
+    }
     @objc private func transcribe() { if let path = paths.first { TranscriptWindowController.show(path: path, from: fm) } }
     @objc private func extractAudio() { if let path = paths.first { fm.extractAudio(path) } }
     @objc private func markUp() { if let path = paths.first { MarkupWindowController.show(path: path, from: fm) } }
-    @objc private func copyAsMenu(_ sender: NSButton) { pop([("Copy as PNG", "png"), ("Copy as JPEG", "jpeg")], #selector(copyAs(_:)), from: sender) }
+    @objc private func copyAsMenu(_ sender: NSButton) {
+        pop([("Copy as PNG", "png"), ("Copy as JPEG", "jpeg"), ("Copy as HEIC", "heic")] + (paths.first.map(Svg.isSvg) == true ? [("Copy SVG Code", "code")] : []), #selector(copyAs(_:)), from: sender)
+    }
+    /// The text a drawing is written in, for a web page or an editor.
+    func copyCode() {
+        guard let path = paths.first, let data = FileManager.default.contents(atPath: path), let text = String(data: data, encoding: .utf8) else { UI.hud("This drawing could not be read", in: window); return }
+        put(text, "SVG code copied")
+    }
     @objc private func copyAs(_ sender: NSMenuItem) {
+        if sender.representedObject as? String == "code" { copyCode(); return }
         if let format = sender.representedObject as? String, let path = paths.first { fm.copyPicture(path, format: format) }
     }
     @objc private func resizeMenu(_ sender: NSButton) {
@@ -788,7 +983,10 @@ final class PreviewPaneView: NSView {
         if let id = sender.representedObject as? String { fm.uploadToCloud(paths, account: id) }
     }
 
-    @objc private func convertTo(_ sender: NSMenuItem) { if let to = sender.representedObject as? String { picture(.convert(to: to)) } }
+    @objc private func convertTo(_ sender: NSMenuItem) {
+        guard let parts = (sender.representedObject as? String)?.split(separator: " "), let to = parts.first else { return }
+        picture(.convert(to: String(to), side: parts.count > 1 ? Int(parts[1]) : nil))
+    }
     @objc private func resizeTo(_ sender: NSMenuItem) { if let side = (sender.representedObject as? String).flatMap(Int.init) { picture(.resize(maxSide: side)) } }
     @objc private func compressImage() { picture(.compress) }
     @objc private func rotatePicture() { picture(.rotate) }
@@ -863,9 +1061,16 @@ final class PreviewPaneView: NSView {
     #if DEBUG
     /// Test hook: what the upper part shows: "picture 600x300", "picture loading", "quicklook", "quicklook waiting" or "none".
     var debugVideo: VideoPreview { videoView }
+    var debugMarkdown: MarkdownPreview { markdownView }
+    var debugGrip: PaneGrip { grip }
+    var debugFolder: FolderPreview { folderView }
+    var debugPlate: Bool { pictureView.debugPlate }
+    var debugPreviewHeight: CGFloat { ql.frame.height }
     var debugPreview: String {
         if !pictureView.isHidden { return pictureView.shownPixels.map { "picture \(Int($0.width))x\(Int($0.height))" } ?? "picture loading" }
         if !videoView.isHidden, videoView.path != nil { return "video" }
+        if !folderView.isHidden { return "folder" }
+        if !markdownView.isHidden { return markdownView.isReady ? "markdown" : "markdown loading" }
         if qlWaiting != nil { return "quicklook waiting" }
         return qlPath != nil && !ql.isHidden ? "quicklook" : "none"
     }

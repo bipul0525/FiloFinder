@@ -10,6 +10,8 @@ uniffi::setup_scaffolding!();
 mod cloud;
 mod content;
 mod index;
+mod markdown;
+mod svg;
 pub use cloud::*;
 pub use content::*;
 pub use index::*;

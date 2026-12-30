@@ -212,6 +212,7 @@ enum MarkRenderer {
 /// The picture with the marks on it; the mouse draws.
 final class MarkupCanvas: NSView, NSTextFieldDelegate {
     let base: CGImage
+    private let ink: Ink
     private(set) var marks: [Mark] = []
     private(set) var crop: CGRect?
     var tool: MarkTool = .arrow { didSet { commitText(); selected = nil; needsDisplay = true; window?.invalidateCursorRects(for: self) } }
@@ -233,6 +234,7 @@ final class MarkupCanvas: NSView, NSTextFieldDelegate {
 
     init(image: CGImage) {
         base = image
+        ink = Ink(image)
         super.init(frame: .zero)
     }
 
@@ -277,6 +279,11 @@ final class MarkupCanvas: NSView, NSTextFieldDelegate {
         ctx.scaleBy(x: scale, y: scale)
         let full = CGRect(origin: .zero, size: imageSize)
         ctx.interpolationQuality = .high
+        // Only to see it by: what was clear stays clear in the finished picture.
+        if let plate = ink.plate(onDark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua) {
+            ctx.setFillColor(plate.cgColor)
+            ctx.fill(full)
+        }
         MarkRenderer.draw(base, in: full, ctx)
         for mark in marks { MarkRenderer.draw(mark, base: base, ctx) }
         if let draft, draft.tool != .crop { MarkRenderer.draw(draft, base: base, ctx) }

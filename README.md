@@ -111,7 +111,13 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 ### Pictures, screenshots and video
 
 - **Mark Up:** draw arrows, boxes, text and numbered steps on a picture, crop it, or let **Hide Private Info** cover e-mail addresses and phone numbers. Copy the result or save a copy; the original stays.
+- **Copy a picture, get the picture:** ⌘C on an image file copies the image itself, in its own format, so you can paste it into a chat, a document or a website. In a folder it still pastes as the file. The preview's Copy button also copies it as PNG, JPEG or HEIC.
+- **SVG drawings too:** the preview shows them sharp at any size, with something light or dark behind a black or white icon so you can see it. Mark them up, copy them as the drawing, as PNG, JPEG or HEIC or as code, and convert them in the size you choose.
 - **Copied pictures become files:** copy a screenshot or a picture in a browser and a small card offers Save Here and Mark Up, or paste it in a folder as PNG, JPEG or HEIC. A copied link or text becomes a file too.
+- **Folders show what is inside:** small pictures of the files, how many of each kind, and a click takes you there.
+- **Music and recordings** play right there, with their cover, title and artist.
+- **As tall as you like:** drag the line under the preview to read a long PDF or document. Folders and documents keep one height, pictures and music another; a double-click puts it back.
+- **Markdown, formatted:** `.md` files show as they are meant to be read, with tables, checklists, code and pictures, and follow the file as you edit it. `</>` shows the plain text. Scripts never run, and pictures from the web load only when you ask.
 - **Video:** a play button on each video's thumbnail plays it in the preview pane, with a ring that fills as it goes.
 - **Transcribe** writes out what is said in a video or sound file, on your Mac, and saves subtitles (macOS 26 or newer). **Save Sound** keeps a video's sound as its own file.
 
@@ -121,7 +127,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **Copies you can watch:** progress in bytes, pause and cancel.
 - **When something can’t go to the Trash**, FiloFinder lists it with its full path and a Show in Finder button: Finder can ask for your password or Touch ID and remove it there.
 - **Nothing is overwritten silently.** A name clash asks: Keep Both, Replace or Skip. A move to another drive removes the original only after the copy has been compared with it.
-- **Tabs** that are still there when you open the app again, pinned tabs, workspaces of tabs, ⇧⌘T for a tab closed by mistake, and a **split view** (⌘M) with two folders side by side.
+- **Tabs** that are still there when you open the app again, pinned tabs, workspaces of tabs, ⇧⌘T for a tab closed by mistake, and a **split view** (⌘M) with two folders side by side: the one under the pointer is the one you work in.
 - **A folder tree** in the sidebar: folders open under their parent, and one branch stays open at a time. Drag and drop between folders, panes and other apps.
 - **Column view** (⌘3), beside the grid (⌘2) and the list (⌘1): walk through folders with the arrow keys, and drop files into any column.
 - **Archives open like folders:** double-click a ZIP, RAR, 7z or tar to see what is in it, with folder sizes and picture thumbnails, and drag or copy out only what you need. ZIPs with a password too. Right-click *Look Inside* does the same for `.docx`, `.jar`, `.iso` and others.
@@ -130,8 +136,14 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 ### Cloud storage as folders
 
+- Connect **Google Drive**, several accounts at once if you have them. Google's own documents open in the browser and download as Office files; deleting goes to the Drive's Trash. Connect through Google's own Mac app, or with a free client ID of your own: the app takes you through it.
+- **Google Storage** shows all those accounts together, free and paid: what is left, what takes it, the biggest files. Empty their Trash there, or send files to whichever has the most room.
 - Connect **Cloudflare R2, Backblaze B2, Amazon S3, Wasabi, DigitalOcean Spaces, IDrive e2, Storj, MinIO**, or a **WebDAV** server (Hetzner Storage Box, Koofr, Nextcloud). Several accounts of one service are fine.
 - Open, upload by dropping files in, download, rename, delete and copy share links. Keys stay in your Keychain; files go straight between your Mac and the service.
+- **Copy from one account to another**: drag files onto it in the sidebar, or right-click *Copy to*. Each account has its own line of transfers, so one long upload does not hold up the rest.
+- Folders of Google Drive for Desktop, Dropbox, OneDrive and Box are in the sidebar too, if you use those apps.
+- **See what is really in the cloud.** In those folders and in iCloud Drive a small cloud beside each file says whether it is uploaded, on its way, or could not be sent, and why. FiloFinder warns you before you delete something that has no copy in the cloud yet.
+- Dragging into a cloud folder copies; hold ⌘ to move. The original of a move waits in the Trash.
 
 ### Make it yours
 
@@ -162,7 +174,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 | See what fills the disk, folder by folder | ✗ | ✓ |
 | Review and clear caches, duplicates and old files | ✗ | ✓ |
 | Pause and cancel a copy; moves checked before the original goes | ✗ | ✓ |
-| Cloud buckets (R2, B2, S3, WebDAV) as folders | ✗ | ✓ |
+| Google Drive and cloud buckets (R2, B2, S3, WebDAV) as folders | ✗ | ✓ |
 | Folder tree sidebar and split view | ✗ | ✓ |
 | Clean ZIP extraction | ✗ | ✓ |
 | Look inside ZIP, RAR and 7z without unpacking | ✗ | ✓ |

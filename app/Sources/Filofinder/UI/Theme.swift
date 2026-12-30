@@ -6,12 +6,16 @@ enum Tone {
 
     var color: NSColor {
         switch self {
-        case .left: AppTheme.isFilo ? Filo.ink : AppTheme.isGlass ? AppTheme.accent : .systemBlue
-        case .right: .systemOrange
+        case .left, .right: AppTheme.isFilo ? Filo.ink : AppTheme.isGlass ? AppTheme.accent : .labelColor
         case .bin: .systemPink
         case .preview: .systemYellow
         }
     }
+
+    /// What marks the pane in use, on either side: the theme's own colour, and none in Default.
+    var edge: NSColor { AppTheme.isStyled ? AppTheme.accent : .labelColor }
+    /// The line round it: there to be seen, not to be looked at.
+    var frame: NSColor { edge.withAlphaComponent(AppTheme.isStyled ? 0.6 : 0.24) }
 }
 
 /// Native replacements for captools' keycap buttons, separators and pills.

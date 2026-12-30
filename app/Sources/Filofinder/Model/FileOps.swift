@@ -60,6 +60,9 @@ final class FileOps {
         return Self.webLink(text) != nil ? .link : .text
     }
 
+    /// A picture is on the clipboard: by itself, or as the one file that was copied.
+    var holdsPicture: Bool { ImageClipboard.file != nil || looseKind == .picture }
+
     private static func webLink(_ text: String) -> URL? {
         guard !text.contains(where: \.isWhitespace), let url = URL(string: text), let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme), url.host != nil else { return nil }
@@ -89,9 +92,21 @@ final class FileOps {
         // From an archive things can only be copied out.
         let packed = paths.contains(where: Packed.isInside)
         let mode = packed ? .copy : mode
-        if packed { pb.writeObjects(paths.map(Packed.Copied.item)) } else { pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL }) }
+        // One picture: the picture itself goes with the file, so it can be pasted into a chat or a document too.
+        let picture = !packed && mode == .copy && paths.count == 1 && ImageClipboard.canCarry(paths[0])
+        if packed {
+            pb.writeObjects(paths.map(Packed.Copied.item))
+        } else if picture {
+            ImageClipboard.put(file: paths[0])
+        } else {
+            pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL })
+        }
         clipboard = Clipboard(mode: mode, paths: paths, changeCount: pb.changeCount)
-        UI.hud(mode == .cut ? "Cut \(count(paths.count)) — paste to move" : "Copied \(count(paths.count))", in: fm.window)
+        if mode == .cut { ImageClipboard.cutAt = pb.changeCount }
+        fm.clipboardCard.check()
+        // The card shows the picture and what it was copied as: a note over it would say it twice.
+        if picture, fm.clipboardCard.isOut { return }
+        UI.hud(mode == .cut ? "Cut \(count(paths.count)) — paste to move" : picture ? "Picture copied as \(ImageClipboard.kindName(of: paths[0]))" : "Copied \(count(paths.count))", in: fm.window)
     }
 
     private func pasteboardFiles() -> [String] {
@@ -100,6 +115,14 @@ final class FileOps {
     }
 
     // MARK: Paste
+
+    /// Where things put in `folder` really go: a Google account's own folder takes nothing, "My Drive" in it does.
+    /// When that is the open folder, the window goes along, so what was put there can be seen.
+    private func land(_ folder: String) -> String {
+        let real = SyncedFolder.landing(folder)
+        if real != folder, fm.activeTab.path == folder { fm.navigate(to: real) }
+        return real
+    }
 
     func paste(into dest: String) {
         let sources: [String]
@@ -112,15 +135,18 @@ final class FileOps {
             mode = .copy
         }
         guard !sources.isEmpty else { pasteLoose(into: dest); return }
+        let dest = land(dest)
         transfer(sources, mode: mode, into: dest) { [weak self] in
             if mode == .cut { self?.clipboard = nil }
         }
     }
 
     /// The clipboard holds no files: its picture, link or text becomes a new file in `dest`.
-    /// `format` is "png", "jpeg" or "heic" for a picture (PNG when not said).
+    /// `format` is "png", "jpeg" or "heic": a copied picture, or picture file, becomes a file of that kind.
+    /// When it is not said, a picture keeps the format it was copied in, or becomes a PNG.
     func pasteLoose(into dest: String, format: String? = nil) {
-        guard let kind = looseKind else { NSSound.beep(); return }
+        guard let kind = format != nil && holdsPicture ? .picture : looseKind else { NSSound.beep(); return }
+        let dest = land(dest)
         let pb = NSPasteboard.general
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
@@ -131,11 +157,11 @@ final class FileOps {
         switch kind {
         case .picture:
             guard let found = ImageClipboard.read() else { UI.hud("The picture on the clipboard could not be read", in: fm.window); return }
-            let format = format ?? "png"
-            name = "Pasted Image \(when).\(ImageClipboard.fileExtension(format))"
+            let format = format ?? found.format ?? "png"
+            name = "\(found.name ?? "Pasted Image \(when)").\(ImageClipboard.fileExtension(format))"
             make = { path in
-                // A PNG is written as it was copied; anything else is made from the picture.
-                guard let data = format == "png" ? (found.png ?? ImageClipboard.data(found.image, format: "png")) : ImageClipboard.data(found.image, format: format) else { return false }
+                // Written as it was copied when it has that format already; otherwise made from the picture.
+                guard let data = (format == found.format ? found.data : nil) ?? ImageClipboard.data(found.image, format: format) else { return false }
                 return FileManager.default.createFile(atPath: path, contents: data)
             }
         case .link:
@@ -167,6 +193,7 @@ final class FileOps {
     func transfer(_ sources: [String], mode: Mode, into dest: String, disposal: TransferJob.Disposal = .delete,
                   finished: ((TransferJob) -> Void)? = nil, done: (() -> Void)? = nil) {
         guard Packed.place(dest) == nil else { UI.hud("Archives can be looked into, not changed", in: fm.window); return }
+        let dest = land(dest)
         // Out of an archive: a job of its own.
         let packed = sources.filter(Packed.isInside)
         if !packed.isEmpty {
@@ -244,6 +271,10 @@ final class FileOps {
         }
         guard !items.isEmpty else { done?(); return }
         let moving = mode == .cut ? items.map(\.source) : []
+        // Into a cloud folder, or out of one: a move is a copy that is compared, and the original waits in the
+        // Trash. It takes no more room on the same disk, and nothing depends on the upload having worked.
+        let cloud = mode == .cut && items.contains { CloudSync.crosses($0.source, dest) }
+        let disposal: TransferJob.Disposal = cloud ? .trash : disposal
         markLeaving(moving)
         lastJob = Transfers.shared.add(mode: mode, disposal: disposal, dest: dest, items: items) { [weak self] job in
             guard let self else { return }
@@ -255,13 +286,24 @@ final class FileOps {
             } else if !r.created.isEmpty {
                 self.undoStack.append(("Copy", .created(r.created)))
             }
+            let inTrash = Dictionary(r.trashed.map { ($0.original, $0.trashed) }, uniquingKeysWith: { a, _ in a })
+            for m in r.moved { UploadWatch.shared.moved(m.from, to: m.to) }
+            if mode == .cut { UploadWatch.shared.landed(r.moved.filter { CloudSync.crosses($0.from, $0.to) }.map { (inTrash[$0.from], $0.to) }) }
+            else {
+                // A "keep both" has another name than its original.
+                let from = Dictionary(items.map { ($0.name, $0.source) }, uniquingKeysWith: { a, _ in a })
+                UploadWatch.shared.landed(r.created.map { (from[($0 as NSString).lastPathComponent], $0) })
+            }
             done?()
             finished?(job)
             let landed = (r.moved.map(\.to) + r.created).map { ($0 as NSString).lastPathComponent }
             self.fm.operationFinished(select: self.fm.activeTab.path == dest ? landed : [])
             switch job.state {
             case .done:
-                UI.hud("\(mode == .cut ? "Moved" : "Copied") \(count(landed.count))" + (r.replaced == 0 ? "" : " · replaced \(r.replaced) (in Trash)"),
+                // On this Mac's side of the cloud folder. It is in the cloud when the upload is done, and not before.
+                let place = CloudSync.place(of: dest)?.name
+                UI.hud("\(mode == .cut ? "Moved" : "Copied") \(count(landed.count))" + (place.map { ". \($0) is uploading \(landed.count == 1 ? "it" : "them") now" } ?? "")
+                       + (r.replaced == 0 ? "" : " · replaced \(r.replaced) (in Trash)") + (cloud ? " · \(r.trashed.count == 1 ? "the original is" : "the originals are") in the Trash" : ""),
                        in: self.fm.window)
             case .cancelled:
                 UI.hud("Cancelled · \(count(landed.count)) \(mode == .cut ? "moved" : "copied")", in: self.fm.window)
@@ -287,12 +329,18 @@ final class FileOps {
         }
     }
 
+    #if DEBUG
+    /// Test hook: "Replace" was chosen for a name that is taken.
+    func debugReplace(_ source: String, into dest: String) { runPaste([source], mode: .copy, dest: dest, resolution: .replace, conflicts: [source], done: nil) }
+    #endif
+
     /// The transfer started last (tests, and the status line).
     private(set) var lastJob: TransferJob?
 
     // MARK: Single operations
 
     func newFolder(in dir: String) {
+        let dir = land(dir)
         run("Creating a folder") { _ in
             do {
                 let path = try Filofinder.newFolder(dir: dir)
@@ -306,6 +354,7 @@ final class FileOps {
 
     /// An empty text file, named and ready to be renamed (like New Folder).
     func newFile(in dir: String) {
+        let dir = land(dir)
         run("Creating a file") { _ in
             let path = (dir as NSString).appendingPathComponent(uniqueName(dir: dir, name: "untitled.txt"))
             // Never over an existing file: O_EXCL fails if something took the name meanwhile.
@@ -411,7 +460,39 @@ final class FileOps {
     }
 
     func moveToTrash(_ paths: [String]) {
-        guard let window = fm.window, !paths.isEmpty else { return }
+        guard !paths.isEmpty else { return }
+        checkCopies(of: paths, anyway: paths.count == 1 ? "Move to Trash Anyway" : "Move All to Trash Anyway", go: { [weak self] in self?.performMoveToTrash(paths) }) { [weak self] in self?.askMoveToTrash(paths) }
+    }
+
+    /// Stops before the only safe copy of something goes: one that is still being uploaded, or read by a copy
+    /// under way. `safe` runs when there is nothing to worry about, `go` when it is wanted all the same.
+    private func checkCopies(of paths: [String], anyway: String, go: @escaping () -> Void, safe: @escaping () -> Void) {
+        UploadWatch.shared.risk(of: paths) { [weak self] risk in
+            guard let risk else { safe(); return }
+            guard let window = self?.fm.window else { return }
+            let alert = NSAlert()
+            let name = (risk.files[0] as NSString).lastPathComponent, one = risk.files.count == 1, n = risk.files.count.formatted()
+            if risk.isReading {
+                alert.messageText = one ? "“\(name)” is still being copied" : "\(n) of these are still being copied"
+                alert.informativeText = "If \(one ? "it goes" : "they go") now, the copy will not be finished. Wait until it is done."
+            } else {
+                alert.messageText = one ? "“\(name)” is not in \(risk.place) yet" : "\(n) files are not in \(risk.place) yet"
+                let state = risk.problem.map { "\(risk.place) could not take \(one ? "it" : "them"): \($0)" } ?? "\(one ? "It is" : "They are") still being uploaded."
+                alert.informativeText = state + " " + (risk.isOriginal ? "Keep the original\(one ? "" : "s") until then." : "This Mac may have the only copy.")
+            }
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: one ? "Keep It" : "Keep Them")
+            let button = alert.addButton(withTitle: anyway)
+            button.hasDestructiveAction = true
+            alert.beginSheetModal(for: window) { response in
+                // After the sheet has gone: what follows may show one of its own.
+                if response == .alertSecondButtonReturn { DispatchQueue.main.async(execute: go) }
+            }
+        }
+    }
+
+    private func askMoveToTrash(_ paths: [String]) {
+        guard let window = fm.window else { return }
         let alert = NSAlert()
         alert.messageText = paths.count == 1
             ? "Move “\((paths[0] as NSString).lastPathComponent)” to the Trash?"
@@ -453,7 +534,14 @@ final class FileOps {
     }
 
     func deletePermanently(_ paths: [String]) {
-        guard let window = fm.window, !paths.isEmpty else { return }
+        guard !paths.isEmpty else { return }
+        let ask = { [weak self] in self?.askDelete(paths) ?? () }
+        // Deleting for good always asks its own question too.
+        checkCopies(of: paths, anyway: "Delete Anyway…", go: ask, safe: ask)
+    }
+
+    private func askDelete(_ paths: [String]) {
+        guard let window = fm.window else { return }
         let alert = NSAlert()
         alert.messageText = paths.count == 1
             ? "Delete “\((paths[0] as NSString).lastPathComponent)” permanently?"
@@ -505,7 +593,7 @@ final class FileOps {
 
     /// Unpacks an archive beside itself, or into `folder`.
     func extract(_ archive: String, into folder: String? = nil) {
-        let dir = folder ?? (archive as NSString).deletingLastPathComponent
+        let dir = folder.map(land) ?? (archive as NSString).deletingLastPathComponent
         let name = (archive as NSString).lastPathComponent
         run("Extracting “\(name)”", kind: .unzip, files: [archive], cancellable: true) { [weak self] work in
             do {
@@ -531,6 +619,7 @@ final class FileOps {
     /// Takes items out of an archive and puts them in `dest`, beside what is there.
     func takeOut(_ paths: [String], into dest: String) {
         guard let first = paths.first, let archive = Packed.place(first)?.archive else { return }
+        let dest = land(dest)
         let label = paths.count == 1 ? "“\((first as NSString).lastPathComponent)”" : count(paths.count)
         run("Taking \(label) out of “\((archive as NSString).lastPathComponent)”", kind: .unzip, cancellable: true) { [weak self] work in
             do {
@@ -554,6 +643,7 @@ final class FileOps {
 
     /// Compresses items into one ZIP in `dest` (never replaces a file).
     func compress(_ paths: [String], into dest: String) {
+        let dest = land(dest)
         let label = paths.count == 1 ? "“\((paths[0] as NSString).lastPathComponent)”" : "\(paths.count) items"
         run("Compressing \(label)", kind: .zip, files: paths, cancellable: true) { work in
             do {
@@ -608,6 +698,12 @@ final class FileOps {
             .filter { $0 != ".DS_Store" && $0 != ".localized" }
             .map { (Tab.trashPath as NSString).appendingPathComponent($0) }
         guard !items.isEmpty else { UI.hud("The Trash is empty", in: window); return }
+        let ask = { [weak self] in self?.askEmptyTrash(items) ?? () }
+        checkCopies(of: items, anyway: "Empty Anyway…", go: ask, safe: ask)
+    }
+
+    private func askEmptyTrash(_ items: [String]) {
+        guard let window = fm.window else { return }
         let alert = NSAlert()
         alert.messageText = "Permanently erase \(count(items.count)) in the Trash?"
         alert.informativeText = "You can’t undo this action."
@@ -717,7 +813,15 @@ final class FileOps {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.running -= 1
-                if let u = outcome.undo { self.undoStack.append((u.0, u.1)) }
+                if let u = outcome.undo {
+                    self.undoStack.append((u.0, u.1))
+                    switch u.1 {
+                    case .created(let paths): UploadWatch.shared.landed(paths.map { (nil, $0) })
+                    case .renamed(let from, let to): UploadWatch.shared.moved(from, to: to)
+                    case .moved(let pairs): for p in pairs { UploadWatch.shared.moved(p.from, to: p.to) }
+                    default: break
+                    }
+                }
                 if !self.busy { self.fm.setActivity(nil) }
                 self.fm.operationFinished(select: outcome.landsIn.map { $0 == self.fm.activeTab.path } ?? true ? outcome.select : [])
                 if leaving { self.unmarkLeaving(files) }

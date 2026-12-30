@@ -106,7 +106,7 @@ enum DragDrop {
         // Never into itself, never onto its own folder as a no-op move.
         for src in sources where dest == src || dest.hasPrefix(src + "/") { return [] }
         let allowed = info.draggingSourceOperationMask
-        let wantsCopy = NSEvent.modifierFlags.contains(.option) || !sameVolume(sources[0], dest)
+        let wantsCopy = NSEvent.modifierFlags.contains(.option) || copies(sources, into: dest)
         if wantsCopy, allowed.contains(.copy) { return .copy }
         if sources.allSatisfy({ ($0 as NSString).deletingLastPathComponent == dest }) { return [] } // already here
         if allowed.contains(.move) || allowed.contains(.generic) { return .move }
@@ -119,6 +119,12 @@ enum DragDrop {
         guard !op.isEmpty, !sources.isEmpty else { return false }
         fm.ops.transfer(sources, mode: op == .copy ? .copy : .cut, into: dest)
         return true
+    }
+
+    /// A plain drag leaves the originals where they are: to another disk, and into a cloud folder or out of one,
+    /// which counts as another place though it is on the same disk. With ⌘ it moves.
+    static func copies(_ sources: [String], into dest: String) -> Bool {
+        !sameVolume(sources[0], dest) || sources.contains { CloudSync.crosses($0, dest) }
     }
 
     static func sameVolume(_ a: String, _ b: String) -> Bool {

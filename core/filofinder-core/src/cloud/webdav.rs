@@ -16,7 +16,7 @@ pub struct WebDav {
     agent: ureq::Agent,
 }
 
-fn base64(input: &[u8]) -> String {
+pub(super) fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -104,6 +104,7 @@ impl Client for WebDav {
                 is_folder: has(r, "collection"),
                 size: text(r, "getcontentlength").and_then(|s| s.parse().ok()).unwrap_or(0),
                 modified: text(r, "getlastmodified").map_or(0, |d| parse_http_date(&d)),
+                online: None,
             });
         }
         Ok(out)

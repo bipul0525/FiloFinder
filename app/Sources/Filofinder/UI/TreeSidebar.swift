@@ -130,7 +130,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         outline.action = #selector(rowClicked)
         outline.selectionHighlightStyle = AppTheme.isStyled ? .none : .sourceList
         outline.backgroundColor = .clear
-        outline.registerForDraggedTypes([.fileURL, Packed.pasteboardType])
+        outline.registerForDraggedTypes([.fileURL, Packed.pasteboardType, CloudDrag.type])
         outline.draggingDestinationFeedbackStyle = .sourceList
         let scroll = firstScroll
         scroll.documentView = outline
@@ -184,20 +184,14 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         build.translatesAutoresizingMaskIntoConstraints = false
         build.setAccessibilityIdentifier("buildLabel")
         addSubview(build)
-        let about = HoverButton(symbol: "info.circle", tooltip: "About FiloFinder", target: AboutWindow.shared,
+        let about = HoverButton(symbol: "info.circle", tooltip: "About FiloFinder, and a box to write to its maker", target: AboutWindow.shared,
                                 action: #selector(AboutWindow.show(_:)), size: 22, pointSize: 11.5, weight: .regular)
         about.cornerRadius = 10
         about.setAccessibilityIdentifier("aboutButton")
         addSubview(about)
-        let write = HoverButton(symbol: "bubble.left", tooltip: "Send Bipul, who makes FiloFinder, an anonymous message", target: AboutWindow.shared,
-                                action: #selector(AboutWindow.write(_:)), size: 22, pointSize: 11.5, weight: .regular)
-        write.cornerRadius = 10
-        write.setAccessibilityIdentifier("writeButton")
-        addSubview(write)
         NSLayoutConstraint.activate([
             about.leadingAnchor.constraint(equalTo: build.trailingAnchor, constant: 3), about.centerYAnchor.constraint(equalTo: build.centerYAnchor),
-            write.leadingAnchor.constraint(equalTo: about.trailingAnchor), write.centerYAnchor.constraint(equalTo: build.centerYAnchor),
-            write.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -6),
+            about.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -6),
             build.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             build.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
             header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
@@ -220,6 +214,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         // Drives coming and going, and drives added to or taken out of the index.
         NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: DriveRegistry.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(cloudChanged), name: CloudAccounts.changed, object: nil)
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.syncedFoldersMayHaveChanged() }
         outline.menuProvider = { [weak self] row in self?.menu(forRow: row) }
         // Counts arrive in the background; the theme can change while open.
         for name in [Icons.loaded, AppTheme.changed] {
@@ -274,8 +269,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let smart = SmartFolder.allCases.map { Node(path: "smart:" + $0.rawValue, name: $0.title, symbol: $0.symbol, children: []) }
         // Cloud accounts, and the way to connect one.
         var cloud = CloudAccounts.shared.accounts.map { Node(path: "cloud:" + $0.id, name: $0.name, symbol: "cloud", children: []) }
+        if !CloudAccounts.shared.google.isEmpty { cloud.append(Node(path: "cloud:" + Google.all, name: Google.allTitle, symbol: "chart.pie", children: [])) }
+        cloud += SyncedFolder.all.map { Node(path: $0.path, name: $0.name, symbol: "cloud") }
         cloud.append(Node(path: "cloud:add", name: "Add Cloud Storage…", symbol: "plus.circle", children: []))
         let before = (groups.first { $0.name == "Favorites" }?.children ?? []) + (groups.first { $0.name == "Locations" }?.children ?? [])
+            + (groups.first { $0.name == "Cloud" }?.children ?? [])
         let open = (0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? Node }
             .filter { !$0.isGroup && outline.isItemExpanded($0) }
         groups = [
@@ -289,7 +287,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         // Places rebuilt in the new list keep what was known of them, and what was open stays open.
         var replaced: [ObjectIdentifier: Node] = [:]
         for old in before where !old.isGroup {
-            guard let fresh = [favorites, locations].joined().first(where: { $0.path == old.path && !$0.isVirtual }) else { continue }
+            guard let fresh = [favorites, locations, cloud].joined().first(where: { $0.path == old.path && !$0.isVirtual }) else { continue }
             fresh.children = old.children
             replaced[ObjectIdentifier(old)] = fresh
         }
@@ -356,7 +354,7 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         guard let place else { return }
         pinned.show(name: place.name, icon: (AppTheme.isStyled ? GlassIcon.image(symbol: place.symbol, path: place.path, side: (TreeText.size * 1.5).rounded()) : nil)
                         ?? PlaceColor.sidebarIcon(place.symbol, path: place.path, strength: 0.8, size: TreeText.size),
-                    count: AppTheme.isStyled && !isDisk(place) ? Icons.itemCount(place.path) : nil, glass: AppTheme.isStyled)
+                    count: AppTheme.isStyled && !isDisk(place) && !SyncedFolder.holds(place.path) ? Icons.itemCount(place.path) : nil, glass: AppTheme.isStyled)
     }
 
     var debugPinned: String? { pinned.isHidden ? nil : pinnedNode?.path }
@@ -459,8 +457,16 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     /// Accounts were added, renamed or removed (not: their usage was counted).
     @objc private func cloudChanged() {
-        let shown = groups.first { $0.name == "Cloud" }?.children?.compactMap { n in n.cloudID.map { $0 + n.name } } ?? []
+        let shown = groups.first { $0.name == "Cloud" }?.children?.compactMap { n in n.cloudID.flatMap { $0 == Google.all ? nil : $0 + n.name } } ?? []
         guard shown != CloudAccounts.shared.accounts.map({ $0.id + $0.name }) else { return }
+        buildGroups()
+        update()
+    }
+
+    /// Back from another app: Google's or Dropbox's may have added a folder, or taken one away.
+    private func syncedFoldersMayHaveChanged() {
+        let shown = groups.first { $0.name == "Cloud" }?.children?.map(\.path).filter(SyncedFolder.holds) ?? []
+        guard shown != SyncedFolder.all.map(\.path) else { return }
         buildGroups()
         update()
     }
@@ -655,6 +661,11 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         let path = fm.activeTab.path
         isSyncing = true
         defer { isSyncing = false; updatePinned() }
+        // A cloud account covers the files: its row is lit, so it is clear which of several is open.
+        if let id = fm.shownCloudAccount, let node = groups.first(where: { $0.name == "Cloud" })?.children?.first(where: { $0.cloudID == id }) {
+            select(node)
+            return
+        }
         if Tags.tag(fromPath: path) != nil,
            let node = groups.first(where: { $0.name == "Tags" })?.children?.first(where: { $0.path == path }) {
             select(node)
@@ -999,13 +1010,15 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         cell.offerNewFolder(in: node.isVirtual || inLocations || node.symbol == "trash" ? nil : node.path,
                             writable: node.writable) { [weak node] in node?.writable = $0 }
         // Night Glass: a folder's item count beside it (not drives, places with no folder, or the Trash).
-        cell.count = AppTheme.isStyled && !node.isVirtual && node.symbol != "trash" && !inLocations ? Icons.itemCount(node.path) : nil
+        cell.count = AppTheme.isStyled && !node.isVirtual && node.symbol != "trash" && !inLocations && !SyncedFolder.holds(node.path) ? Icons.itemCount(node.path) : nil
         let offline = node.path.hasPrefix("drive:")
         cell.toolTip = offline ? "Not connected · " + IndexService.shared.lastSeenText(node.driveID ?? "") : isMore ? "Show every folder here" : node.path
         if let account = node.cloudID.flatMap({ CloudAccounts.shared.account($0) }) {
-            cell.toolTip = CloudProvider.named(account.provider).title + " · drop files here to upload"
+            cell.toolTip = [CloudProvider.named(account.provider).title, account.owner ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") + " · drop files here to upload"
+        } else if node.cloudID == Google.all {
+            cell.toolTip = "How much room your Google accounts have, and what takes it · files dropped here go to the one with the most space"
         } else if node.path == "cloud:add" {
-            cell.toolTip = "Connect Cloudflare R2, Backblaze B2, another S3 service, or a WebDAV server"
+            cell.toolTip = "Connect Google Drive, Cloudflare R2, Backblaze B2, another S3 service, or a WebDAV server"
         }
         // Drives show how full they are.
         let registry = DriveRegistry.shared
@@ -1018,7 +1031,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         }
         cell.offline = offline
         cell.onNewFolder = { [weak self] in self?.fm.ops.newFolder(in: node.path) }
-        let previewable = showPreviews && !node.isVirtual && node.symbol != "trash"
+        // Synced folders are not looked into before the user opens them (macOS asks about that).
+        let previewable = showPreviews && !node.isVirtual && node.symbol != "trash" && !SyncedFolder.holds(node.path)
         cell.setPreviews(previewable ? (node.previews ?? []) : [], size: previewSize)
         if previewable && node.previews == nil { loadPreviews(for: node) }
         return cell
@@ -1045,6 +1059,12 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
         guard let node = item as? Node, !node.isGroup else { return [] }
+        // From one cloud account to another, or down into a folder here.
+        if let drag = CloudDrag.from(info) {
+            guard node.cloudID.map({ $0 != drag.account.id && $0 != Google.all }) ?? !node.isVirtual, node.symbol != "trash" else { return [] }
+            outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .copy
+        }
         // Onto a cloud account: upload. Other rows that are not folders take nothing.
         if node.cloudID != nil {
             outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
@@ -1057,6 +1077,10 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
         guard let node = item as? Node, !node.isGroup else { return false }
+        if let drag = CloudDrag.from(info) {
+            if let id = node.cloudID { fm.cloudPage.copy(drag, to: id) } else { fm.cloudPage.download(drag.entries, from: drag.account, into: node.path) }
+            return true
+        }
         if let id = node.cloudID {
             let paths = DragDrop.paths(from: info)
             guard !paths.isEmpty else { return false }
@@ -1132,7 +1156,8 @@ final class TreeSidebar: NSVisualEffectView, NSOutlineViewDataSource, NSOutlineV
         anchorChosen = true
         // A click on a folder opens it in the tree, also when it is the one already showing.
         shownPath = nil
-        fm.navigate(to: node.path)
+        // The folder of a Google account only holds "My Drive": that is what is meant.
+        fm.navigate(to: SyncedFolder.landing(node.path))
         // Already open there: navigating changes nothing, so the highlight is put right here.
         update()
     }

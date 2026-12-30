@@ -1,8 +1,8 @@
 # Homebrew cask. Lives in the tap repo github.com/bipul0525/homebrew-tap as Casks/filofinder.rb.
 # On each release, update `version` and `sha256` (the DMG line in SHA256SUMS).
 cask "filofinder" do
-  version "0.5.0"
-  sha256 "7f7f8c44a54934e1771abfce5c3f93ac924728f513cfc8df090eb9ed14a015ab"
+  version "0.6.0"
+  sha256 "2f129b2a1d6001a6d5b313e8bcf338f52dfe9c3f8e50f0fe75d0e2bf5a59b3ea"
 
   url "https://github.com/bipul0525/FiloFinder/releases/download/v#{version}/Filofinder-#{version}.dmg"
   name "FiloFinder"

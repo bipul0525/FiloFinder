@@ -78,6 +78,7 @@ final class FilePanel: NSView {
         listScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(tagColorsLoaded(_:)), name: Tags.colorsLoaded, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(iconsLoaded(_:)), name: Icons.loaded, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cloudChanged(_:)), name: CloudBadge.changed, object: nil)
     }
 
     @discardableResult
@@ -152,6 +153,7 @@ final class FilePanel: NSView {
         let icon = !inArchive && fm.loadsThumbnails(for: tab) ? Icons.icon(for: entry, path: path, pixels: 36) : Icons.icon(for: entry)
         cell.setName(displayName(entry, path: path), icon: icon, hidden: entry.hidden || fm.isCut(path))
         cell.setLeaving(fm.isLeaving(path))
+        cell.setCloud(inArchive ? nil : CloudBadge.state(for: path))
         cell.setLeads(fm.viewMode == .columns && (entry.kind == .folder || !inArchive && Packed.opensLikeFolder && Packed.isArchive(path)))
     }
     #if DEBUG
@@ -242,6 +244,34 @@ final class FilePanel: NSView {
     }
 
     @objc private func listScrolled() { list.updateHover() }
+
+    /// How far files are on their way to the cloud was looked up: only the marks change.
+    @objc private func cloudChanged(_ note: Notification) {
+        // No list of paths: a folder may say something else because of what is in it.
+        let paths = note.object as? Set<String>
+        if inColumns { columns?.repaint() }
+        if fm.viewMode == .grid {
+            for case let tile as GridTile in grid.visibleItems() where paths?.contains(tile.path) ?? true { tile.setCloud(CloudBadge.state(for: tile.path)) }
+        } else {
+            let column = list.column(withIdentifier: .init("name"))
+            guard column >= 0 else { return }
+            let visible = list.rows(in: list.visibleRect)
+            for row in visible.location..<NSMaxRange(visible) {
+                guard let cell = list.view(atColumn: column, row: row, makeIfNecessary: false) as? ListCell, paths?.contains(cell.path) ?? true else { continue }
+                cell.setCloud(CloudBadge.state(for: cell.path))
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Test hook: "name symbol" for each mark on screen.
+    var debugClouds: [String] {
+        if fm.viewMode == .grid { return grid.visibleItems().compactMap { ($0 as? GridTile).flatMap { t in t.debugCloud.map { (t.path as NSString).lastPathComponent + " " + $0 } } }.sorted() }
+        let r = list.rows(in: list.visibleRect), column = list.column(withIdentifier: .init("name"))
+        guard column >= 0 else { return [] }
+        return (r.location..<NSMaxRange(r)).compactMap { (list.view(atColumn: column, row: $0, makeIfNecessary: false) as? ListCell).flatMap { c in c.debugCloud.map { (c.path as NSString).lastPathComponent + " " + $0 } } }.sorted()
+    }
+    #endif
 
     /// Tag colours are read in the background; paint them on the rows that
     /// are on screen once they arrive (rows off screen pick them up from the
@@ -604,6 +634,7 @@ extension FilePanel: NSCollectionViewDataSource, NSCollectionViewDelegate {
                            previewing: fm.previewName == entry.name, readsDisk: fm.loadsThumbnails(for: tab), packed: tab.archive != nil)
             if fm.isCut(tab.fullPath(entry.name)) { tile.view.alphaValue = 0.45 }
             tile.setLeaving(fm.isLeaving(tab.fullPath(entry.name)))
+            tile.setCloud(tab.archive == nil ? CloudBadge.state(for: tile.path) : nil)
             let name = entry.name
             tile.onPlay = { [weak self] in
                 guard let self else { return }
@@ -1185,6 +1216,7 @@ final class GridTile: NSCollectionViewItem {
         }
         let frame = drawn.insetBy(dx: -6, dy: -6).intersection(thumbBox.bounds).integral
         if frame != backdrop.frame { backdrop.frame = frame }
+        placeCloud()
     }
 
     /// Whether a point in the tile's own view is on the item itself: its icon, its name, or the
@@ -1232,7 +1264,25 @@ final class GridTile: NSCollectionViewItem {
     private var wheel: LeavingWheel?
     #if DEBUG
     var debugLeaving: Bool { wheel != nil }
+    var debugCloud: String? { cloud?.isHidden == false ? cloud?.symbol : nil }
     #endif
+
+    /// In a cloud folder: whether the item is in the cloud, on a small plate at the corner of its picture.
+    func setCloud(_ state: CloudSync.State?) {
+        guard state != nil || cloud != nil else { return }
+        let mark = cloud ?? CloudMark(plate: true)
+        if mark.superview == nil { thumbBox.addSubview(mark) }
+        cloud = mark
+        mark.show(state, path: path, size: 11)
+        placeCloud()
+    }
+    private var cloud: CloudMark?
+
+    private func placeCloud() {
+        guard let cloud, !cloud.isHidden else { return }
+        let w: CGFloat = 24, h: CGFloat = 18, b = backdrop.frame
+        cloud.frame = NSRect(x: min(b.maxX - w + 2, thumbBox.bounds.width - w - 1).rounded(), y: max(b.minY, 1).rounded(), width: w, height: h)
+    }
 
     var showsPlayMark: Bool { !playMark.isHidden }
     var hasPlayback: Bool { playMark.playing || playMark.fraction > 0 }
@@ -1564,6 +1614,55 @@ final class LeavingWheel: PassiveView {
     }
 }
 
+/// The small cloud that says where a file is: in the cloud, on its way there, or not there.
+final class CloudMark: NSView {
+    private let icon = NSImageView()
+    private let plate: Bool
+    private(set) var symbol = ""
+
+    init(plate: Bool) {
+        self.plate = plate
+        super.init(frame: .zero)
+        wantsLayer = true
+        icon.unregisterDraggedTypes()
+        icon.imageScaling = .scaleNone
+        icon.imageAlignment = .alignCenter
+        icon.autoresizingMask = [.width, .height]
+        addSubview(icon)
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ state: CloudSync.State?, path: String, size: CGFloat) {
+        isHidden = state == nil
+        guard let state else { return }
+        let look = CloudBadge.look(state, place: CloudSync.place(of: path)?.name ?? "the cloud")
+        if symbol != look.symbol { icon.image = CloudBadge.image(look.symbol, size: size) }
+        symbol = look.symbol
+        // On its plate a mark has to stand out from a picture.
+        icon.contentTintColor = plate && look.tint == .tertiaryLabelColor ? .secondaryLabelColor : look.tint
+        toolTip = look.words
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel(look.words)
+        needsDisplay = true
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        guard plate else { return }
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = (AppTheme.isFilo ? Filo.white : NSColor.windowBackgroundColor.withAlphaComponent(0.92)).cgColor
+        layer?.borderWidth = AppTheme.isFilo ? 1 : 0.5
+        layer?.borderColor = (AppTheme.isFilo ? Filo.ink : NSColor.labelColor.withAlphaComponent(0.18)).cgColor
+    }
+    override func layout() { super.layout(); icon.frame = bounds }
+    // A click on it is a click on the item.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 // MARK: - List cells
 
 final class ListCell: NSTableCellView {
@@ -1588,7 +1687,32 @@ final class ListCell: NSTableCellView {
             leads = v
         }
         leads?.isHidden = !on
-        nameEnd.constant = on ? -20 : -4
+        placeEnd()
+    }
+
+    /// In a cloud folder: whether the item is in the cloud, at the right end of its name's column.
+    private var cloud: CloudMark?
+    private var cloudEnd: NSLayoutConstraint?
+
+    func setCloud(_ state: CloudSync.State?) {
+        guard state != nil || cloud != nil else { return }
+        if cloud == nil {
+            let v = CloudMark(plate: false)
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+            let end = v.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
+            NSLayoutConstraint.activate([end, v.centerYAnchor.constraint(equalTo: centerYAnchor), v.widthAnchor.constraint(equalToConstant: 20), v.heightAnchor.constraint(equalToConstant: 16)])
+            cloud = v
+            cloudEnd = end
+        }
+        cloud?.show(state, path: path, size: 12)
+        placeEnd()
+    }
+
+    private func placeEnd() {
+        let chevron = leads?.isHidden == false, mark = cloud?.isHidden == false
+        cloudEnd?.constant = chevron ? -22 : -8
+        nameEnd.constant = (chevron ? -20 : -4) - (mark ? 26 : 0)
     }
 
     init(id: NSUserInterfaceItemIdentifier) {
@@ -1676,6 +1800,7 @@ final class ListCell: NSTableCellView {
     private var wheel: LeavingWheel?
     #if DEBUG
     var debugLeaving: Bool { wheel != nil }
+    var debugCloud: String? { cloud?.isHidden == false ? cloud?.symbol : nil }
     #endif
 
     /// The item's own icon, which arrived after the row was drawn.

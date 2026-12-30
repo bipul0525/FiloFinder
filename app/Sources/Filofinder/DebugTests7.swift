@@ -13,7 +13,14 @@ extension DebugTests {
         case "narrow": after(1.0) { narrow(fm) }
         case "freelist": after(2.0) { freeList() }
         case "firstread": after(1.0) { firstRead(fm, picture: env["FILOFINDER_FIRSTREAD_PICTURE"]) }
-        default: installColumns(fm, env: env)
+        case "markdown": after(1.0) { markdown(fm) }
+        case "sound": after(1.0) { soundTest(fm, song: env["FILOFINDER_SOUND"] ?? "") }
+        case "folder": after(1.0) { folderTest(fm) }
+        case "svg": after(1.0) { svgTest(fm) }
+        case "svgcopy": after(1.0) { svgCopyTest(fm) }
+        case "split": after(1.0) { splitView(fm) }
+        case "gdrive": after(1.0) { googleDrive(fm) }
+        default: if !installUploads(fm, env: env) { installColumns(fm, env: env) }
         }
     }
 

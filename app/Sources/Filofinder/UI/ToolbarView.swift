@@ -15,6 +15,11 @@ final class ToolbarView: DraggableBackgroundView {
     // Action cluster
     private let cluster = ActionCluster()
     private var leftZone: NSView!
+    /// In full screen macOS takes the window's three buttons away. FiloFinder's logo has their
+    /// corner then, with a menu of what is otherwise in the menu bar, which is out of sight too.
+    private var logoButton: HoverButton!
+    private var leftLeading: NSLayoutConstraint!
+    private var screenObservers: [NSObjectProtocol] = []
     private var previewCapsule: NSView!
     private var textGroup: NSStackView!
     private var trailingZone: NSStackView!
@@ -44,10 +49,11 @@ final class ToolbarView: DraggableBackgroundView {
     private var previewGroup: NSStackView!
     private var previewButton: NSButton!
     private var zipGroup: NSStackView!
+    private var zoomGroup: NSStackView!
     private var createZipButton: NSButton!
     private var updateButton: NSButton!
     private var transfersButton: TransfersButton!
-    private var transfersObserver: NSObjectProtocol?
+    private var transfersObserver: NSObjectProtocol?, uploadsObserver: NSObjectProtocol?
     /// When a transfer became active; the button waits a moment so quick ones never flash it.
     private var transfersSince: CFTimeInterval = 0
 
@@ -121,7 +127,8 @@ final class ToolbarView: DraggableBackgroundView {
         textSmallerButton = b("textformat.size.smaller", "Smaller Name Text (⌥⌘−)", #selector(FileManagerWindowController.textSmaller(_:)))
         textLargerButton = b("textformat.size.larger", "Larger Name Text (⌥⌘+)", #selector(FileManagerWindowController.textLarger(_:)))
         textGroup = UI.hstack([UI.separator(), textSmallerButton, textLargerButton])
-        viewControls = UI.hstack([listButton, gridButton, columnsButton, UI.separator(), zoomOutButton, zoomInButton,
+        zoomGroup = UI.hstack([UI.separator(), zoomOutButton, zoomInButton])
+        viewControls = UI.hstack([listButton, gridButton, columnsButton, zoomGroup,
                                   textGroup, pageGroup, zipGroup])
 
         fitWidth()
@@ -147,9 +154,20 @@ final class ToolbarView: DraggableBackgroundView {
         transfersObserver = NotificationCenter.default.addObserver(forName: Transfers.changed, object: nil, queue: .main) { [weak self] _ in
             self?.updateTransfers()
         }
+        uploadsObserver = NotificationCenter.default.addObserver(forName: UploadWatch.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.updateTransfers()
+        }
         previewCapsule = Capsule([previewGroup])
         let trailing = UI.hstack([transfersButton, updateButton, Capsule([viewControls]), Capsule([optionsButton, trashButton]), Capsule([themeButton]), previewCapsule], spacing: 8)
         trailingZone = trailing
+        logoButton = HoverButton(symbol: "folder", tooltip: "FiloFinder: storage, settings, leave full screen", target: self, action: #selector(showLogoMenu(_:)), size: 36, pointSize: 15)
+        logoButton.image = Brand.mark(size: 26)
+        logoButton.symbolConfiguration = nil
+        logoButton.cornerRadius = 10
+        logoButton.isHidden = true
+        logoButton.setAccessibilityIdentifier("logoButton")
+        addSubview(logoButton)
+        leftLeading = left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TrafficLights.end)
         addSubview(left)
         addSubview(trailing)
         addSubview(cluster)
@@ -157,16 +175,64 @@ final class ToolbarView: DraggableBackgroundView {
         // slides when focus moves (captools "spacer A").
         clusterLeading = cluster.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
         NSLayoutConstraint.activate([
-            // Room for the window's close/minimise/zoom buttons.
-            left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TrafficLights.end),
+            // Room for the window's close/minimise/zoom buttons, or for the logo.
+            leftLeading,
+            logoButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), logoButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             left.centerYAnchor.constraint(equalTo: centerYAnchor),
             trailing.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             trailing.centerYAnchor.constraint(equalTo: centerYAnchor),
             cluster.centerYAnchor.constraint(equalTo: centerYAnchor),
             cluster.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 10),
             cluster.trailingAnchor.constraint(lessThanOrEqualTo: trailing.leadingAnchor, constant: -10).withPriority(.init(900)),
-            clusterLeading.withPriority(.init(800)),
+            // Below 500, where a window holds its size: a wish to be further right must never stretch it.
+            clusterLeading.withPriority(.init(490)),
         ])
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        screenObservers.forEach(NotificationCenter.default.removeObserver)
+        screenObservers = []
+        guard let window else { return }
+        for (name, full) in [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.didEnterFullScreenNotification, true),
+                             (NSWindow.willExitFullScreenNotification, false), (NSWindow.didExitFullScreenNotification, false)] {
+            screenObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in self?.setFullScreen(full) })
+        }
+        setFullScreen(window.styleMask.contains(.fullScreen))
+    }
+
+    deinit { screenObservers.forEach(NotificationCenter.default.removeObserver) }
+
+    func setFullScreen(_ full: Bool) {
+        guard logoButton.isHidden == full else { return }
+        logoButton.isHidden = !full
+        leftLeading.constant = full ? 10 + 36 + 8 : TrafficLights.end
+        needsLayout = true
+    }
+
+    @objc private func showLogoMenu(_ sender: NSButton) {
+        logoMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 6), in: sender)
+    }
+
+    func logoMenu() -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ symbol: String, _ action: Selector, _ target: AnyObject?, key: String = "") {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = target
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
+        typealias FM = FileManagerWindowController
+        add("Storage", "chart.pie", #selector(FM.showStorage(_:)), fm)
+        add("Free Up Space…", "sparkles", #selector(FM.showArchive(_:)), fm)
+        add("Add Cloud Storage…", "cloud", #selector(FM.addCloudAccount(_:)), fm)
+        menu.addItem(.separator())
+        add("Settings…", "gearshape", #selector(SettingsWindow.show(_:)), SettingsWindow.shared, key: ",")
+        add("Check for Updates…", "arrow.down.circle", #selector(Updater.showUpdate(_:)), Updater.shared)
+        add("Send an Anonymous Message…", "bubble.left", #selector(AboutWindow.write(_:)), AboutWindow.shared)
+        add("About FiloFinder", "info.circle", #selector(AboutWindow.show(_:)), AboutWindow.shared)
+        menu.addItem(.separator())
+        add("Leave Full Screen", "arrow.down.right.and.arrow.up.left", #selector(NSWindow.toggleFullScreen(_:)), window)
+        return menu
     }
 
     override func layout() {
@@ -177,13 +243,19 @@ final class ToolbarView: DraggableBackgroundView {
 
     /// In a narrow window the least used groups step aside (they stay in the View menu).
     private func fitWidth() {
-        guard let textGroup, let pageGroup else { return }
+        guard let textGroup, let pageGroup, let zipGroup, let zoomGroup else { return }
         let width = bounds.width
         // Hidden until the width is known: shown, they would push a small window wider as it opens.
-        let hideText = width < 1170
-        let hidePage = fm.viewMode != .grid || fm.splitMode || width < 1060
+        // In split view half of it has to hold the action buttons too, over the right pane.
+        let split = fm.splitMode
+        let hideText = width < (split ? 1620 : 1170)
+        let hideZip = split && width < 1460
+        let hideZoom = split && width < 1370
+        let hidePage = fm.viewMode != .grid || split || width < 1060
         if textGroup.isHidden != hideText { textGroup.isHidden = hideText }
         if pageGroup.isHidden != hidePage { pageGroup.isHidden = hidePage }
+        if zipGroup.isHidden != hideZip { zipGroup.isHidden = hideZip }
+        if zoomGroup.isHidden != hideZoom { zoomGroup.isHidden = hideZoom }
     }
 
     /// Puts the cluster over the focused pane: after the left buttons in
@@ -194,7 +266,9 @@ final class ToolbarView: DraggableBackgroundView {
         var x = leftZone.frame.maxX + 10
         if fm.splitMode, let paneRect = fm.paneFrameInWindow(fm.focused) {
             let paneX = convert(paneRect, from: nil).minX + 8
-            x = max(x, paneX)
+            // As far over the pane as there is room before the buttons on the right.
+            let room = trailingZone.frame.minX - 10 - cluster.frame.width
+            x = max(x, room > 0 ? min(paneX, room) : paneX)
         }
         _ = window
         #if DEBUG
@@ -282,11 +356,15 @@ final class ToolbarView: DraggableBackgroundView {
         let transfers = Transfers.shared
         let active = !transfers.active.isEmpty
         let failed = transfers.jobs.contains { $0.state == .failed }
+        // Files the cloud's own app is still sending: the ring stays, pointing up, until they are there.
+        let uploads = UploadWatch.shared.active
         if active, transfersSince == 0 { transfersSince = CACurrentMediaTime() }
         if !active { transfersSince = 0 }
-        let show = (active && CACurrentMediaTime() - transfersSince > 0.5) || failed || transfersPopover?.isShown == true
+        let show = (active && CACurrentMediaTime() - transfersSince > 0.5) || failed || !uploads.isEmpty || transfersPopover?.isShown == true
         if transfersButton.isHidden == show { transfersButton.isHidden = !show }
-        transfersButton.fraction = active ? transfers.fraction : 1
+        transfersButton.isUploading = !active && !uploads.isEmpty
+        transfersButton.fraction = active ? transfers.fraction : uploads.isEmpty ? 1 : UploadWatch.shared.fraction
+        transfersButton.toolTip = !active && !uploads.isEmpty ? uploads.map(\.title).joined(separator: "\n") : "Copies and moves"
     }
 
     private var transfersPopover: NSPopover?
@@ -401,13 +479,11 @@ final class ToolbarView: DraggableBackgroundView {
     }
 }
 
-/// captools action-cluster pill: a rounded group whose left strip shows the
-/// target panel's colour.
+/// The buttons that act on the files: a rounded group, framed in split view like the pane it acts on.
 final class ActionCluster: NSView {
     private let stack = UI.hstack([], spacing: 2)
-    private let strip = NSView()
-    var tone: Tone = .left { didSet { needsDisplay = true; strip.layer?.backgroundColor = tone.color.cgColor } }
-    /// Split view: the cluster wears the colour of the pane it acts on.
+    var tone: Tone = .left { didSet { needsDisplay = true } }
+    /// Split view: the cluster wears the frame of the pane it acts on.
     var marked = false { didSet { needsDisplay = true } }
 
     init() {
@@ -417,17 +493,10 @@ final class ActionCluster: NSView {
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         GlassPane.add(to: self)
-        strip.wantsLayer = true
-        strip.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(strip)
         addSubview(stack)
         NSLayoutConstraint.activate([
-            strip.leadingAnchor.constraint(equalTo: leadingAnchor),
-            strip.topAnchor.constraint(equalTo: topAnchor),
-            strip.bottomAnchor.constraint(equalTo: bottomAnchor),
-            strip.widthAnchor.constraint(equalToConstant: 4),
-            stack.leadingAnchor.constraint(equalTo: strip.trailingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
         ])
@@ -443,10 +512,8 @@ final class ActionCluster: NSView {
     override func updateLayer() {
         layer?.cornerRadius = bounds.height / 2
         layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(AppTheme.isStyled ? 0 : 0.06).cgColor
-        layer?.borderWidth = AppTheme.isStyled && !marked ? 0 : 1
-        layer?.borderColor = (marked ? tone.color.withAlphaComponent(0.55) : NSColor.labelColor.withAlphaComponent(0.07)).cgColor
-        strip.layer?.backgroundColor = tone.color.cgColor
-        strip.isHidden = !marked
+        layer?.borderWidth = AppTheme.isFilo && marked ? Filo.line : marked ? 1.5 : AppTheme.isStyled ? 0 : 1
+        layer?.borderColor = (marked ? (AppTheme.isFilo ? tone.edge : tone.frame) : NSColor.labelColor.withAlphaComponent(0.07)).cgColor
     }
 
     override func layout() { super.layout(); layer?.cornerRadius = bounds.height / 2 }

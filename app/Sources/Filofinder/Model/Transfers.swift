@@ -80,7 +80,12 @@ final class TransferJob {
         /// object, stops when the control says so, and returns what could
         /// not be done (one line each).
         let work: (TransferControl, TransferProgress) -> [String]
+        /// The files here it reads: they must not go before it is done.
+        var sources: [String] = []
     }
+
+    /// The files it reads.
+    var sources: [String] { custom?.sources ?? items.map(\.source) }
 
     fileprivate(set) var custom: Custom?
 
@@ -154,7 +159,8 @@ final class TransferJob {
 }
 
 /// Every copy and move runs through here, one at a time, in the order
-/// they were asked for. Each can be paused or cancelled; a cancelled move
+/// they were asked for. Each cloud account has a line of its own, so that
+/// several are busy at once and none waits for another, or for the disks. Each can be paused or cancelled; a cancelled move
 /// loses nothing (what was not finished stays where it was).
 final class Transfers {
     static let shared = Transfers()
@@ -164,6 +170,14 @@ final class Transfers {
     /// Newest last. Finished jobs stay listed for the session (the last 20).
     private(set) var jobs: [TransferJob] = []
     private let queue = DispatchQueue(label: "app.filofinder.transfers", qos: .userInitiated)
+    private var lanes: [String: DispatchQueue] = [:]
+    private func line(_ lane: String?) -> DispatchQueue {
+        guard let lane else { return queue }
+        if let known = lanes[lane] { return known }
+        let new = DispatchQueue(label: "app.filofinder.transfers.cloud", qos: .userInitiated)
+        lanes[lane] = new
+        return new
+    }
     #if DEBUG
     /// Test hook: new jobs wait, paused, until they are resumed.
     var debugStartPaused = false
@@ -194,9 +208,9 @@ final class Transfers {
         return job
     }
 
-    /// Queues work that is not a local copy or move (see `TransferJob.Custom`).
+    /// Queues work that is not a local copy or move (see `TransferJob.Custom`), behind the rest of its `lane`.
     @discardableResult
-    func add(_ custom: TransferJob.Custom, onFinish: @escaping (TransferJob) -> Void) -> TransferJob {
+    func add(_ custom: TransferJob.Custom, lane: String? = nil, onFinish: @escaping (TransferJob) -> Void) -> TransferJob {
         let job = TransferJob(mode: .copy, disposal: .delete, dest: "", items: [])
         job.custom = custom
         job.onFinish = onFinish
@@ -205,7 +219,7 @@ final class Transfers {
         #endif
         jobs.append(job)
         if jobs.count > 20, let old = jobs.firstIndex(where: { !$0.isActive }) { jobs.remove(at: old) }
-        queue.async { [weak self] in self?.run(job) }
+        line(lane).async { [weak self] in self?.run(job) }
         startTimer()
         notify()
         return job
@@ -316,14 +330,25 @@ final class Transfers {
             if job.control.isCancelled() { break }
             var name = item.name
             let shown = (item.source as NSString).lastPathComponent
+            // What was replaced comes back when nothing took its place.
+            var replaced: (inTrash: String, original: String)?
+            func bringBack() {
+                guard let r = replaced, !fmgr.fileExists(atPath: r.original) else { return }
+                let folder = (r.original as NSString).deletingLastPathComponent
+                if (try? moveItem(src: r.inTrash, destDir: folder, name: (r.original as NSString).lastPathComponent)) != nil {
+                    TrashBook.forget(r.inTrash)
+                    result.replaced -= 1
+                }
+            }
             if item.replaces {
                 let existing = (job.dest as NSString).appendingPathComponent(name)
                 do {
                     var out: NSURL?
                     try fmgr.trashItem(at: URL(fileURLWithPath: existing), resultingItemURL: &out)
-                    if let out {
-                        TrashBook.record(trashed: out.path ?? "", original: existing)
+                    if let path = out?.path {
+                        TrashBook.record(trashed: path, original: existing)
                         result.replaced += 1
+                        replaced = (path, existing)
                     }
                 } catch {
                     result.errors.append("\(shown): couldn’t move the existing item to the Trash — \(error.localizedDescription)")
@@ -341,7 +366,12 @@ final class Transfers {
                     if job.disposal == .trash {
                         // The copy matches: the original goes to the Trash, where it can still be put back.
                         var out: NSURL?
-                        try fmgr.trashItem(at: URL(fileURLWithPath: item.source), resultingItemURL: &out)
+                        do { try fmgr.trashItem(at: URL(fileURLWithPath: item.source), resultingItemURL: &out) } catch {
+                            // No Trash there (some network drives): it was a copy, then, and both are safe.
+                            result.created.append(to)
+                            result.errors.append("“\(shown)” was copied. The original stays where it is: \(error.localizedDescription)")
+                            continue
+                        }
                         if let path = out?.path {
                             TrashBook.record(trashed: path, original: item.source)
                             result.trashed.append((item.source, path))
@@ -352,8 +382,10 @@ final class Transfers {
                     result.created.append(to)
                 }
             } catch FfiError.Cancelled {
+                bringBack()
                 break
             } catch {
+                bringBack()
                 result.errors.append("\(error)")
             }
             job.lock.lock()

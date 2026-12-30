@@ -111,6 +111,15 @@ if [[ -z "${FILOFINDER_OFFICIAL:-}" ]]; then
   [[ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]] && STAMP+="+"
   /usr/libexec/PlistBuddy -c "Add :FFLocalBuild string $STAMP" "$BUNDLE/Contents/Info.plist"
 fi
+# A Google client ID of the app's own makes "Quick Sign-In" to Google Drive possible. It is not in
+# the repository; without it, people use Google's own app or a client ID of theirs. It asks only for
+# chosen files (drive.file), which needs no review by Google. Once Google has reviewed it for the
+# whole Drive, set FILOFINDER_GOOGLE_REVIEWED=1.
+if [[ -n "${FILOFINDER_GOOGLE_CLIENT_ID:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Add :FFGoogleClientID string $FILOFINDER_GOOGLE_CLIENT_ID" \
+    -c "Add :FFGoogleClientSecret string ${FILOFINDER_GOOGLE_CLIENT_SECRET:-}" \
+    -c "Add :FFGoogleReviewed string ${FILOFINDER_GOOGLE_REVIEWED:-0}" "$BUNDLE/Contents/Info.plist"
+fi
 [[ -f "$APP_PKG/Resources/AppIcon.icns" ]] && cp "$APP_PKG/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/"
 # Sparkle (auto-updates), when the package has been resolved.
 SPARKLE="$(find "$APP_PKG/.build/${ARCHS[1]}" -path '*macos-arm64_x86_64/Sparkle.framework' -maxdepth 8 -type d 2>/dev/null | head -1)"

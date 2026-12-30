@@ -5,6 +5,8 @@ import Quartz
 final class StatusBarView: NSView {
     private let count = UI.label("", size: 10)
     private let selected = Chip()
+    /// "3 files still uploading", in a cloud folder.
+    private let uploads = Chip()
     private let info = UI.label("", size: 10, color: .tertiaryLabelColor)
 
     override init(frame: NSRect) {
@@ -15,7 +17,7 @@ final class StatusBarView: NSView {
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         // Short of room, the note on the right is shortened, never the count.
         info.setContentCompressionResistancePriority(.init(240), for: .horizontal)
-        let row = UI.hstack([count, selected, spacer, info], spacing: 8)
+        let row = UI.hstack([count, selected, uploads, spacer, info], spacing: 8)
         addSubview(row)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -42,6 +44,9 @@ final class StatusBarView: NSView {
     /// Test hook: the "N selected" chip's text, nil while it is hidden.
     var debugSelectedText: String? { selected.isHidden ? nil : selectedText }
     #endif
+    #if DEBUG
+    var debugUploads: String? { uploads.isHidden ? nil : uploads.debugText }
+    #endif
     private var selectedText = ""
     private var selectedSize = ""
     #if DEBUG
@@ -53,6 +58,7 @@ final class StatusBarView: NSView {
         guard let listing = tab.listing else {
             count.stringValue = ""
             selected.isHidden = true
+            uploads.isHidden = true
             info.stringValue = ""
             return
         }
@@ -62,6 +68,9 @@ final class StatusBarView: NSView {
         let noun = (c.images > 0 && c.files == 0 && c.folders == 0) ? "image" : "item"
         let plural = total == 1 ? noun : noun + "s"
         count.stringValue = visible == total ? "\(total.formatted()) \(plural)" : "\(visible.formatted()) of \(total.formatted()) \(plural)"
+        let going = UploadWatch.shared.summary(under: tab.path)
+        uploads.isHidden = going == nil
+        uploads.set(going ?? "")
         selected.isHidden = tab.selection.isEmpty
         selectedText = "\(tab.selection.count.formatted()) selected"
         // How much the selection holds, when that is known and quick to add up.

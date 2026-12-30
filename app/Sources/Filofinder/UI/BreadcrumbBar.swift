@@ -177,7 +177,7 @@ final class BreadcrumbBar: NSVisualEffectView {
 }
 
 /// The room the path has; says so when it changes.
-private final class CrumbsClip: NSView {
+final class CrumbsClip: NSView {
     var onWidth: (CGFloat) -> Void = { _ in }
     override func setFrameSize(_ size: NSSize) {
         let changed = abs(size.width - frame.width) > 0.5
@@ -249,7 +249,8 @@ final class PanelSearch: NSView, NSSearchFieldDelegate {
         count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         let row = UI.hstack([buttonBox, field, count], spacing: 4)
         addSubview(row)
-        widthConstraint = field.widthAnchor.constraint(equalToConstant: width)
+        // Gives way in a narrow pane: a firmer width would stretch the window.
+        widthConstraint = field.widthAnchor.constraint(equalToConstant: width).withPriority(.init(490))
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor),

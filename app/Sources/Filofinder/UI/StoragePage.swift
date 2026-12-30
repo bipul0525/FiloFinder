@@ -505,7 +505,8 @@ class SpaceTable: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         guard row >= 0 else { return nil }
-        selectRowIndexes([row], byExtendingSelection: false)
+        // A right-click on one of several selected rows is about all of them.
+        if !selectedRowIndexes.contains(row) { selectRowIndexes([row], byExtendingSelection: false) }
         return menuProvider(row)
     }
 }

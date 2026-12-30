@@ -1,7 +1,7 @@
 import AppKit
 
 /// Shown over the foot of the file area while a copied picture (a screenshot, a picture from a
-/// browser) is on the clipboard: save it as a file in the open folder, or mark it up.
+/// browser, a picture file) is on the clipboard: save it as a file in the open folder, or mark it up.
 ///
 /// It comes up in the middle, where it is seen, showing the picture itself. Anything else that
 /// is done in the window (a click, a key, scrolling, a menu) sends it to the right-hand corner at
@@ -14,8 +14,13 @@ final class ClipboardCard: NSView {
     private var timer: Timer?
     private var rest: Timer?
     private let thumb = NSImageView()
+    private var thumbWidth: NSLayoutConstraint!
+    /// The picture is shown whole at this height; only a very long one is cut, at both ends.
+    private static let thumbHeight: CGFloat = 38, thumbWidths: ClosedRange<CGFloat> = 30...70
+    private static let height: CGFloat = 56
+    private let about = UI.label("", size: 11)
     private let saveButton = KeyButton("Save Here", symbol: "square.and.arrow.down", tip: "Saves the copied picture as a file in the folder that is open. Choose PNG, JPEG or HEIC.",
-                                       height: 28, target: nil, action: nil)
+                                       role: .main, opensMenu: true, height: 29, target: nil, action: nil)
     private let row = NSStackView()
     /// What the card is drawn on. The logo in the corner stands without it.
     private let face = NSVisualEffectView()
@@ -32,6 +37,8 @@ final class ClipboardCard: NSView {
     private(set) var isShown = false
     /// Drawn back to the chip in the corner.
     private(set) var isChip = false
+    /// In the middle, showing the picture.
+    var isOut: Bool { !isHidden && !isChip }
     /// Where it sits, set by the window: in the middle while it is out, in the corner as a chip.
     var middle: NSLayoutConstraint?
     var corner: NSLayoutConstraint?
@@ -48,24 +55,35 @@ final class ClipboardCard: NSView {
         face.blendingMode = .withinWindow
         face.state = .active
         face.wantsLayer = true
-        face.layer?.cornerRadius = 18
+        face.layer?.cornerRadius = Self.height / 2
+        face.layer?.cornerCurve = .continuous
         face.layer?.masksToBounds = true
         face.layer?.borderWidth = 1
-        face.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
+        face.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.1).cgColor
         face.autoresizingMask = [.width, .height]
+        shadow = {
+            let s = NSShadow()
+            s.shadowColor = NSColor.black.withAlphaComponent(0.28)
+            s.shadowBlurRadius = 16
+            s.shadowOffset = NSSize(width: 0, height: -5)
+            return s
+        }()
         addSubview(face)
 
         let plate = GlassPane.add(to: face)
-        plate.radius = 18
+        plate.radius = Self.height / 2
         plate.filoOnly = true
 
         thumb.imageScaling = .scaleProportionallyUpOrDown
         thumb.wantsLayer = true
-        thumb.layer?.cornerRadius = 9
+        thumb.layer?.cornerRadius = 7
+        thumb.layer?.cornerCurve = .continuous
         thumb.layer?.masksToBounds = true
+        // So that a dark picture on the dark card is still seen to be a picture.
+        thumb.layer?.borderWidth = 1
+        thumb.layer?.borderColor = NSColor.gray.withAlphaComponent(0.55).cgColor
         thumb.translatesAutoresizingMaskIntoConstraints = false
         let title = UI.label("Copied Picture", size: 12.5, weight: .semibold, color: .labelColor)
-        let about = UI.label("On the clipboard", size: 11)
         // The title is the last thing to be cut short, and only in a very narrow window.
         title.setContentCompressionResistancePriority(.init(740), for: .horizontal)
         about.setContentCompressionResistancePriority(.init(1), for: .horizontal)
@@ -73,22 +91,26 @@ final class ClipboardCard: NSView {
         words.orientation = .vertical
         words.alignment = .leading
         words.spacing = 1
-        words.toolTip = "A picture is on the clipboard: a screenshot, or a picture copied in another app"
+        words.toolTip = "A picture is on the clipboard: a screenshot, or a picture copied here or in another app"
         saveButton.target = self
         saveButton.action = #selector(saveMenu)
         let mark = KeyButton("Mark Up", symbol: "pencil.tip.crop.circle", tip: "Draw arrows, circles and text on the copied picture, then copy it again. Nothing is saved.",
-                             height: 28, target: self, action: #selector(markUp))
+                             height: 29, target: self, action: #selector(markUp))
         for b in [saveButton, mark] {
             b.setContentCompressionResistancePriority(.required, for: .horizontal)
             b.setContentHuggingPriority(.required, for: .horizontal)
         }
-        let close = UI.iconButton("xmark", "Put this aside: the logo at the right brings it back", target: self, action: #selector(putAside), size: 22)
+        let close = UI.iconButton("xmark", "Put this aside: the logo at the right brings it back", target: self, action: #selector(putAside), size: 24)
+        (close as? HoverButton)?.cornerRadius = 11
         row.setViews([thumb, words, saveButton, mark, close], in: .leading)
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 9
-        row.setCustomSpacing(12, after: words)
-        row.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 10)
+        row.spacing = 8
+        row.setCustomSpacing(11, after: thumb)
+        row.setCustomSpacing(18, after: words)
+        row.setCustomSpacing(6, after: mark)
+        // Clear of the round ends.
+        row.edgeInsets = NSEdgeInsets(top: 8, left: 17, bottom: 8, right: 14)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         icon.image = Self.logo
@@ -104,10 +126,11 @@ final class ClipboardCard: NSView {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.isHidden = true
         addSubview(icon)
-        cardHeight = heightAnchor.constraint(equalToConstant: 60)
+        cardHeight = heightAnchor.constraint(equalToConstant: Self.height)
+        thumbWidth = thumb.widthAnchor.constraint(equalToConstant: Self.thumbHeight)
         chipSize = [widthAnchor.constraint(equalToConstant: Self.chipSide), heightAnchor.constraint(equalToConstant: Self.chipSide)]
         NSLayoutConstraint.activate([
-            thumb.widthAnchor.constraint(equalToConstant: 44), thumb.heightAnchor.constraint(equalToConstant: 44),
+            thumbWidth, thumb.heightAnchor.constraint(equalToConstant: Self.thumbHeight),
             cardHeight,
             // Wider than the chip, the row gives way while it is hidden.
             row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor).withPriority(.init(990)),
@@ -152,7 +175,7 @@ final class ClipboardCard: NSView {
         let count = NSPasteboard.general.changeCount
         guard count != seen else { return }
         seen = count
-        let show = fm.ops.looseKind == .picture
+        let show = fm.ops.holdsPicture
         isShown = show
         guard show else { hide(); return }
         // Another picture: it comes out again, also if the last one was closed or had drawn back.
@@ -181,21 +204,47 @@ final class ClipboardCard: NSView {
     private func showPicture() {
         let symbol = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
         thumb.image = symbol
+        thumbWidth.constant = Self.thumbHeight + 6
+        thumb.layer?.borderWidth = 0
         thumb.contentTintColor = .secondaryLabelColor
+        about.stringValue = ImageClipboard.kindName ?? "On the clipboard"
+        if let file = ImageClipboard.file {
+            let count = seen
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let small = ImageClipboard.small(file, side: 420)
+                DispatchQueue.main.async {
+                    guard let self, self.seen == count, let small else { return }
+                    self.show(small.image, pixels: small.pixels)
+                }
+            }
+            return
+        }
         if #available(macOS 15.4, *) {
             let behaviour = NSPasteboard.general.accessBehavior
             guard behaviour == .default || behaviour == .alwaysAllow else { return }
         }
         guard let picture = ImageClipboard.read()?.image else { return }
-        // Cut square and small: a screenshot is far larger than the 44 points it is shown at.
-        let side = min(picture.width, picture.height), pixels = min(side, 132)
-        guard side > 0, let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
-                                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        let scale = CGFloat(pixels) / CGFloat(side)
-        let w = CGFloat(picture.width) * scale, h = CGFloat(picture.height) * scale
+        show(picture, pixels: CGSize(width: picture.width, height: picture.height))
+    }
+
+    /// The whole picture in small, and how large it really is.
+    private func show(_ picture: CGImage, pixels: CGSize) {
+        guard picture.width > 0, picture.height > 0 else { return }
+        let height = Self.thumbHeight, shape = CGFloat(picture.width) / CGFloat(picture.height)
+        let width = min(max(height * shape, Self.thumbWidths.lowerBound), Self.thumbWidths.upperBound).rounded()
+        // Drawn small once: a screenshot is far larger than what it is shown at.
+        let w = Int(width * 3), h = Int(height * 3)
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        let scale = max(CGFloat(w) / CGFloat(picture.width), CGFloat(h) / CGFloat(picture.height))
+        let drawn = CGSize(width: CGFloat(picture.width) * scale, height: CGFloat(picture.height) * scale)
         context.interpolationQuality = .high
-        context.draw(picture, in: CGRect(x: (CGFloat(pixels) - w) / 2, y: (CGFloat(pixels) - h) / 2, width: w, height: h))
-        if let small = context.makeImage() { thumb.image = NSImage(cgImage: small, size: NSSize(width: 44, height: 44)) }
+        context.draw(picture, in: CGRect(x: (CGFloat(w) - drawn.width) / 2, y: (CGFloat(h) - drawn.height) / 2, width: drawn.width, height: drawn.height))
+        guard let small = context.makeImage() else { return }
+        thumbWidth.constant = width
+        thumb.layer?.borderWidth = 1
+        thumb.image = NSImage(cgImage: small, size: NSSize(width: width, height: height))
+        if pixels.width > 0, let kind = ImageClipboard.kindName { about.stringValue = "\(kind) · \(Int(pixels.width)) × \(Int(pixels.height))" }
     }
 
     // MARK: Out in the middle, or drawn back to the corner

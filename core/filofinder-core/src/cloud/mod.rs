@@ -1,11 +1,12 @@
 //! Storage that is not a disk: S3-compatible buckets (Cloudflare R2,
-//! Backblaze B2, Amazon S3, Wasabi, MinIO, …) and WebDAV servers
-//! (Hetzner Storage Box, Koofr, Nextcloud, …).
+//! Backblaze B2, Amazon S3, Wasabi, MinIO, …), WebDAV servers
+//! (Hetzner Storage Box, Koofr, Nextcloud, …) and Google Drive.
 //!
 //! Everything goes straight from this Mac to the service the user named,
-//! with the user's own keys. Both kinds answer the same few questions
+//! with the user's own keys. All kinds answer the same few questions
 //! (`Client`): what is in a folder, fetch, send, delete, rename.
 
+mod gdrive;
 mod rawhttp;
 mod s3;
 mod sigv4;
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use crate::transfer::Control;
 
+pub use gdrive::{Big, GDrive, Grant, SignIn, Space};
 pub use s3::S3;
 pub use webdav::WebDav;
 
@@ -53,6 +55,19 @@ pub struct Entry {
     pub size: u64,
     /// Unix seconds; 0 if the service did not say.
     pub modified: i64,
+    /// A document that lives only on the service's website (a Google Doc).
+    pub online: Option<Online>,
+}
+
+/// A document with no file behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Online {
+    /// "Google Sheet"
+    pub kind: String,
+    /// Where it opens in the browser.
+    pub link: String,
+    /// The kind of file a download of it becomes ("xlsx"), if it can become one.
+    pub saves_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,11 +97,16 @@ pub trait Client: Send + Sync {
 }
 
 pub(crate) fn agent() -> ureq::Agent {
+    agent_with(10)
+}
+
+pub(crate) fn agent_with(redirects: u32) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
         // The Mac's own TLS and the certificates the Mac trusts.
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .http_status_as_error(false)
+        .max_redirects(redirects)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .user_agent("FiloFinder")
@@ -265,10 +285,10 @@ mod tests {
 }
 
 /// Against `scripts/mock_cloud.py` (which checks every signature itself).
-/// Skipped unless MOCK_S3 and MOCK_DAV name its two addresses:
+/// Skipped unless MOCK_S3, MOCK_DAV and MOCK_DRIVE name its addresses:
 ///
 ///   scripts/mock_cloud.py 18790 &
-///   MOCK_S3=http://127.0.0.1:18790 MOCK_DAV=http://127.0.0.1:18791 cargo test -p filofinder-core mock
+///   MOCK_S3=http://127.0.0.1:18790 MOCK_DAV=http://127.0.0.1:18791 MOCK_DRIVE=http://127.0.0.1:18792 cargo test -p filofinder-core mock
 #[cfg(test)]
 mod mock_tests {
     use super::*;
@@ -288,7 +308,7 @@ mod mock_tests {
 
     /// The same walk through both kinds of account.
     fn exercise(client: &dyn Client, top: &str, links: bool) {
-        let d = scratch(if links { "s3" } else { "dav" });
+        let d = scratch(&format!("walk-{}", if links { "s3" } else if top.is_empty() { "dav" } else { "drive" }));
         let control = Control::new();
         let sent = AtomicU64::new(0);
         let count = |n: u64| {
@@ -322,6 +342,8 @@ mod mock_tests {
         assert_eq!(names(client.list(&at("Trip")).unwrap()), ["a.txt=11", "moved.txt=11", "odd name & more.bin=300000"]);
 
         match client.share_link(&at("Trip/a.txt"), 3600).unwrap() {
+            // A Google Drive link opens for people with access, on Google's website.
+            Some(link) if link.starts_with("https://drive.google.com/") => {}
             Some(link) => {
                 assert!(links);
                 // Anyone with the link can read it, with no keys of their own.
@@ -385,6 +407,150 @@ mod mock_tests {
         s3.download("big.bin", &d.join("back.bin"), &Control::new(), &|_| {}).unwrap();
         assert!(fs::read(d.join("back.bin")).unwrap() == big, "the parts came back as one file, in order");
         s3.delete("big.bin", false).unwrap();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What a browser does: opens the page, and follows it back to the app.
+    fn sign_in(base: &str, id: &str, secret: &str) -> CloudResult<Grant> {
+        sign_in_for(base, id, secret, false, None)
+    }
+
+    fn sign_in_for(base: &str, id: &str, secret: &str, chosen_only: bool, pick_from: Option<&str>) -> CloudResult<Grant> {
+        let s = SignIn::start(base, id, secret, chosen_only, pick_from)?;
+        let url = s.url();
+        std::thread::scope(|t| {
+            let back = url.split("redirect_uri=").nth(1).map(|r| decode(r.split('&').next().unwrap())).unwrap();
+            t.spawn(move || {
+                // Someone else knocks first, without knowing the secret word: turned away.
+                assert_eq!(agent().get(format!("{back}/?code=stolen&state=guess")).call().unwrap().status().as_u16(), 404);
+                assert_eq!(agent().get(&url).call().unwrap().status().as_u16(), 200);
+            });
+            s.wait(Duration::from_secs(10))
+        })
+    }
+
+    #[test]
+    fn mock_google_drive() {
+        let Ok(base) = std::env::var("MOCK_DRIVE") else { return };
+        // Signing in: a wrong secret, a no, and a yes.
+        assert!(matches!(sign_in(&base, "TESTCLIENT", "wrong"), Err(CloudError::Denied(_))));
+        assert!(matches!(sign_in(&base, "REFUSED", "x"), Err(CloudError::Cancelled)));
+        let s = SignIn::start(&base, "TESTCLIENT", "x", false, None).unwrap();
+        s.cancel();
+        assert!(matches!(s.wait(Duration::from_secs(5)), Err(CloudError::Cancelled)));
+        let grant = sign_in(&base, "TESTCLIENT", "TESTCLIENTSECRET").unwrap();
+        assert_eq!(grant.email, "someone@example.com");
+        let drive = GDrive::new(&base, "TESTCLIENT", &grant.packed);
+        let d = scratch("drive");
+        let control = Control::new();
+        let quiet = |_: u64| {};
+
+        // Google's own documents, twins, a "/" in a name, a shortcut; nothing from the Trash.
+        assert_eq!(names(drive.list("").unwrap()), ["Shared with me/", "Work/"]);
+        let work = drive.list("Work").unwrap();
+        assert_eq!(names(work.clone()), ["Budget=0", "Letter=0", "Sign-up=0", "To the trip/", "Trip/", "in:out.txt=5", "twin (2).txt=6", "twin.txt=5"]);
+        let sheet = work.iter().find(|e| e.name == "Budget").unwrap().online.clone().unwrap();
+        assert_eq!((sheet.kind.as_str(), sheet.saves_as.as_deref()), ("Google Sheet", Some("xlsx")));
+        let fetch = |path: &str, to: &str| drive.download(path, &d.join(to), &control, &quiet).map(|_| fs::read_to_string(d.join(to)).unwrap());
+        assert_eq!(fetch("Work/twin (2).txt", "t2").unwrap(), "second");
+        assert_eq!(fetch("Work/in:out.txt", "s").unwrap(), "slash");
+        assert_eq!(fetch("Work/To the trip/map.txt", "m").unwrap(), "a map");
+        assert!(fetch("Work/Budget", "b").unwrap().contains("spreadsheetml"));
+        assert!(fetch("Work/Sign-up", "f").is_err());
+        // A deep path asked for first, by a client that has listed nothing yet.
+        let cold = GDrive::new(&base, "TESTCLIENT", &grant.packed);
+        cold.download("Work/Trip/map.txt", &d.join("cold"), &control, &quiet).unwrap();
+
+        // Shared by others: readable, not changeable, and no name leads out of its folder.
+        assert_eq!(names(drive.list("Shared with me/From a friend").unwrap()), ["__/", "hello.txt=8"]);
+        assert!(matches!(drive.delete("Shared with me/From a friend", true), Err(CloudError::Denied(_))));
+        assert!(drive.make_folder("Shared with me/new").is_err());
+        assert!(drive.upload(&d.join("m"), "Shared with me/m", &control, &quiet).is_err());
+        assert!(drive.delete("Shared with me", true).is_err());
+
+        // The same walk as every other kind of account, in a folder of its own.
+        drive.make_folder("walk").unwrap();
+        assert!(drive.make_folder("walk").is_err(), "no second folder of the same name");
+        exercise(&drive, "walk", false);
+
+        // Many requests in a row outlive a key, a pause, and a page.
+        fs::write(d.join("x"), b"12345").unwrap();
+        for i in 0..30 {
+            drive.upload(&d.join("x"), &format!("walk/deep/er/f{i}"), &control, &quiet).unwrap();
+        }
+        assert_eq!(cold.list("walk/deep/er").unwrap().len(), 30);
+        // A file that is already there gets a new version, not a twin. So does an empty one.
+        fs::write(d.join("x"), b"").unwrap();
+        drive.upload(&d.join("x"), "walk/deep/er/f0", &control, &quiet).unwrap();
+        drive.upload(&d.join("x"), "walk/deep/er/none", &control, &quiet).unwrap();
+        fs::write(d.join("x"), b"longer than before").unwrap();
+        cold.upload(&d.join("x"), "walk/deep/er/f1", &control, &quiet).unwrap();
+        let now = names(cold.list("walk/deep/er").unwrap());
+        assert_eq!((now.len(), &now[0], &now[1], &now[30]), (31, &"f0=0".to_string(), &"f1=18".to_string(), &"none=0".to_string()));
+        // Moved behind this client's back: the path is looked up again.
+        drive.rename("walk/deep", "walk/moved", true).unwrap();
+        assert!(matches!(cold.list("walk/deep/er/nothing"), Err(CloudError::NotFound(_))));
+        assert_eq!(cold.list("walk/moved/er").unwrap().len(), 31);
+
+        // A big file goes up in pieces, through broken connections, and is counted once.
+        let big: Vec<u8> = (0..40_000_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(d.join("big"), &big).unwrap();
+        let sent = AtomicU64::new(0);
+        drive.upload(&d.join("big"), "walk/big", &control, &|n| { sent.fetch_add(n, Ordering::Relaxed); }).unwrap();
+        assert_eq!(sent.load(Ordering::Relaxed), 40_000_000);
+        drive.download("walk/big", &d.join("big back"), &control, &quiet).unwrap();
+        assert!(fs::read(d.join("big back")).unwrap() == big, "the pieces came back as one file, in order");
+        // Stopped part-way: nothing is left behind.
+        let stop = Control::new();
+        assert!(matches!(drive.upload(&d.join("big"), "walk/half", &stop, &|_| stop.cancel()), Err(CloudError::Cancelled)));
+        assert!(!names(drive.list("walk").unwrap()).iter().any(|n| n.starts_with("half")));
+
+        let u = drive.usage("").unwrap();
+        assert!(u.used > 5_000_000_000 && u.used + u.available.unwrap() == 15_000_000_000);
+        assert!(drive.share_link("Work/Trip", 0).unwrap().unwrap().starts_with("https://drive.google.com/"));
+        drive.delete("walk", true).unwrap();
+        assert_eq!(names(drive.list("").unwrap()), ["Shared with me/", "Work/"]);
+
+        // An account of a company: the drives its people share.
+        let company = GDrive::new(&base, "TESTCOMPANY", &sign_in(&base, "TESTCOMPANY", "TESTCLIENTSECRET").unwrap().packed);
+        assert_eq!(names(company.list("").unwrap()), ["Shared drives/", "Shared with me/", "Work/"]);
+        assert_eq!(names(company.list("Shared drives").unwrap()), ["Team/"]);
+        company.upload(&d.join("x"), "Shared drives/Team/new.txt", &control, &quiet).unwrap();
+        assert_eq!(names(company.list("Shared drives/Team").unwrap()), ["new.txt=18", "plan.txt=8"]);
+        company.delete("Shared drives/Team/new.txt", false).unwrap();
+        assert!(company.delete("Shared drives/Team", true).is_err() && company.make_folder("Shared drives/Mine").is_err());
+
+        // What fills the account, and making room in it.
+        let before = company.space().unwrap();
+        assert!(before.limit == Some(15_000_000_000) && before.used > before.drive && before.drive >= before.trash);
+        fs::write(d.join("fat"), vec![7u8; 900_000]).unwrap();
+        company.upload(&d.join("fat"), "fat.bin", &control, &quiet).unwrap();
+        let big = company.biggest(2).unwrap();
+        assert_eq!((big[0].name.as_str(), big[0].bytes, big.len()), ("fat.bin", 900_000, 2));
+        company.bin(&big[0].id).unwrap();
+        assert_eq!(company.space().unwrap().trash, before.trash + 900_000);
+        assert!(company.biggest(9).unwrap().iter().all(|b| b.name != "fat.bin"));
+        company.empty_trash().unwrap();
+        assert_eq!(company.space().unwrap().trash, 0);
+
+        // A key for chosen files only: it sees what the app adds and what the user picks.
+        let few = |pick| GDrive::new(&base, "TESTCLIENT", &sign_in_for(&base, "TESTCLIENT", "TESTCLIENTSECRET", true, pick).unwrap().packed);
+        let chosen = few(None);
+        assert!(chosen.list("").unwrap().is_empty());
+        chosen.upload(&d.join("x"), "Mine/x.txt", &control, &quiet).unwrap();
+        assert_eq!(names(chosen.list("").unwrap()), ["Mine/"]);
+        assert_eq!(names(chosen.list("Mine").unwrap()), ["x.txt=18"]);
+        assert!(chosen.space().unwrap().used > 0);
+        assert!(chosen.empty_trash().is_err(), "not with this key");
+        let chosen = few(Some("someone@example.com"));
+        // "map.txt" was picked. It is in a folder this key does not open, so it is at the top.
+        assert_eq!(names(chosen.list("").unwrap()), ["Mine/", "map.txt=5"]);
+        chosen.download("map.txt", &d.join("picked"), &control, &quiet).unwrap();
+        chosen.delete("Mine", true).unwrap();
+
+        // Signed out at Google's side: said as such.
+        drive.sign_out().unwrap();
+        assert!(matches!(GDrive::new(&base, "TESTCLIENT", &grant.packed).list(""), Err(CloudError::Denied(m)) if m.contains("sign in again")));
         fs::remove_dir_all(d).unwrap();
     }
 

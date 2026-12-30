@@ -96,6 +96,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.addObserver(forName: Sessions.changed, object: nil, queue: .main) { [weak self] _ in self?.saveSessionSoon() }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 40) { Packed.clearOldCopies() }
+        // What was on its way to a cloud when the app was closed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            UploadWatch.shared.resume()
+            CloudOps.resumeOpened()
+        }
     }
 
     // MARK: Tabs from last time
@@ -176,6 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting (or closing the last window) in the middle of a copy would cut it off without a word.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A cloud file saved a second ago in another app is sent first.
+        CloudOps.checkOpened(window: nil)
         let jobs = windows.flatMap(\.work.active).map(\.title) + Transfers.shared.active.map(\.title)
         #if DEBUG
         if ProcessInfo.processInfo.environment["FILOFINDER_SNAPSHOT"] != nil { return .terminateNow }
@@ -213,7 +220,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #if DEBUG
         if NSApp.activationPolicy() == .accessory {
-            controller.window?.orderBack(nil)
+            if let f = controller.window?.frame { FileHandle.standardError.write(Data("[window] opened \(Int(f.width)) wide\n".utf8)) }
+            // On a second display when there is one, out of the way of whoever is working.
+            if let other = NSScreen.screens.dropFirst().first?.visibleFrame, let window = controller.window {
+                window.setFrame(NSRect(x: other.minX + 40, y: other.minY + 40, width: min(1240, other.width - 80), height: min(780, other.height - 80)), display: false)
+            }
+            // FILOFINDER_FRONT=1 as well, for a test of the menu keys: they only work in the app in front.
+            if ProcessInfo.processInfo.environment["FILOFINDER_FRONT"] != nil {
+                NSApp.setActivationPolicy(.regular)
+                controller.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            } else {
+                controller.window?.orderBack(nil)
+            }
             installTestHooks(controller)
             return
         }
@@ -230,6 +249,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installTestHooks(_ controller: FileManagerWindowController) {
         // FILOFINDER_SPLIT=1 opens straight into split view.
         let env = ProcessInfo.processInfo.environment
+        // FILOFINDER_LIGHT=1 draws in Light, whatever the Mac is set to.
+        if env["FILOFINDER_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
         if env["FILOFINDER_SPLIT"] == "1" { controller.toggleSplit(nil) }
         if env["FILOFINDER_FOCUS"] == "right" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { controller.focus(.right) }
@@ -322,7 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Snapshot hook: FILOFINDER_OPEN_CLOUD=form opens the form for a new
         // cloud account; =demo connects the mock server (scripts/mock_cloud.py)
-        // and opens its "photos" bucket. Use with FILOFINDER_TEST=none so the
+        // and opens its "photos" bucket; =gdrive opens the "Work" folder of its Google Drive. Use with FILOFINDER_TEST=none so the
         // Keychain is left alone.
         if let what = env["FILOFINDER_OPEN_CLOUD"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -331,11 +352,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                key: "TESTKEY", bucket: nil)
                     CloudAccounts.shared.add(account, secret: "TESTSECRET")
                     controller.showCloud(account: "demo", folder: "photos")
+                } else if what == "gdrive" || what == "gdrive-top" {
+                    let account = CloudAccount(id: "demo", name: "Google Drive", provider: "gdrive", endpoint: "http://127.0.0.1:18792", region: "",
+                                               key: "TESTCLIENT", bucket: nil, owner: "someone@example.com")
+                    CloudAccounts.shared.add(account, secret: "TESTCLIENTSECRET\nTESTREFRESH")
+                    controller.showCloud(account: "demo", folder: what == "gdrive" ? "Work" : "")
+                } else if what == "google" {
+                    for (id, client) in [("one", "TESTCLIENT"), ("two", "TESTCOMPANY")] {
+                        let owner = id == "one" ? "someone@example.com" : "boss@company.example"
+                        CloudAccounts.shared.add(CloudAccount(id: id, name: owner, provider: "gdrive", endpoint: "http://127.0.0.1:18792", region: "", key: client,
+                                                              bucket: nil, owner: owner), secret: "TESTCLIENTSECRET\nTESTREFRESH" + (id == "one" ? "" : "2"))
+                    }
+                    controller.showCloud(account: Google.all)
                 } else {
                     controller.showCloud(account: nil)
+                    if let way = CloudPage.Way.offered.first(where: { "\($0)" == what }) { controller.cloudPage.debugWay(way) }
                 }
             }
         }
+        // Snapshot hook: FILOFINDER_SNAP_WIDTH=<points> makes the window that wide (never less than it can be).
+        if let w = env["FILOFINDER_SNAP_WIDTH"].flatMap(Double.init), let window = controller.window {
+            window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: max(w, window.minSize.width), height: window.frame.height)), display: true)
+        }
+        // Snapshot hook: FILOFINDER_FULLBAR=1 draws the toolbar as it is in full screen.
+        if env["FILOFINDER_FULLBAR"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.debugToolbar.setFullScreen(true) } }
         // Snapshot hook: FILOFINDER_BACKDROP=<picture> puts it behind the files.
         if let picture = env["FILOFINDER_BACKDROP"] { Backdrop.shared.set(file: picture) }
         // Snapshot hook: FILOFINDER_SELECT=<file name in the open folder> selects it, with the preview pane closed.
@@ -348,6 +388,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // Snapshot hook: FILOFINDER_ASIDE=1 puts the copied-picture card aside, as any click would.
+        // With FILOFINDER_SNAPSHOT: copies what is selected, for a picture of the card. The clipboard is put back.
+        if env["FILOFINDER_COPY"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { DebugTests.borrowClipboard(); controller.copyItems(nil) } }
         if env["FILOFINDER_ASIDE"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { controller.clipboardCard.stepAside() } }
         // Snapshot hook: FILOFINDER_INSPECT=<file name in the open folder> selects it with the inspector pane open.
         if let name = env["FILOFINDER_INSPECT"] {
@@ -472,7 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for t in [1, last] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { controller.window?.becomeKey(); controller.window?.becomeMain() } }
         }
         if let out = env["FILOFINDER_SNAPSHOT"] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8)) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8)) { controller.debugInspector.debugMarkdown.debugBake {
                 if let view = controller.window?.contentView?.superview ?? controller.window?.contentView,
                    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
@@ -488,8 +530,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out + ".extra.png"))
                 }
                 MarkupWindowController.open.forEach { $0.canvas.dirty = false }
+                DebugTests.giveBack()
                 NSApp.terminate(nil)
-            }
+            } }
         }
     }
     #endif

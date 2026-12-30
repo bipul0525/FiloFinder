@@ -45,9 +45,13 @@ struct Inspection {
     var suggestedName = ""
     var suggestedWhy = ""
     var isImage = false
+    /// The size a drawing (SVG) says it has. It can be made into a picture of any size, but not turned in place.
+    var drawing: CGSize?
     /// The picture records where it was taken.
     var hasLocation = false
     var isFolder = false
+    /// "Still uploading to Google Drive"; empty for what is in no cloud folder.
+    var cloud = ""
     /// Text found in the picture or PDF (filled in a moment after the rest).
     var text: [String] = []
 }
@@ -62,7 +66,7 @@ enum Inspector {
     }()
 
     static func isImage(_ path: String) -> Bool {
-        ["png", "jpg", "jpeg", "heic", "heif", "tiff", "tif", "gif", "bmp", "webp"].contains((path as NSString).pathExtension.lowercased())
+        ["png", "jpg", "jpeg", "heic", "heif", "tiff", "tif", "gif", "bmp", "webp", "svg"].contains((path as NSString).pathExtension.lowercased())
     }
 
     /// Where the file lives, in a few words.
@@ -182,9 +186,11 @@ enum Inspector {
         out.title = info.name
         out.isFolder = info.isFolder
         out.isImage = isImage(first)
+        if Svg.isSvg(first), !info.isFolder { out.drawing = Svg.size(first) }
         let size = info.isFolder ? info.onDisk : info.size
         out.subtitle = info.kind + (size.map { " · " + Storage.text($0) } ?? "") + (info.items.map { " · \($0.formatted()) \($0 == 1 ? "item" : "items")" } ?? "")
         out.place = place(of: first, info: info)
+        out.cloud = info.cloud
 
         var details: [Inspection.Row] = []
         if let d = info.created { details.append(.init(label: "Created", value: dates.string(from: d))) }
@@ -199,12 +205,12 @@ enum Inspector {
         if info.access != "You can read and write" { details.append(.init(label: "Access", value: info.access)) }
         out.sections.append(.init(title: "Details", rows: details))
 
-        let media = info.isFolder ? [] : media(first)
+        let media = info.isFolder ? [] : out.drawing.map { [.init(label: "Dimensions", value: "\(Int($0.width.rounded())) × \(Int($0.height.rounded()))")] } ?? media(first)
         if !media.isEmpty { out.sections.append(.init(title: "Media", rows: media)) }
         out.hasLocation = media.contains { $0.label == "Location" }
         let app = app(first)
         if !app.isEmpty { out.sections.append(.init(title: "App", rows: app)) }
-        if !info.isFolder, let s = info.size {
+        if !info.isFolder, out.drawing == nil, let s = info.size {
             let counts = textCounts(first, size: s)
             if !counts.isEmpty { out.sections.append(.init(title: "Length", rows: counts)) }
         }
@@ -271,7 +277,7 @@ enum KnownDuplicates {
 /// original; the original is never changed.
 enum ImageActions {
     enum Action: Equatable {
-        case convert(to: String)      // "png", "jpeg", "heic"
+        case convert(to: String, side: Int? = nil)      // "png", "jpeg", "heic"; `side` for a drawing (SVG): the longer side
         case resize(maxSide: Int)
         case compress                  // JPEG at lower quality
         case rotate                    // a quarter turn clockwise
@@ -370,8 +376,23 @@ enum ImageActions {
         }
     }
 
+    /// A drawing made into a picture. It has no size of its own to speak of: `side` is the one chosen.
+    private static func drawing(_ action: Action, path: String) throws -> String {
+        guard case .convert(let to, let side) = action else {
+            throw NSError(domain: "Filofinder", code: 6, userInfo: [NSLocalizedDescriptionKey: "Convert the drawing to a picture first."])
+        }
+        guard let image = Svg.image(at: path, side: side), let data = ImageClipboard.data(image, format: to) else {
+            throw NSError(domain: "Filofinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "This drawing could not be read."])
+        }
+        let folder = (path as NSString).deletingLastPathComponent, stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let name = uniqueName(dir: folder, name: stem + (side.map { " \($0)px" } ?? "") + "." + ImageClipboard.fileExtension(to))
+        try data.write(to: URL(fileURLWithPath: folder + "/" + name), options: .withoutOverwriting)
+        return folder + "/" + name
+    }
+
     /// Does the action and returns the new file's path. Blocking.
     static func perform(_ action: Action, on path: String) throws -> String {
+        if Svg.isSvg(path) { return try drawing(action, path: path) }
         let url = URL(fileURLWithPath: path)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw NSError(domain: "Filofinder", code: 1, userInfo: [NSLocalizedDescriptionKey: "This picture could not be read."])
@@ -391,7 +412,7 @@ enum ImageActions {
             return ctx.makeImage()
         }
         switch action {
-        case .convert(let to):
+        case .convert(let to, _):
             ext = to == "jpeg" ? "jpg" : to
         case .resize(let maxSide):
             let scale = min(1, CGFloat(maxSide) / CGFloat(max(image.width, image.height)))

@@ -237,13 +237,14 @@ final class KeyButton: NSButton {
             context.restoreGState()
         }
 
-        // The picture and the word ride on the cap. When it is narrow the picture gives way first, then the word.
+        // The picture and the word ride on the cap. A picture alone is all there is to read, so it is as dark as a word.
+        // When it is narrow the picture gives way first, then the word.
         var (icon, text, mark, width) = parts()
         let room = cap.width - 12
         if width > room, text.width > 0, icon.width > 0 { width -= icon.width + 6; icon = .zero }
         if width > room { text.width -= width - room; width = room }
         var x = (cap.midX - width / 2).rounded()
-        if icon.width > 0, let image = symbol?.withSymbolConfiguration(iconSize.applying(.init(paletteColors: [look.icon]))) {
+        if icon.width > 0, let image = symbol?.withSymbolConfiguration(iconSize.applying(.init(paletteColors: [word.isEmpty ? look.ink : look.icon]))) {
             image.draw(in: NSRect(x: x, y: (cap.midY - icon.height / 2).rounded(), width: icon.width, height: icon.height),
                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             x += icon.width + 6

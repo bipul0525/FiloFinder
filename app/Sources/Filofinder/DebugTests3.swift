@@ -196,7 +196,7 @@ extension DebugTests {
         fm.selectionDidChange()
     }
 
-    private static func emptyFolder(_ fm: FileManagerWindowController, _ test: String) -> String {
+    static func emptyFolder(_ fm: FileManagerWindowController, _ test: String) -> String {
         let dir = fm.activeTab.path
         guard ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter({ !$0.hasPrefix(".") }).isEmpty else { log("\(test): needs an empty folder → WRONG"); exit(1) }
         return dir
@@ -212,7 +212,21 @@ extension DebugTests {
         let wasShown = fm.showPreview
         if wasShown { fm.togglePreview(nil) }
         var pane: PreviewPaneView { fm.debugInspector }
-        debugOnTimeout = { log("preview: shows \(pane.debugPreview), hidden \(pane.isHidden), frame \(pane.frame), selection \(fm.activeTab.selection)") }
+        var tall: CGFloat = 0
+        /// Drags the line under the preview, as the mouse does.
+        func drag(_ down: CGFloat) {
+            guard let window = pane.window else { return }
+            let grip = pane.debugGrip, at = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+            func event(_ type: NSEvent.EventType, _ y: CGFloat) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: at.x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            window.sendEvent(event(.leftMouseDown, at.y))
+            for step in 1...4 { window.sendEvent(event(.leftMouseDragged, at.y - down * CGFloat(step) / 4)) }
+            window.sendEvent(event(.leftMouseUp, at.y - down))
+        }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 2 }
+        debugOnTimeout = { log("preview: height \(pane.debugPreviewHeight) of \(pane.frame.height), before \(tall)"); log("preview: shows \(pane.debugPreview), hidden \(pane.isHidden), frame \(pane.frame), selection \(fm.activeTab.selection)") }
         run([
             ("preview: (the folder lists its files)", { fm.refresh(nil) }, { fm.activeTab.rows.count == 3 }),
             ("preview: opened on a picture that is already selected, it shows the picture at once", {
@@ -228,9 +242,16 @@ extension DebugTests {
              { pane.debugPreview == "quicklook" }),
             ("preview: a picture that cannot be decoded falls back to Quick Look", { select(fm, "broken.png") }, { pane.debugPreview == "quicklook" }),
             ("preview: and a good picture after it is drawn here again", { select(fm, "shot.png") }, { pane.debugPreview == "picture 400x500" }),
+            ("preview: the line under it makes it taller", { tall = pane.debugPreviewHeight; drag(90) }, { near(pane.debugPreviewHeight, tall + 90) }),
+            ("preview: a document has a height of its own", { select(fm, "notes.txt") }, { near(pane.debugPreviewHeight, pane.frame.height * 0.62) }),
+            ("preview: dragged far, the file's name and buttons stay in reach", { drag(2000) }, { near(pane.debugPreviewHeight, pane.frame.height - 200) }),
+            ("preview: and the other way the preview does not vanish", { drag(-2000) }, { near(pane.debugPreviewHeight, 110) }),
+            ("preview: the picture is as tall as it was left", { select(fm, "shot.png") }, { near(pane.debugPreviewHeight, tall + 90) }),
+            ("preview: also after the pane was closed", { fm.togglePreview(nil); fm.togglePreview(nil) }, { near(pane.debugPreviewHeight, tall + 90) }),
+            ("preview: a double-click puts it back", { pane.debugGrip.onReset(); select(fm, "notes.txt"); after(0.3) { pane.debugGrip.onReset(); select(fm, "shot.png") } }, { near(pane.debugPreviewHeight, tall) }),
             ("preview: nothing selected says so", { fm.activeTab.selection = []; fm.debugPanel.applySelection(); fm.selectionDidChange() }, { pane.debugPreview == "none" }),
             ("preview: (put back)", { if fm.showPreview != wasShown { fm.togglePreview(nil) } }, { true }),
-        ])
+        ], clipboard: false)
     }
 
     // MARK: text
@@ -381,7 +402,7 @@ extension DebugTests {
             }, { !fm.showPreview && AutoPreview.dismissals == 3 && !AutoPreview.enabled }),
             ("autopreview: switched off in Settings, a click leaves it closed", { AutoPreview.closedByHand = false; AutoPreview.enabled = false; click(["one.png"]) }, stillClosed),
             ("autopreview: (put back)", { AutoPreview.enabled = wasEnabled; AutoPreview.dismissals = wasDismissals; AutoPreview.closedByHand = false; if fm.showPreview != wasShown { fm.togglePreview(nil) }; AutoPreview.closedByHand = false }, { true }),
-        ])
+        ], clipboard: false)
     }
 
     // MARK: clipboard
@@ -393,6 +414,7 @@ extension DebugTests {
         func first(_ prefix: String, _ ext: String) -> String? { ls().first { $0.hasPrefix(prefix) && $0.hasSuffix(ext) } }
         let pb = NSPasteboard.general
         let card = fm.clipboardCard
+        var atOnce = false
         func mouse(_ type: NSEvent.EventType, at p: NSPoint) -> NSEvent? {
             NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: fm.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         }
@@ -433,11 +455,32 @@ extension DebugTests {
             }),
             ("clipboard: copied text becomes a text file", { pb.clearContents(); pb.setString("two words\nand a line", forType: .string); fm.pasteItems(nil) },
              { idle && first("Pasted Text", ".txt").flatMap { try? String(contentsOfFile: dir + "/" + $0, encoding: .utf8) } == "two words\nand a line" }),
-            ("clipboard: copied files are still pasted as files, and the offer goes away", {
-                guard let jpg = first("Pasted Image", ".jpg") else { return }
-                fm.ops.copy([dir + "/" + jpg])
-                fm.clipboardCard.check()
-            }, { fm.ops.looseKind == nil && fm.ops.canPaste && !fm.clipboardCard.isShown }),
+            ("clipboard: another copied file is pasted as a file, and the offer goes away", {
+                guard let txt = first("Pasted Text", ".txt") else { return }
+                fm.ops.copy([dir + "/" + txt])
+            }, { fm.ops.looseKind == nil && fm.ops.canPaste && !card.isShown }),
+            ("clipboard: a copied JPEG file is the picture itself, byte for byte, and the card is there at once", {
+                write(testPicture(640, 360, text: "Photo"), to: dir + "/photo.jpg", format: "jpeg")
+                fm.ops.copy([dir + "/photo.jpg"])
+                atOnce = out && pb.types?.first == ImageClipboard.jpegType
+            }, { atOnce && pb.data(forType: ImageClipboard.jpegType) == fmgr.contents(atPath: dir + "/photo.jpg") && fm.ops.holdsPicture }),
+            ("clipboard: apps that want PNG or TIFF get that, and folders get the file", {}, {
+                func size(_ t: NSPasteboard.PasteboardType) -> Int { pb.data(forType: t).flatMap { NSBitmapImageRep(data: $0) }?.pixelsWide ?? 0 }
+                let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+                return size(.png) == 640 && size(.tiff) == 640 && urls?.map(\.lastPathComponent) == ["photo.jpg"] && pb.string(forType: .string) == nil
+            }),
+            ("clipboard: Paste still copies the file", { fm.pasteItems(nil) }, {
+                idle && ls().filter { $0.hasPrefix("photo") }.count == 2 && ls().filter { $0.hasPrefix("photo") }.allSatisfy { fmgr.contents(atPath: dir + "/" + $0) == fmgr.contents(atPath: dir + "/photo.jpg") }
+            }),
+            ("clipboard: from the card it is saved in another format under its own name", { fm.ops.pasteLoose(into: dir, format: "png") }, { idle && pixels(dir + "/photo.png") == "640x360 public.png" }),
+            ("clipboard: a cut picture is only moved, and nothing is offered", { fm.ops.cut([dir + "/photo.png"]) }, { !card.isShown && !fm.ops.holdsPicture && fm.ops.cutPaths == [dir + "/photo.png"] && !ImageClipboard.hasImage }),
+            ("clipboard: two pictures are copied as two files", { fm.ops.copy([dir + "/photo.png", dir + "/photo.jpg"]) }, { !card.isShown && fm.ops.pendingCount == 2 && !ImageClipboard.hasImage }),
+            ("clipboard: a picture file copied in Finder is offered too", { pb.clearContents(); pb.writeObjects([URL(fileURLWithPath: dir + "/photo.jpg") as NSURL]); card.check() }, { out && ImageClipboard.read()?.format == "jpeg" }),
+            ("clipboard: Copy Picture As HEIC", { fm.copyPicture(dir + "/photo.jpg", format: "heic") }, {
+                pb.types?.first == ImageClipboard.heicType && ImageClipboard.read()?.format == "heic" && ImageClipboard.read()?.image.width == 640 && out
+            }),
+            ("clipboard: and Paste then makes a HEIC", { fm.pasteItems(nil) }, { idle && first("Pasted Image", ".heic").map { pixels(dir + "/" + $0) == "640x360 public.heic" } == true }),
+            ("clipboard: a JPEG copied as JPEG loses nothing", { fm.copyPicture(dir + "/photo.jpg", format: "jpeg") }, { pb.types?.first == ImageClipboard.jpegType && pb.data(forType: ImageClipboard.jpegType) == fmgr.contents(atPath: dir + "/photo.jpg") }),
             ("clipboard: Copy Picture As JPEG puts the picture itself on the clipboard", {
                 write(testPicture(640, 360), to: dir + "/photo.png")
                 fm.copyPicture(dir + "/photo.png", format: "jpeg")

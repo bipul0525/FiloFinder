@@ -29,8 +29,7 @@ struct FileInfo {
         if Packed.isInside(path) { return packed(path) }
         let url = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .localizedTypeDescriptionKey, .fileSizeKey, .totalFileAllocatedSizeKey,
-                                         .creationDateKey, .contentModificationDateKey, .contentAccessDateKey, .tagNamesKey,
-                                         .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+                                         .creationDateKey, .contentModificationDateKey, .contentAccessDateKey, .tagNamesKey]
         let v = try? url.resourceValues(forKeys: keys)
         let isFolder = v?.isDirectory ?? false
         var info = FileInfo(path: path, name: url.lastPathComponent, kind: v?.localizedTypeDescription ?? (isFolder ? "Folder" : "Document"),
@@ -54,13 +53,7 @@ struct FileInfo {
         let fm = FileManager.default
         let (r, w) = (fm.isReadableFile(atPath: path), fm.isWritableFile(atPath: path))
         info.access = r && w ? "You can read and write" : r ? "You can only read" : w ? "You can only write" : "No access"
-        if v?.isUbiquitousItem == true {
-            switch v?.ubiquitousItemDownloadingStatus {
-            case .some(.notDownloaded): info.cloud = "In iCloud, not on this Mac"
-            case .some(.downloaded), .some(.current): info.cloud = "In iCloud and on this Mac"
-            default: info.cloud = "In iCloud"
-            }
-        }
+        if let state = CloudSync.state(path) { info.cloud = CloudBadge.short(state, place: CloudSync.place(of: path)?.name ?? "iCloud Drive") }
         return info
     }
 

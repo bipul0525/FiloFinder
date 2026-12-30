@@ -73,7 +73,7 @@ enum MainMenu {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         let copyAs = NSMenuItem(title: "Copy Picture As", action: nil, keyEquivalent: "")
         copyAs.submenu = NSMenu(title: "Copy Picture As")
-        for (title, format) in [("PNG", "png"), ("JPEG", "jpeg")] {
+        for (title, format) in [("PNG", "png"), ("JPEG", "jpeg"), ("HEIC", "heic")] {
             copyAs.submenu?.addItem(withTitle: title, action: #selector(FM.copyPictureAs(_:)), keyEquivalent: "").representedObject = format
         }
         edit.addItem(copyAs)
