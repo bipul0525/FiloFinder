@@ -2,7 +2,7 @@
 
 <h1 align="center">FiloFinder</h1>
 
-<p align="center"><b>A free, open-source Finder alternative for Mac.</b><br>
+<p align="center"><b>A free Finder alternative for Mac.</b><br>
 Find anything as you type, see what fills your disk, free up space safely, and move files the way you expect.</p>
 
 <p align="center"><b><a href="https://filofinder.bipul.site">filofinder.bipul.site</a></b></p>
@@ -19,7 +19,7 @@ Find anything as you type, see what fills your disk, free up space safely, and m
   <a href="https://github.com/bipul0525/FiloFinder/releases/latest"><img src="https://img.shields.io/github/v/release/bipul0525/FiloFinder?label=latest&color=fa3459" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-fa3459" alt="macOS 13 or newer">
   <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-fa3459" alt="Apple silicon and Intel">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-fa3459" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-free%20to%20use-fa3459" alt="License: free to use"></a>
 </p>
 
 <p align="center"><a href="https://filofinder.bipul.site"><img src="landing/public/img/look-filo.webp" alt="FiloFinder, a file manager for Mac, in its Filo theme: a folder tree on the left, pictures and folders in the middle, and a photo of a tram in the preview pane" width="900"></a></p>
@@ -44,19 +44,21 @@ brew install --cask bipul0525/tap/filofinder
 
 **3. Download the DMG**
 
-[Download the newest DMG](https://filofinder.bipul.site/get/mac) (older ones are under [Releases](https://github.com/bipul0525/FiloFinder/releases)), drag **Filofinder** to **Applications**, then run this once:
+[Download the newest DMG](https://filofinder.bipul.site/get/mac) (older ones are under [Releases](https://github.com/bipul0525/FiloFinder/releases)), open it and drag **Filofinder** to **Applications**. Then see the next step.
+
+### Your Mac says it is “damaged”? It isn't.
+
+This comes up only after downloading the DMG. Click **Cancel**, paste this in Terminal and press Return. You do it once:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Filofinder.app && open /Applications/Filofinder.app
 ```
 
-<details>
-<summary>Why that last command, and how to do it without Terminal</summary>
+**Without Terminal:** try to open the app once, go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the Filofinder message and confirm.
 
-FiloFinder is free and is not notarised by Apple (that needs a paid developer account), so macOS blocks the first launch of a downloaded copy and may say the app "is damaged" or "can't be verified". It is not damaged. The command only removes the "downloaded from the internet" mark from FiloFinder; it changes no system setting.
+**Why it happens:** Apple checks apps only for developers who pay $99 a year, and FiloFinder is a free side project that earns nothing. So macOS stops a downloaded copy the first time. The command removes the "downloaded from the internet" mark from FiloFinder and changes no system setting.
 
-Without Terminal: try to open the app once, go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the Filofinder message and confirm.
-</details>
+### After installing
 
 **First launch.** FiloFinder asks for **Full Disk Access** so it can show every folder and search the whole Mac. Click **Open Settings**, switch Filofinder on and come back. You do this once. Without it everything else still works.
 
@@ -90,7 +92,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **Text in Files (⇧⌘F)** finds words written inside the files of a folder: PDFs, Word, Excel and PowerPoint files, notes and code. Each result shows the line, with the page or line number.
 - **Paste a path** and it shows where that file or folder is, also as Terminal, a browser or an error message writes it. If it is gone, you get things with the same name and the closest folder.
 - One window for all of it, with three choices at the top: **Names**, **Text in Files** and **Folders** (⇥ switches). The field says what it looks through, and where.
-- **Only in this folder (⌘P)** and **Jump to Folder (⇧⌘J)**.
+- **Only in this folder (⌥⌘P)** and **Jump to Folder (⇧⌘J)**.
 - Drives stay searchable after you unplug them, marked with when they were last seen.
 - Optional: find pictures by what they show ("beach", "receipt"). Off until you turn it on; pictures are read on your Mac only.
 
@@ -98,7 +100,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 
 <img src="landing/public/img/preview.webp" alt="The preview pane: the selected file, what there is to know about it, and what can be done with it" width="300" align="right">
 
-- **The preview pane** opens with one click on a picture or video. Buttons sit beside what they act on: Rename next to the name, Copy next to the path.
+- **The preview pane (⌘P)** also opens with one click on a picture or video. Buttons sit beside what they act on: Rename next to the name, Copy next to the path.
 - **A few named buttons** for the kind of file, the rest under More: copy the file, its name or its path, share, zip, archive or upload.
 - **Facts you can copy:** dates, where it was downloaded from, dimensions, camera, an app's version, lines and words of a text file.
 - **Pictures:** convert, resize, make lighter, rotate, or make a copy without the place it was taken.
@@ -115,7 +117,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **SVG drawings too:** the preview shows them sharp at any size, with something light or dark behind a black or white icon so you can see it. Mark them up, copy them as the drawing, as PNG, JPEG or HEIC or as code, and convert them in the size you choose.
 - **Copied pictures become files:** copy a screenshot or a picture in a browser and a small card offers Save Here and Mark Up, or paste it in a folder as PNG, JPEG or HEIC. A copied link or text becomes a file too.
 - **Folders show what is inside:** small pictures of the files, how many of each kind, and a click takes you there.
-- **Music and recordings** play right there, with their cover, title and artist.
+- **Music and recordings** play right there, with their cover, title and artist. A play button on the file itself starts them, as on videos.
 - **As tall as you like:** drag the line under the preview to read a long PDF or document. Folders and documents keep one height, pictures and music another; a double-click puts it back.
 - **Markdown, formatted:** `.md` files show as they are meant to be read, with tables, checklists, code and pictures, and follow the file as you edit it. `</>` shows the plain text. Scripts never run, and pictures from the web load only when you ask.
 - **Video:** a play button on each video's thumbnail plays it in the preview pane, with a ring that fills as it goes.
@@ -158,12 +160,12 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 - **Themes:** Default, Night Glass (dark, frosted glass) or Filo (light, drawn like the icon; the picture at the top). In the last two, folders show the pictures inside them and how many items they hold.
 - **Background:** put any picture behind your files. Choose one, drop one in, or paste from the clipboard, then set how blurred and how strong it is.
 - **Settings (⌘,):** default file browser, updates, text size, hidden files and more in one window.
-- Grid and list views, icon and text size, date columns, and a sort order remembered per folder.
+- Grid, list and column views, icon and text size, date columns, and a sort order remembered per folder.
 
 ### Fast and small
 
 - A native Mac app: AppKit on a Rust core. A folder of 100,000 items lists in about a tenth of a second and scrolls without dropped frames.
-- About 14 MB. No account, no ads, no background service.
+- An 11 MB download, 21 MB installed. No account, no ads, no background service.
 
 ## FiloFinder and Finder
 
@@ -179,7 +181,7 @@ Without Terminal: try to open the app once, go to **System Settings → Privacy 
 | Clean ZIP extraction | ✗ | ✓ |
 | Look inside ZIP, RAR and 7z without unpacking | ✗ | ✓ |
 | Tabs, Quick Look, tags, Trash | ✓ | ✓ |
-| Open source | ✗ | ✓ |
+| Code you can read | ✗ | ✓ |
 
 FiloFinder runs alongside Finder. It is a free alternative to paid Finder replacements such as Path Finder, ForkLift and Commander One, and a good fit if you miss Windows Explorer on a Mac.
 
@@ -195,7 +197,7 @@ FiloFinder runs alongside Finder. It is a free alternative to paid Finder replac
 | ⌫ / Del | Move to Trash (asks first) |
 | ⌘⌫ | Delete immediately (asks first) |
 | ⌘Z | Undo |
-| Space | Quick Look |
+| Space · ⌘P | Quick Look · Preview pane |
 | ⌘M · ⇥ | Split view · Switch pane |
 | ⌘T · ⌘W | New tab · Close window |
 | ⌘1 · ⌘2 · ⌘3 | List · Grid · Columns |
@@ -204,7 +206,7 @@ FiloFinder runs alongside Finder. It is a free alternative to paid Finder replac
 | ⌃⌘+ · ⌃⌘− | Sidebar text and icon size |
 | ⇧⌘. | Show hidden files |
 | ⇧⌘H · ⇧⌘G | Home · Go to folder |
-| ⌘F · ⌘P | Find by name · Find by name in this folder |
+| ⌘F · ⌥⌘P | Find by name · Find by name in this folder |
 | ⇧⌘F · ⇧⌘J | Find text in files · Jump to folder |
 | ⇧⌘S | Storage |
 | ⌥⌘N · ⌥⌘T | New file · Open in Terminal |
@@ -233,7 +235,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 ## FAQ
 
-**Is FiloFinder a free Finder alternative?** Yes, it's completely free and open source (MIT).
+**Is FiloFinder a free Finder alternative?** Yes, it's free for everyone, at home and at work. You can read all of its code here; the [license](LICENSE) does not allow reusing it.
 
 **Can I cut and paste files on Mac with it?** Yes. ⌘X then ⌘V moves files, just like Windows.
 
@@ -247,7 +249,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the design.
 
 **Does anything get deleted automatically?** No. Free Up Space only suggests; what you tick goes to the Trash (or, for duplicates, stays in place and shares storage).
 
-**Why does macOS say the app "is damaged"?** It isn't. Apple hasn't checked it, because that takes a developer account at $99 a year, and FiloFinder is a free side project that earns nothing. See [Install](#install) for the one-time fix. If you can help get it notarised, please [open an issue](https://github.com/bipul0525/FiloFinder/issues).
+**Why does macOS say the app "is damaged"?** It isn't: see [the fix](#your-mac-says-it-is-damaged-it-isnt). If you can help get FiloFinder notarised by Apple, please [open an issue](https://github.com/bipul0525/FiloFinder/issues).
 
 ## Tell me anything
 
@@ -264,8 +266,12 @@ Filofinder has no account, and it never sends anything about your files. It uses
 
 The search index, the archive catalog and what was read from pictures are files on your Mac and never leave it.
 
-Because the app is not notarised by Apple, you are trusting this repository's code and release signature. Both are open: the install script verifies the checksum and signature, and you can build it yourself.
+Because the app is not notarised by Apple, you are trusting this repository's code and release signature. Both are public: the install script verifies the checksum and signature, and you can build it yourself.
 
 ## License
 
-[MIT](LICENSE)
+**The app is free for everyone**, at home and at work.
+
+**The code is public to read, not to reuse.** From version 1.0.0 it is under the [PolyForm Strict License](LICENSE): you may not change it, pass it on, sell it, or build a product of your own from it. You may change it to send a pull request. The name and the logo are not licensed.
+
+Versions up to 0.6.0 stay under the [MIT License](LICENSE-MIT). The libraries inside the app keep their own licenses, listed in [License and credits](app/Resources/License%20and%20credits.txt).

@@ -27,6 +27,8 @@ extension DebugTests {
             window.sendEvent(event(.leftMouseDown))
         }
         var stopped = 0.0
+        func tiles() -> [GridTile] { fm.debugPanel.grid.visibleItems().compactMap { $0 as? GridTile } }
+        func tile(_ name: String) -> GridTile? { tiles().first { $0.path.hasSuffix("/" + name) } }
         debugOnTimeout = { log("sound: shows \(pane.debugPreview), playing \(player.isPlaying) at \(player.fraction), clock \(player.debugClock), title \(player.debugCard.debugTitle) by \(player.debugCard.debugArtist), cover \(player.debugCard.debugHasCover), fits \(player.debugBarFits), size \(player.frame)") }
         run([
             ("sound: (the folder lists its files)", { fm.refresh(nil) }, { fm.activeTab.rows.count == 4 }),
@@ -41,6 +43,16 @@ extension DebugTests {
             ("sound: one without a title goes by its file name", { pick("ping.aiff") }, { player.isSound && player.debugCard.debugTitle == "ping" && !player.debugCard.debugHasCover && player.debugClock.hasSuffix("0:01") }),
             ("sound: one that cannot be played is left to Quick Look", { pick("broken.mp3") }, { pane.debugPreview == "quicklook" }),
             ("sound: another file selected, the song stops", { pick("song.mp3"); player.toggle(); after(1) { pick("notes.txt") } }, { pane.debugPreview == "quicklook" && pane.debugShown == dir + "/notes.txt" && !player.isPlaying }),
+            ("sound: the files themselves carry a play mark, a text file does not", { fm.setGridView(nil); pick("notes.txt") },
+             { tiles().count == 4 && tiles().allSatisfy { $0.debugPlayMark == !$0.path.hasSuffix(".txt") } }),
+            ("sound: it is in the middle, on a cover and on a plain icon", {}, { tile("song.mp3")?.debugPlayMarkCentred == true && tile("ping.aiff")?.debugPlayMarkCentred == true }),
+            ("sound: a click on it opens the preview pane and plays the song", { if fm.showPreview { fm.togglePreview(nil) }; tile("song.mp3")?.debugClickPlay() },
+             { fm.showPreview && fm.activeTab.selection == ["song.mp3"] && player.isSound && player.isPlaying }),
+            ("sound: the ring on it fills as it goes", {}, { (tile("song.mp3")?.debugPlayback).map { $0.0 > 0.005 && $0.1 } ?? false }),
+            ("sound: a second click pauses it", { tile("song.mp3")?.debugClickPlay() }, { !player.isPlaying && tile("song.mp3")?.debugPlayback.1 == false }),
+            ("sound: a third goes on", { tile("song.mp3")?.debugClickPlay() }, { player.isPlaying }),
+            ("sound: another one's mark plays that one instead", { tile("ping.aiff")?.debugClickPlay() },
+             { fm.activeTab.selection == ["ping.aiff"] && player.path?.hasSuffix("ping.aiff") == true && tile("song.mp3")?.debugPlayback.1 == false && pane.startedPlaying?.hasSuffix("ping.aiff") == true }),
             ("sound: (put back)", { if fm.showPreview != wasShown { fm.togglePreview(nil) } }, { true }),
         ], clipboard: false)
     }

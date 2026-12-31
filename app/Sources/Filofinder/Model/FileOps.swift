@@ -83,6 +83,12 @@ final class FileOps {
 
     func copy(_ paths: [String]) { put(paths, mode: .copy) }
     func cut(_ paths: [String]) { put(paths, mode: .cut) }
+    #if DEBUG
+    func debugHold(_ paths: [String]) {
+        clipboard = Clipboard(mode: .cut, paths: paths, changeCount: NSPasteboard.general.changeCount)
+        UI.hud("Cut \(count(paths.count)) — paste to move", in: fm.window)
+    }
+    #endif
 
     private func put(_ paths: [String], mode: Mode) {
         guard !paths.isEmpty else { return }

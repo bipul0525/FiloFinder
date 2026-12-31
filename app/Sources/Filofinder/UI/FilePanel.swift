@@ -1085,6 +1085,7 @@ final class GridTile: NSCollectionViewItem {
     /// Called when the play mark is clicked.
     var onPlay: () -> Void = {}
     private var isVideo = false
+    private var isSound = false
     private var op: Operation?
     private var qlRequest: QLThumbnailGenerator.Request?
     private(set) var path = ""
@@ -1232,14 +1233,16 @@ final class GridTile: NSCollectionViewItem {
             || (!detail.isHidden && detail.frame.insetBy(dx: (detail.frame.width - label.width) / 2, dy: 0).contains(point))
     }
 
-    /// The play mark sits in the middle of the frame that is drawn, and only once a frame of the video is there (not on a plain file icon).
+    /// The play mark sits in the middle of what is drawn. On a video only once a frame of it is there (not on a plain file icon);
+    /// a song has it on its cover, and on its icon too, as most recordings have no cover.
     private func placePlayMark() {
-        guard isVideo, thumbSide == nil, thumb.image != nil else {
+        guard isSound || (isVideo && thumbSide == nil), thumb.image != nil, wheel == nil else {
             playMark.isHidden = true
             return
         }
         let box = thumb.frame
-        let side = min(max((thumbAreaHeight * 0.34).rounded(), 20), 44)
+        var side = min(max((thumbAreaHeight * 0.34).rounded(), 20), 44)
+        if let icon = thumbSide { side = min(side, max((icon * 0.62).rounded(), 18)) }
         playMark.frame = NSRect(x: (box.midX - side / 2).rounded(), y: (box.midY - side / 2).rounded(), width: side, height: side)
         playMark.isHidden = false
     }
@@ -1287,7 +1290,7 @@ final class GridTile: NSCollectionViewItem {
     var showsPlayMark: Bool { !playMark.isHidden }
     var hasPlayback: Bool { playMark.playing || playMark.fraction > 0 }
 
-    /// nil = this is not the video in the preview pane.
+    /// nil = this is not the video or song in the preview pane.
     func setPlayback(_ state: (fraction: Double, playing: Bool)?) {
         playMark.fraction = state?.fraction ?? 0
         playMark.playing = state?.playing ?? false
@@ -1301,8 +1304,18 @@ final class GridTile: NSCollectionViewItem {
     func debugClickPlay() { playMark.onClick() }
     #endif
 
-    /// Whether a name is a video's, by its extension (looked up once each).
+    /// Whether a name is a video's or a sound file's, by its extension (looked up once each).
     private static var videoKinds: [String: Bool] = [:]
+    private static var soundKinds: [String: Bool] = [:]
+    static func isSoundName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return false }
+        if let known = soundKinds[ext] { return known }
+        let yes = VideoPreview.isSound(name)
+        soundKinds[ext] = yes
+        return yes
+    }
+
     static func isVideoName(_ name: String) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()
         guard !ext.isEmpty else { return false }
@@ -1339,6 +1352,7 @@ final class GridTile: NSCollectionViewItem {
         self.path = path
         self.previewing = previewing
         isVideo = entry.kind == .file && Self.isVideoName(entry.name)
+        isSound = entry.kind == .file && !packed && Self.isSoundName(entry.name)
         isFolder = entry.kind == .folder
         // Night Glass: one line of name, its count under it.
         name.maximumNumberOfLines = 2
@@ -1471,14 +1485,15 @@ final class GridTile: NSCollectionViewItem {
         qlRequest = nil
         thumb.image = nil
         isVideo = false
+        isSound = false
         playMark.isHidden = true
         setPlayback(nil)
     }
 }
 
-/// The play mark on a video's thumbnail: a click on it plays or pauses the
-/// video, and does not start a drag or a selection box. The ring around it
-/// fills as the video goes on.
+/// The play mark on a video or a song: a click on it plays or pauses
+/// it, and does not start a drag or a selection box. The ring around it
+/// fills as it goes on.
 final class PlayMark: NSView {
     var onClick: () -> Void = {}
     /// Redrawn when it has moved on visibly since it was last drawn. (Compared with the last

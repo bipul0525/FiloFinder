@@ -434,7 +434,7 @@ final class PreviewTab: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 24).isActive = true
         heightAnchor.constraint(equalToConstant: 96).isActive = true
-        toolTip = "Show the preview pane: a larger view of the selected file, what there is to know about it, and what can be done with it"
+        toolTip = "Show the preview pane (⌘P): a larger view of the selected file, what there is to know about it, and what can be done with it"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("Show Preview Pane")

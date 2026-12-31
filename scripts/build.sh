@@ -120,6 +120,8 @@ if [[ -n "${FILOFINDER_GOOGLE_CLIENT_ID:-}" ]]; then
     -c "Add :FFGoogleClientSecret string ${FILOFINDER_GOOGLE_CLIENT_SECRET:-}" \
     -c "Add :FFGoogleReviewed string ${FILOFINDER_GOOGLE_REVIEWED:-0}" "$BUNDLE/Contents/Info.plist"
 fi
+# The license and the notices of the libraries travel inside the app (scripts/notices.py writes them).
+cp "$APP_PKG/Resources/License and credits.txt" "$BUNDLE/Contents/Resources/"
 [[ -f "$APP_PKG/Resources/AppIcon.icns" ]] && cp "$APP_PKG/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/"
 # Sparkle (auto-updates), when the package has been resolved.
 SPARKLE="$(find "$APP_PKG/.build/${ARCHS[1]}" -path '*macos-arm64_x86_64/Sparkle.framework' -maxdepth 8 -type d 2>/dev/null | head -1)"

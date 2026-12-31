@@ -5,3 +5,8 @@
 /app/Sources/FilofinderFFI/include/module.modulemap
 /app/Sources/Filofinder/Generated/
 /build/
+# The film: its pictures of the app, the voice and the finished file are too big. The site's copy is in landing/public/film/.
+/landing/video/build/
+/landing/video/shots/
+/landing/video/voiceover.mp3
+/landing/video/filofinder.mp4

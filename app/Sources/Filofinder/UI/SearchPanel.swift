@@ -31,7 +31,7 @@ enum SmartFolder: String, CaseIterable {
     }
 }
 
-/// Everything that finds things, in one place: by name (⌘F, ⌘P), by the text inside files (⇧⌘F),
+/// Everything that finds things, in one place: by name (⌘F, ⌥⌘P), by the text inside files (⇧⌘F),
 /// and folders to go to (⇧⌘J).
 ///
 /// A card over the window: one field, what is searched, where, the results. Names come from the

@@ -198,6 +198,11 @@ enum DebugTests {
                 after(2.5) {
                     let duplicated = names()
                     log("fileops: ⌘D added \(duplicated.filter { !start.contains($0) }) → \(duplicated.count == start.count + 1 ? "OK" : "WRONG")")
+                    let shown = fm.showPreview
+                    key("p", code: 35, in: window)
+                    let switched = fm.showPreview != shown
+                    key("p", code: 35, in: window)
+                    log("fileops: ⌘P opens the preview pane and closes it → \(switched && fm.showPreview == shown ? "OK" : "WRONG")")
                     finish(0)
                 }
             }

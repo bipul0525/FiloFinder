@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.0</string>
+	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>14</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
@@ -31,7 +31,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>© 2026 Filofinder contributors · MIT License</string>
+	<string>© 2026 Bipul Nath. Free for everyone to use.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>Filofinder shows and manages files on network drives.</string>
 	<key>NSPrincipalClass</key>

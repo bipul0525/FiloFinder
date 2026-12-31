@@ -5,7 +5,7 @@ members = ["filofinder-core", "filofinder-ffi", "uniffi-bindgen"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-license = "MIT"
+license-file = "../LICENSE"
 
 [workspace.dependencies]
 uniffi = "0.32"

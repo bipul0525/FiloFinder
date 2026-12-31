@@ -84,7 +84,9 @@ enum MainMenu {
         edit.addItem(withTitle: "Invert Selection", action: #selector(FM.invertSelection(_:)), keyEquivalent: "")
         edit.addItem(.separator())
         edit.addItem(withTitle: "Find by Name…", action: #selector(FM.showSearch(_:)), keyEquivalent: "f")
-        edit.addItem(withTitle: "Find by Name in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
+        let here = NSMenuItem(title: "Find by Name in This Folder…", action: #selector(FM.showFolderSearch(_:)), keyEquivalent: "p")
+        here.keyEquivalentModifierMask = [.command, .option]
+        edit.addItem(here)
         let inside = NSMenuItem(title: "Find Text in Files…", action: #selector(FM.showTextSearch(_:)), keyEquivalent: "f")
         inside.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(inside)
@@ -113,9 +115,7 @@ enum MainMenu {
         let tree = NSMenuItem(title: "Folder Tree", action: #selector(FM.toggleTree(_:)), keyEquivalent: "s")
         tree.keyEquivalentModifierMask = [.command, .control]
         view.addItem(tree)
-        let preview = NSMenuItem(title: "Preview Pane", action: #selector(FM.togglePreview(_:)), keyEquivalent: "p")
-        preview.keyEquivalentModifierMask = [.command, .option]
-        view.addItem(preview)
+        view.addItem(withTitle: "Preview Pane", action: #selector(FM.togglePreview(_:)), keyEquivalent: "p")
         let splitItem = NSMenuItem(title: "Split View", action: #selector(FM.toggleSplit(_:)), keyEquivalent: "m")
         view.addItem(splitItem)
         view.addItem(.separator())

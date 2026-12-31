@@ -256,6 +256,12 @@ final class GlassPane: PassiveView {
 
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
+    /// A group that is hidden is squeezed to almost nothing meanwhile, and its glass came back out of place.
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if let host = superview { frame = host.bounds }
+    }
+
     override func layout() {
         super.layout()
         if #available(macOS 26.0, *), let glass = liquid as? NSGlassEffectView { glass.cornerRadius = corner }

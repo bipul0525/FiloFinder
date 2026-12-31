@@ -178,6 +178,10 @@ extension DebugTests {
         check("about: the test sends to a stand-in", ProcessInfo.processInfo.environment["FILOFINDER_MESSAGE_URL"]?.hasPrefix("http://127.0.0.1:") == true)
         run([
             ("about: opens, with nothing to send yet", { about.show(nil) }, { about.debugWindow?.isVisible == true && !about.debugCanSend }),
+            ("about: the license and the libraries' notices are inside the app", {}, {
+                let file = AboutWindow.terms.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                return ["PolyForm Strict License 1.0.0", "riyaaa-04", "uniffi", "resvg", "Sparkle"].allSatisfy(file.contains)
+            }),
             ("about: spaces are no message", { about.debugType("  \n ") }, { !about.debugCanSend }),
             ("about: a message goes, and the box is empty for the next", { about.debugType("Hello “there”\n<b>&", reach: "me@example.org"); about.debugSend() }, { about.debugStatus == "Sent. Thank you!" && about.debugWords.isEmpty }),
             ("about: with an address it no longer says “anonymously”", { about.debugType("x", reach: "@me") }, { about.debugSendTitle == "Send" }),

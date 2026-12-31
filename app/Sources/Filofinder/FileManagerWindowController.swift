@@ -903,6 +903,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     private func dropGone(_ tab: Tab) {
         guard !tab.selection.isEmpty, let listing = tab.listing else { return }
         tab.selection = tab.selection.filter { listing.indexOf(name: $0) != nil }
+        // The file in the preview pane was renamed: the pane goes on with it under its new name.
+        if showPreview, !splitMode, tab === activeTab, let shown = previewName, listing.indexOf(name: shown) == nil, tab.selection.count == 1 { previewName = tab.selection.first }
     }
 
     /// The pane currently displaying `tab`, if any.
@@ -1580,6 +1582,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     }
     private var autoPreviewWork: DispatchWorkItem?
 
+    /// ⌘P: opens the preview pane, and closes it.
     @objc func togglePreview(_ sender: Any?) {
         // Closed by hand: it is not opened again without being asked.
         if showPreview, let say = AutoPreview.noteClosedByHand() { UI.hud(say, in: window) }
@@ -1780,7 +1783,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
     /// ⌘F: search every indexed drive.
     @objc func showSearch(_ sender: Any?) { searchPanel.open(mode: .search) }
 
-    /// ⌘P: search inside the folder that is open.
+    /// ⌥⌘P: search inside the folder that is open.
     @objc func showFolderSearch(_ sender: Any?) {
         searchPanel.open(mode: .search, scope: activeTab.isVirtual ? nil : .folder(activeTab.diskFolder))
     }
@@ -1934,8 +1937,8 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         preview.update()
     }
 
-    /// The play mark on a video's thumbnail: the preview pane opens on it and it starts playing.
-    /// In split view there is no preview pane: the video opens in its own app.
+    /// The play mark on a video or a song: the preview pane opens on it and it starts playing.
+    /// In split view there is no preview pane: it opens in its own app.
     func playVideo(_ name: String, in source: FilePanel) {
         let tab = self.tab(for: source.side)
         let path = tab.fullPath(name)
@@ -2083,7 +2086,7 @@ final class FileManagerWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(toggleNetworkThumbnails(_:)): item.state = networkThumbnails ? .on : .off
         case #selector(toggleTree(_:)): item.state = showTree ? .on : .off; return !splitMode
         case #selector(toggleSplit(_:)): item.state = splitMode ? .on : .off
-        case #selector(togglePreview(_:)): item.state = showPreview ? .on : .off
+        case #selector(togglePreview(_:)): item.state = showPreview ? .on : .off; return !splitMode // two panes leave it no room
         case #selector(setListView(_:)): item.state = viewMode == .list ? .on : .off
         case #selector(setColumnView(_:)): item.state = viewMode == .columns ? .on : .off
         case #selector(setGridView(_:)): item.state = viewMode == .grid ? .on : .off

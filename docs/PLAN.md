@@ -11,7 +11,7 @@ Changes since v1 are listed in **Appendix B**.
 
 | # | Decision | Status |
 |---|---|---|
-| D1 | Free, open source (MIT). No paid tier or account. Since 0.5.0 an anonymous daily head count, which can be switched off. | ✅ |
+| D1 | Free for everyone, no paid tier or account. The code is public; since 1.0.0 it may not be reused (PolyForm Strict), before that it was MIT. Since 0.5.0 an anonymous daily head count, which can be switched off. | ✅ |
 | D2 | Built from scratch. Only ideas and lessons come from captools; no captools code. | ✅ |
 | D3 | **Layout, buttons and controls the same as the captools file manager. Only the styling (colours, materials, effects, fonts) is macOS-native.** Changed 2026-10-10; this replaces "Windows Explorer layout". §3.1's diagram will be replaced by the captools layout spec (`docs/UI-SPEC.md`). | ✅ |
 | D4 | Speed first, for both the UI and file operations (ZIP included). | ✅ |
@@ -423,7 +423,7 @@ Baselines: Archive Utility, `ditto` and captools.
 ---
 
 ## 12. Licensing and legal
-- **Licensing:** the app is MIT. Dependencies must be MIT, Apache or BSD (checked by `cargo-deny`). No GPL. RAR is deferred.
+- **Licensing:** the code is public to read, under PolyForm Strict from 1.0.0 (MIT up to 0.6.0). Dependencies must be MIT, Apache or BSD (checked by `cargo-deny`). No GPL. RAR is deferred.
 - **Branding:** SF Symbols and SF Pro are fine in a native app. Copy only the Explorer *layout*: no Microsoft icons or names. Use "Finder" only descriptively, and run a trademark check on "Filofinder" before 1.0.
 - **Privacy:** the README lists all network use: update checks and the anonymous head count (both can be switched off), cloud accounts and messages the user sends.
 

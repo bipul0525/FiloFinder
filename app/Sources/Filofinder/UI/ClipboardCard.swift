@@ -172,6 +172,10 @@ final class ClipboardCard: NSView {
     }
 
     func check() {
+        #if DEBUG
+        // Snapshot hook: FILOFINDER_NO_CARD=1 leaves the clipboard out of a picture that others will see.
+        if ProcessInfo.processInfo.environment["FILOFINDER_NO_CARD"] != nil { return }
+        #endif
         let count = NSPasteboard.general.changeCount
         guard count != seen else { return }
         seen = count

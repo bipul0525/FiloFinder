@@ -2,7 +2,7 @@
 name = "filofinder-ffi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Swift bindings for filofinder-core (UniFFI)"
 
 [lib]

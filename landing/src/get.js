@@ -61,11 +61,29 @@ async function numbers(req, env, ctx) {
 const REPO = 'https://github.com/bipul0525/FiloFinder/releases'
 const to = (url) => new Response(null, { status: 302, headers: { location: url, 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } })
 
+// The film, in the pieces a browser asks for. Plain files are only sent whole, and Safari plays no video that way.
+async function film(req, env) {
+  const { url, headers: asked } = req
+  const whole = await env.ASSETS.fetch(new Request(url, { headers: asked.has('if-none-match') ? { 'if-none-match': asked.get('if-none-match') } : {} }))
+  if (whole.status !== 200) return whole
+  const headers = new Headers(whole.headers), etag = headers.get('etag')
+  headers.set('accept-ranges', 'bytes')
+  const part = asked.get('range')?.match(/^bytes=(\d*)-(\d*)$/), same = asked.get('if-range')
+  if (!part || (!part[1] && !part[2]) || (same && same !== etag)) return new Response(whole.body, { headers })
+  const all = await whole.arrayBuffer(), size = all.byteLength
+  const from = part[1] ? +part[1] : Math.max(0, size - part[2]), to = part[1] && part[2] ? Math.min(+part[2], size - 1) : size - 1
+  headers.delete('content-length')
+  if (from > to) { headers.set('content-range', `bytes */${size}`); return new Response(null, { status: 416, headers }) }
+  headers.set('content-range', `bytes ${from}-${to}/${size}`)
+  return new Response(all.slice(from, to + 1), { status: 206, headers })
+}
+
 export default {
   async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url)
     if (pathname === '/numbers') return numbers(req, env, ctx)
     if (pathname === '/count') return people(req, env)
+    if (pathname === '/film/filofinder.mp4') return film(req, env)
     if (pathname !== '/get/mac') return env.ASSETS.fetch(req)
     try {
       const r = await fetch(`${REPO}/latest/download/appcast.xml`, { cf: { cacheTtl: 300, cacheEverything: true } })

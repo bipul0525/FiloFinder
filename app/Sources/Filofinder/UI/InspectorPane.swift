@@ -120,7 +120,7 @@ final class PreviewPaneView: NSView {
         counter.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
         placeholder.alignment = .center
         name.lineBreakMode = .byTruncatingMiddle
-        let close = KeyButton("", symbol: "xmark", tip: "Close Preview", height: 25, width: 28, target: fm, action: #selector(FileManagerWindowController.togglePreview(_:)))
+        let close = KeyButton("", symbol: "xmark", tip: "Close Preview (⌘P)", height: 25, width: 28, target: fm, action: #selector(FileManagerWindowController.togglePreview(_:)))
         let steps = KeyButton.pair(KeyButton("", symbol: "chevron.left", tip: "Previous item", joint: .left, height: 25, width: 28, target: self, action: #selector(prevItem)),
                                    KeyButton("", symbol: "chevron.right", tip: "Next item", joint: .right, height: 25, width: 28, target: self, action: #selector(nextItem)))
         let spacer = NSView()

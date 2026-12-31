@@ -252,6 +252,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // FILOFINDER_LIGHT=1 draws in Light, whatever the Mac is set to.
         if env["FILOFINDER_LIGHT"] == "1" { NSApp.appearance = NSAppearance(named: .aqua) }
         if env["FILOFINDER_SPLIT"] == "1" { controller.toggleSplit(nil) }
+        // Snapshot hook: FILOFINDER_SPLIT_RIGHT=<folder> opens it in the right pane; the left one stays in use.
+        if let folder = env["FILOFINDER_SPLIT_RIGHT"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { controller.focus(.right); controller.navigate(to: folder); controller.focus(.left) }
+        }
         if env["FILOFINDER_FOCUS"] == "right" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { controller.focus(.right) }
         }
@@ -310,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { report("Go to Folder"); exit(0) }
         }
         DebugTests.install(controller, env: env)
+        DebugFilm.install(controller, env: env)
         // Snapshot hook: FILOFINDER_OPEN_SEARCH=<text> opens the search panel
         // with that text (FILOFINDER_SEARCH_MODE=folders or text for the other two).
         if let text = env["FILOFINDER_OPEN_SEARCH"] {
@@ -508,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Test hook: FILOFINDER_SNAPSHOT=/path.png renders this window to a
         // PNG (no screen-recording permission needed), then quits.
+        // FILOFINDER_SNAP_SCALE=2 makes the window's picture twice as sharp, on any display.
         // With FILOFINDER_LOOK_ACTIVE=1 a window in the background is drawn as the one in front.
         if env["FILOFINDER_LOOK_ACTIVE"] != nil {
             let last = (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8) - 0.4
@@ -516,7 +522,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let out = env["FILOFINDER_SNAPSHOT"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + (Double(env["FILOFINDER_SNAP_DELAY"] ?? "") ?? 1.8)) { controller.debugInspector.debugMarkdown.debugBake {
                 if let view = controller.window?.contentView?.superview ?? controller.window?.contentView,
-                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                   let rep = env["FILOFINDER_SNAP_SCALE"].flatMap(Double.init).flatMap({ scale -> NSBitmapImageRep? in
+                       let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8,
+                                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+                       rep?.size = view.bounds.size
+                       return rep
+                   }) ?? view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
                 }

@@ -3,7 +3,7 @@
   "private": true,
   "description": "filofinder.bipul.site. public/index.html holds the words; src/ is the 3D folder.",
   "scripts": {
-    "build": "esbuild src/scene.js --bundle --minify --format=esm --legal-comments=none --outfile=public/scene.js && esbuild src/main.js src/play.js --minify --format=esm --outdir=public",
+    "build": "esbuild src/scene.js --bundle --minify --format=esm --legal-comments=none --outfile=public/scene.js && esbuild src/main.js --minify --format=esm --outfile=public/main.js",
     "deploy": "npm run build && npx wrangler deploy",
     "people": "npx wrangler d1 execute filofinder-people --remote --command \"SELECT day, SUM(people) AS people, SUM(first) AS new FROM days GROUP BY day ORDER BY day DESC LIMIT 14; SELECT substr(day, 1, 7) AS month, country, SUM(month) AS people, SUM(first) AS new FROM days GROUP BY 1, 2 ORDER BY 1 DESC, 3 DESC LIMIT 40; SELECT version, SUM(people) AS people FROM days WHERE day > date('now', '-7 days') GROUP BY 1 ORDER BY 2 DESC\""
   },

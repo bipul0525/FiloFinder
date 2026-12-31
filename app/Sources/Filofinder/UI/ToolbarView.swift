@@ -120,7 +120,7 @@ final class ToolbarView: DraggableBackgroundView {
                                b("chevron.up", "Page Up", #selector(FileManagerWindowController.pageUpAction(_:))),
                                pageLabel,
                                b("chevron.down", "Page Down", #selector(FileManagerWindowController.pageDownAction(_:)))])
-        previewButton = b("sidebar.right", "Show Preview Pane", #selector(FileManagerWindowController.togglePreview(_:)), toggle: true)
+        previewButton = b("sidebar.right", "Show Preview Pane (⌘P)", #selector(FileManagerWindowController.togglePreview(_:)), toggle: true)
         previewGroup = UI.hstack([previewButton])
         createZipButton = b("doc.zipper", "Create ZIP from selected files", #selector(FileManagerWindowController.createZip(_:)))
         zipGroup = UI.hstack([UI.separator(), createZipButton])
@@ -342,7 +342,7 @@ final class ToolbarView: DraggableBackgroundView {
         previewButton.state = fm.showPreview ? .on : .off
         previewButton.image = NSImage(systemSymbolName: "sidebar.right",
                                       accessibilityDescription: "Preview")
-        previewButton.toolTip = fm.showPreview ? "Hide Preview Pane" : "Show Preview Pane"
+        previewButton.toolTip = fm.showPreview ? "Hide Preview Pane (⌘P)" : "Show Preview Pane (⌘P)"
         createZipButton.isEnabled = hasSel && idle && !fixed
         // Shown only while an update is waiting for the user's decision.
         updateButton.isHidden = Updater.shared.pendingVersion == nil
@@ -430,7 +430,7 @@ final class ToolbarView: DraggableBackgroundView {
         item("Thumbnails on Network Drives", #selector(FM.toggleNetworkThumbnails(_:)), on: fm.networkThumbnails)
         menu.addItem(.separator())
         item("Folder Tree", #selector(FM.toggleTree(_:)), on: fm.showTree)
-        item("Preview Pane", #selector(FM.togglePreview(_:)), on: fm.showPreview)
+        item("Preview Pane", #selector(FM.togglePreview(_:)), on: fm.showPreview, key: "p")
         menu.addItem(.separator())
         item("Grid", #selector(FM.setGridView(_:)), on: fm.viewMode == .grid, key: "2")
         item("List", #selector(FM.setListView(_:)), on: fm.viewMode == .list, key: "1")

@@ -1421,7 +1421,7 @@ extension DebugTests {
             ("search: ⇧⌘J lists folders only", { fm.showFolderJump(nil); panel.setText("proj filo") },
              { names() == ["filofinder"] && panel.debugRows.allSatisfy(\.isFolder) }),
             ("search: Return opens the folder", { panel.openSelected() }, { panel.isHidden && fm.activeTab.path == root + "/Projects/filofinder" }),
-            ("search: ⌘P searches inside the open folder only", { fm.showFolderSearch(nil); panel.setText("report") }, { names() == ["report.js"] }),
+            ("search: ⌥⌘P searches inside the open folder only", { fm.showFolderSearch(nil); panel.setText("report") }, { names() == ["report.js"] }),
             ("search: Esc closes the panel", { panel.close() }, { panel.isHidden }),
             ("search: the Screenshots smart folder finds screenshots", { fm.showSmartFolder(.screenshots) },
              { !panel.isHidden && names() == ["Screenshot 2026-12-01 at 10.00.00.png"] }),

@@ -114,6 +114,17 @@ The counts arrive at `https://filofinder.bipul.site/count` ([landing/src/people.
 | Full screen | The logo stands in the corner the window's buttons leave empty, with a menu of what is otherwise in the hidden menu bar |
 | Copied-picture card | A capsule with the whole picture and its size in pixels, in place of a square cut from its middle |
 
+## v1.0.0 (released)
+
+| Area | What |
+|---|---|
+| License | The app is free for everyone. The code stays public to read, under PolyForm Strict: no reuse, no resale. Up to 0.6.0 it was MIT |
+| Credits | The license and the notices of every library are inside the app, opened from About |
+| Shortcuts | ⌘P opens and closes the preview pane; Find by Name in This Folder is ⌥⌘P |
+| Songs and recordings | A play button on the file itself, as on videos |
+| Preview | Stays on a file after it is renamed |
+| Website | Shorter, with a 49-second film of the real app ([landing/video](../landing/video)) |
+
 ## Next
 
 - SFTP servers, next to S3 and WebDAV.

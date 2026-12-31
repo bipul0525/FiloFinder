@@ -226,6 +226,14 @@ extension DebugTests {
             window.sendEvent(event(.leftMouseUp, at.y - down))
         }
         func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 2 }
+        /// The one command of the menu bar with these keys; none if two of them share the keys.
+        func shortcut(_ key: String, _ mods: NSEvent.ModifierFlags) -> NSMenuItem? {
+            func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+            let found = NSApp.mainMenu.map(all)?.filter { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == mods } ?? []
+            return found.count == 1 ? found[0] : nil
+        }
+        check("preview: ⌘P is the preview pane, ⌥⌘P finds in this folder", shortcut("p", [.command])?.action == #selector(FileManagerWindowController.togglePreview(_:))
+            && shortcut("p", [.command, .option])?.action == #selector(FileManagerWindowController.showFolderSearch(_:)))
         debugOnTimeout = { log("preview: height \(pane.debugPreviewHeight) of \(pane.frame.height), before \(tall)"); log("preview: shows \(pane.debugPreview), hidden \(pane.isHidden), frame \(pane.frame), selection \(fm.activeTab.selection)") }
         run([
             ("preview: (the folder lists its files)", { fm.refresh(nil) }, { fm.activeTab.rows.count == 3 }),
@@ -237,6 +245,7 @@ extension DebugTests {
              { pane.debugPreview == "picture 400x500" }),
             ("preview: other files go to Quick Look, once the pane has a size", { select(fm, "notes.txt") }, { pane.debugPreview == "quicklook" && pane.frame.width > 100 }),
             ("preview: (split view hides the pane)", { fm.toggleSplit(nil) }, { pane.isHidden }),
+            ("preview: and there ⌘P does nothing", {}, { shortcut("p", [.command]).map { !fm.validateMenuItem($0) } == true }),
             ("preview: back from split view it still shows the file", { fm.toggleSplit(nil) }, { !pane.isHidden && pane.debugPreview == "quicklook" }),
             ("preview: closed and opened again on the file, Quick Look is handed it once the pane is back", { fm.togglePreview(nil); fm.togglePreview(nil) },
              { pane.debugPreview == "quicklook" }),

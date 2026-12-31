@@ -63,7 +63,7 @@ final class AboutWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
             l.preferredMaxLayoutWidth = Self.width - 48
             return l
         }
-        let about = text("A file manager for the Mac that finds things at once, shows where your space went, and helps you get it back. Free and open source.", 12.5, .labelColor)
+        let about = text("A file manager for the Mac that finds things at once, shows where your space went, and helps you get it back. Free for everyone, at home and at work.", 12.5, .labelColor)
         about.alignment = .center
         let who = text("Made by Bipul Nath, as a side project.", 12.5, .secondaryLabelColor)
         who.alignment = .center
@@ -129,9 +129,14 @@ final class AboutWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         status.setContentHuggingPriority(.init(1), for: .horizontal)
         let foot = UI.hstack([status, send], spacing: 12)
+        let terms = NSButton(title: "License and credits", target: self, action: #selector(openTerms))
+        terms.isBordered = false
+        terms.attributedTitle = NSAttributedString(string: terms.title, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor,
+                                                                                      .underlineStyle: NSUnderlineStyle.single.rawValue])
+        terms.toolTip = "What you may do with FiloFinder, and the libraries it is built with"
         let small = text("No name, no account. It goes straight to my Telegram, with FiloFinder’s version and your country.", 11, .tertiaryLabelColor)
 
-        let stack = NSStackView(views: [logo, name, version, about, who, head, box, reachBox, foot, small, line, links])
+        let stack = NSStackView(views: [logo, name, version, about, who, head, box, reachBox, foot, small, line, links, terms])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 8
@@ -142,6 +147,7 @@ final class AboutWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         stack.setCustomSpacing(20, after: who)
         stack.setCustomSpacing(16, after: small)
         stack.setCustomSpacing(16, after: line)
+        stack.setCustomSpacing(12, after: links)
         stack.setCustomSpacing(12, after: reachBox)
         stack.setCustomSpacing(12, after: foot)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -189,6 +195,11 @@ final class AboutWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func openHome() { NSWorkspace.shared.open(Self.home) }
     @objc private func openSource() { NSWorkspace.shared.open(Self.source) }
+    /// The license and the notices of the libraries, in one file inside the app.
+    static var terms: URL? { Bundle.main.url(forResource: "License and credits", withExtension: "txt") }
+    @objc private func openTerms() {
+        if let file = Self.terms { NSWorkspace.shared.open(file) }
+    }
     @objc private func openMaker() { NSWorkspace.shared.open(Self.maker) }
 
     // MARK: Writing

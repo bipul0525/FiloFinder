@@ -2,6 +2,10 @@
 
 Thanks for helping! Bug reports, ideas and pull requests are all welcome.
 
+FiloFinder's code is public but not open source ([LICENSE](LICENSE)). You may copy and change it to send a pull request.
+By sending one you confirm the change is yours to give, and allow it to be used and licensed as part of FiloFinder.
+After adding or updating a library, run `python3 scripts/notices.py`: it writes the notices that ship in the app.
+
 ## Build
 See [Build from source](README.md#build-from-source). In short:
 

@@ -34,6 +34,14 @@ if (live) {
   }).catch((e) => { console.warn('The 3D folder did not start; a picture stands in.', e); picture() })
 } else picture()
 
+// The film: nothing of it is loaded before somebody asks for it.
+const film = $('.film video'), play = $('.play')
+film.controls = false; play.hidden = false
+const roll = () => film.play().catch(() => { film.controls = true; play.hidden = true })
+film.addEventListener('play', () => { const had = document.activeElement === play; film.controls = true; if (had) film.focus({ preventScroll: true }); play.hidden = true })
+play.addEventListener('click', roll)
+$$('a[href="#film"]').forEach((a) => a.addEventListener('click', roll))
+
 // The three looks.
 const tabs = $$('[role=tab]')
 const pick = (t) => tabs.forEach((x) => { const on = x === t; x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; $('#' + x.getAttribute('aria-controls')).hidden = !on })
@@ -42,13 +50,16 @@ tabs.forEach((t, i) => {
   t.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; pick(n); n.focus() } })
 })
 
-// Find three lost things: only for a browser that runs it, and only fetched once it is near.
-const play = $('#play')
-play.hidden = false
-new IntersectionObserver((es, o) => { if (es.some((e) => e.isIntersecting)) { o.disconnect(); import('./play.js') } }, { rootMargin: '1200px' }).observe(play)
+// The warning comes minutes after the download: whoever starts one is shown the way past it now.
+$$('a[href="/get/mac"]').forEach((a) => a.addEventListener('click', () => {
+  $('#coming').textContent = 'Your download has started. Next: step 2.'
+  $('#coming').className = 'small now'
+  setTimeout(() => $('#install').scrollIntoView(), 400)
+}))
 
 // What GitHub counts. No answer: no numbers.
 const el = (tag, text, more) => Object.assign(document.createElement(tag), { textContent: text }, more)
+const series = (v) => v.version.split('.').slice(0, 2).join('.')
 const say = (n) => n.toLocaleString('en'), some = (n, one, many = one + 's') => `${n === 1 ? one : many}`
 fetch('/numbers').then((r) => { if (!r.ok) throw r.status; return r.json() }).then(({ downloads, stars, clones, visits, versions }) => {
   const facts = [
@@ -58,16 +69,25 @@ fetch('/numbers').then((r) => { if (!r.ok) throw r.status; return r.json() }).th
     [stars, some(stars, 'star'), 'on GitHub'],
   ].filter(Boolean)
   $('#tally').replaceChildren(...facts.map(([n, what, when]) => { const box = el('div', ''), dt = el('dt', what); dt.append(el('small', when)); box.append(dt, el('dd', say(n))); return box }))
-  // A long tail of old versions would only push the rest of the page away
-  const rows = versions.map((v) => ({ ...v, all: v.dmg + v.zip })), shown = rows.length > 12 ? rows.slice(0, 11) : rows, rest = rows.slice(shown.length)
-  if (rest.length) shown.push({ version: 'Older', on: '', all: rest.reduce((sum, v) => sum + v.all, 0) })
-  const most = Math.max(1, ...shown.map((v) => v.all))
-  $('#versions').replaceChildren(...shown.map((v) => {
-    const row = el('tr', '', v.on ? { title: `${v.dmg} as a disk image, ${v.zip} as a ZIP` } : {}), n = el('td', ''), bar = el('i', '')
-    bar.style.width = `${v.all / most * 100}%`
-    n.append(bar, el('b', say(v.all)))
-    row.append(el('th', v.version, { scope: 'row' }), el('td', v.on && new Date(v.on).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' })), n)
+  // One line for 0.2 with all of 0.2.0 to 0.2.5 in it; a click opens it.
+  const day = (on) => new Date(on).toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' })
+  const groups = Object.entries(Object.groupBy?.(versions, series) ?? versions.reduce((all, v) => { (all[series(v)] ??= []).push(v); return all }, {}))
+    .map(([name, list]) => ({ name, list, all: list.reduce((sum, v) => sum + v.dmg + v.zip, 0) })).sort((a, b) => b.name.localeCompare(a.name, 'en', { numeric: true }))
+  const most = Math.max(1, ...groups.map((g) => g.all))
+  const line = (name, when, count, more) => {
+    const row = el('tr', '', more), n = el('td', ''), bar = el('i', ''), th = el('th', '', { scope: 'row' })
+    bar.style.width = `${count / most * 100}%`
+    n.append(bar, el('b', say(count))); th.append(name); row.append(th, el('td', when), n)
     return row
+  }
+  $('#versions').replaceChildren(...groups.flatMap(({ name, list, all }) => {
+    if (list.length === 1) return [line(name, day(list[0].on), all)]
+    const button = el('button', name, { type: 'button' }), parts = list.map((v) => line(v.version, day(v.on), v.dmg + v.zip, { className: 'part', hidden: true }))
+    button.setAttribute('aria-expanded', false)
+    const head = line(button, `${list.length} versions`, all, { className: 'group' })
+    // The whole line is the target; the button is for the keyboard and for screen readers.
+    head.addEventListener('click', () => { const open = parts[0].hidden; parts.forEach((p) => { p.hidden = !open }); button.setAttribute('aria-expanded', open) })
+    return [head, ...parts]
   }))
   $('#numbers').hidden = false
 }).catch(() => {})

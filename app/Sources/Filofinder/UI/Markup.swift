@@ -714,6 +714,9 @@ final class MarkupWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Actions
 
     @objc private func pickTool() { if let tool = MarkTool(rawValue: tools.selectedSegment) { canvas.tool = tool } }
+    #if DEBUG
+    func debugPick(_ tool: MarkTool) { tools.selectedSegment = tool.rawValue; pickTool() }
+    #endif
     @objc private func pickWeight() { canvas.weight = weights.selectedSegment }
     @objc private func pickColour(_ sender: Swatch) {
         for s in swatches { s.chosen = s === sender }

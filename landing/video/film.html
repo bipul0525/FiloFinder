@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><title>FiloFinder film</title><style>@font-face{font-family:Rubik;src:url(../public/fonts/rubik.woff2) format('woff2');font-weight:300 900}body{margin:0}</style>
+<canvas id="film" width="1920" height="1080"></canvas>
+<script type="module">
+import { drawFilm, ready, END } from './build/film.js'
+const canvas = document.getElementById('film'), c = canvas.getContext('2d')
+await ready(); window.END = END
+window.shot = async (t, q = .95) => { drawFilm(c, t); const b = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q)); const a = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768)); return btoa(s) }
+window.ok = true
+</script>
